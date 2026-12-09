@@ -20,9 +20,10 @@ Each host that draws was run in simulation only:
   desktop OpenGL in a Steam Linux Runtime 4 tree. Not run: a GPU, a vendor's
   `libOpenGL.so.0`, a window manager (`Maximized`, `Fullscreen`), FreeBSD, a
   `Scale` above 1 outside its unit test.
-- The window on Windows: Wine 9.0 under Xvfb. Not run: Windows itself, arm64, a
-  DPI change between monitors, an input method, dead keys and left Ctrl+Alt as
-  Windows delivers them, a border dragged under Windows' own size loop, a touch
+- The window on Windows: Wine 9.0 under Xvfb, and Windows 11 on amd64: its
+  tests, `BenchmarkPresent` and a program in it, a border dragged under Windows'
+  own size loop. Not run: Windows 10, arm64, a DPI change between monitors, an
+  input method, dead keys and left Ctrl+Alt as Windows delivers them, a touch
   screen, a high-refresh display.
 - The Android view: its tests. A strike swap under a drawer's own thread needs an
   app on a device.
@@ -32,19 +33,18 @@ and of a program in the window on a desktop, on FreeBSD and on Windows 10 and
 11 (`go test -v ./...` in `window\` first), zoomed across the strikes; what a
 run finds becomes its own item.
 
-## The Windows window's blit is not measured on Windows
+## The Windows window's copy takes most of a frame on Windows
 
 - Priority: P1
 - Affected files: `window/window_windows.go` (`draw`, `recell`)
 
-Its present is the raster, which is Go's and measured (0.4 to 2.7 ms a frame at
-1908x1080 with 18x36 cells, 1.7 to 11.2 ms at 3834x2160), and one
-`StretchDIBits`, measured under Wine alone (about 4.5 ms at 1920x1080 and 20 ms
-at 3840x2160 for the 1:1 copy). Closes with `go test -run '^$' -bench Present
--benchtime 100x .` run on Windows: if the x2 stretch is slower there than the
-copy by more than the raster it saves, `recell` sends whole multiples through
-the scaled raster too; if the copy itself is slow, a GPU present (Direct3D 11
-or WGL).
+Its present is the raster, which is Go's (0.4 to 2.7 ms a frame at 1908x1080
+with 18x36 cells, 1.7 to 11.2 ms at 3834x2160), and one `StretchDIBits`. On
+Windows 11 (`go test -run '^$' -bench Present -benchtime 100x .`) a present took
+16.4 to 18.7 ms at 1920x1080 and 1908x1080 and 33.6 to 40.9 ms at 3840x2160 and
+3834x2160, the copy about 15 ms of a 1080p frame where Wine's took 4.5 ms; the
+x2 stretch to 3840x2160 took 16.5 to 18.8 ms, so `recell` keeps it. Closes with
+a GPU present (Direct3D 11 or WGL), measured by the same benchmark.
 
 ## U+FFFD has no glyph in the face
 
