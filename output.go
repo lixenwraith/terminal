@@ -220,7 +220,9 @@ func (o *outputBuffer) flush(cells []Cell, width, height int) {
 	} else {
 		b = append(b, csiSGR0...)
 		if !o.cursorShown {
-			b = append(b, csiCursorHide...)
+			// Home, so a terminal losing rows cuts the bottom ones rather than
+			// scrolling the screen up to keep the cursor in view
+			b = append(o.moveCursorTo(b, 0, 0), csiCursorHide...)
 		}
 		b = append(b, csiSyncEnd...)
 	}

@@ -128,3 +128,7 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   strike: a test that wants 12x24 cells runs at density 2.
 - Tried for `Font.index` and no faster: a search without a branch (the probes
   chain) and `sort.Find` (twice as slow, a closure a probe).
+- What a terminal does to its screen on a resize shows only in that terminal:
+  run the program in it under Xvfb, shrink it with `xdotool windowsize --sync`
+  and take it with `import -window`. Alacritty, xterm and tmux all keep the
+  cursor's row as rows go, so a cursor left low scrolls the screen up.

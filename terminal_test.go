@@ -88,10 +88,11 @@ func (f *fakeBackend) written() string {
 	return f.out.String()
 }
 
-// synced is what a frame writing s sends with the cursor hidden: s, then a reset,
-// as one synchronized update that hides the cursor again as it starts and ends
+// synced is what a frame writing s sends with the cursor hidden: s, then a reset
+// and the cursor home, as one synchronized update that hides the cursor again as
+// it starts and ends
 func synced(s string) string {
-	return "\x1b[?2026h\x1b[?25l" + s + "\x1b[0m\x1b[?25l\x1b[?2026l"
+	return "\x1b[?2026h\x1b[?25l" + s + "\x1b[0m\x1b[1;1H\x1b[?25l\x1b[?2026l"
 }
 
 // Each color mode writes each kind of color as such a terminal reads it: 16
