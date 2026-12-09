@@ -85,7 +85,7 @@ type Terminal interface {
 	// MoveCursor positions cursor (0-indexed)
 	MoveCursor(x, y int)
 
-	// Sync forces full redraw
+	// Sync has the next frame clear the screen and draw every cell
 	Sync()
 
 	// PollEvent blocks until next input event
@@ -450,7 +450,8 @@ func (t *termImpl) MoveCursor(x, y int) {
 	t.sendLocked()
 }
 
-// Sync forces full redraw
+// Sync has the next frame clear the screen and draw every cell, since the diff
+// assumes the terminal shows the front buffer
 func (t *termImpl) Sync() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -458,13 +459,8 @@ func (t *termImpl) Sync() {
 	if !t.initialized || t.finalized {
 		return
 	}
-
-	// Clear terminal before full redraw
-	// Diff-based rendering assumes physical terminal matches front buffer state
-	t.releaseLocked()
-	t.output.clear(color.RGB{}, AttrBgDefault)
 	t.output.forceFullRedraw()
-	t.sendLocked()
+	t.output.clearNext = true
 }
 
 // PollEvent blocks until next input event
