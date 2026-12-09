@@ -24,6 +24,7 @@ type outputBuffer struct {
 	cursorY     int
 	cursorValid bool
 	cursorShown bool // the caller shows the cursor; a frame leaves it as it is
+	clearNext   bool // the next frame clears the screen first, inside its synchronized update
 
 	diff []uint64 // a row's changed cells, as ChangedCells marks them
 
@@ -193,6 +194,11 @@ func (o *outputBuffer) flush(cells []Cell, width, height int) {
 		b = append(b, csiCursorHide...)
 	}
 	body := len(b)
+	// Inside the update, so a host that holds it never shows the screen blank
+	if o.clearNext {
+		b = append(append(b, csiSGR0...), csiClear...)
+		o.clearNext, o.lastValid, o.cursorValid = false, false, false
+	}
 
 	for y := 0; y < height; y++ {
 		// The row's changed cells as bits: those between the first and the last

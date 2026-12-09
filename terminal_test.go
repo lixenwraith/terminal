@@ -731,6 +731,29 @@ func TestAShownCursorStaysShown(t *testing.T) {
 	}
 }
 
+// Sync's clear goes out inside the next frame's synchronized update, ahead of its
+// cells, so a terminal that holds the update never shows the screen blank
+func TestSyncClearsInsideTheNextFrame(t *testing.T) {
+	f := &fakeBackend{}
+	term := NewWithBackend(f, ColorMode256)
+	if err := term.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer term.Fini()
+	frame := []Cell{{Rune: 'x'}}
+	term.Flush(frame, 1, 1)
+	waitFor(t, "the first frame", func() bool { return strings.Contains(f.written(), "x") })
+	start := len(f.written())
+
+	term.Sync()
+	term.Flush(frame, 1, 1)
+	waitFor(t, "the frame after Sync", func() bool { return strings.Contains(f.written()[start:], "x") })
+	got := f.written()[start:]
+	if clear := strings.Index(got, "\x1b[2J"); !strings.HasPrefix(got, "\x1b[?2026h") || clear < 0 || clear > strings.Index(got, "x") {
+		t.Fatalf("after Sync wrote %q; want the clear inside the frame's update, ahead of its cells", got)
+	}
+}
+
 // A Terminal built over a caller's backend draws a flushed frame to it
 func TestNewWithBackendFlushesToTheBackend(t *testing.T) {
 	f := &fakeBackend{}

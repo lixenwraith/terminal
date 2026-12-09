@@ -229,14 +229,16 @@ passes it to `Flush`. The output buffer diffs against the previously flushed fra
   `OneColumn(r)` reports whether a cell draws `r` as itself, for a host that
   escapes or replaces the others its own way.
 
-`Sync()` clears the screen and invalidates the front buffer, forcing a full
-redraw — required after any external process writes to the terminal.
+`Sync()` has the next frame clear the screen and draw every cell, the clear
+inside that frame's synchronized update, so a terminal with the mode never shows
+the screen blank between the two. Call it after any external process writes to
+the terminal.
 
 Output is written on a goroutine of its own, so no call waits on the terminal.
 A terminal that stops reading (a hidden tab, a multiplexer client that went
 away, flow control) holds that goroutine in its write; meanwhile `Flush` keeps
 only the newest frame, drawn once the write returns, and control sequences
-(cursor, mouse, paste, `Clear`, `Sync`) queue behind it in call order.
+(cursor, mouse, paste, `Clear`) queue behind it in call order.
 `Blocked()` reports how long the write in flight has waited, so a caller can
 stop composing frames nobody will see. `Fini` waits up to two seconds for the
 restoring sequences, then restores the termios without them.
