@@ -7,6 +7,7 @@ import (
 
 	"github.com/lixenwraith/terminal"
 	"github.com/lixenwraith/terminal/glyph"
+	"github.com/lixenwraith/terminal/tui"
 )
 
 // A frame never asks for a rune no cell draws as itself, so the face holds none,
@@ -20,6 +21,16 @@ func TestEveryRuneIsOneColumnAndPrintableASCIIIsThere(t *testing.T) {
 	for r := ' '; r <= '~'; r++ {
 		if !Hack().Strikes()[0].Has(r) {
 			t.Errorf("%q is not in the face", r)
+		}
+	}
+}
+
+// A toast shows its icon in a window as in a terminal: the face holds each one
+// tui draws, the tool drawing those Hack lacks
+func TestTheFaceHoldsEveryToastIcon(t *testing.T) {
+	for severity, r := range tui.ToastIcons {
+		if !Hack().Strikes()[0].Has(r) {
+			t.Errorf("severity %d: %U is not in the face", severity, r)
 		}
 	}
 }

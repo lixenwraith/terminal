@@ -33,6 +33,19 @@ var vkKeys = [256]terminal.Key{
 // noKey is native.down when no key message's characters are waited for
 const noKey = ^uint32(0)
 
+// pressed is the first mouse button down as of the message being handled
+func pressed() terminal.MouseButton {
+	for _, b := range [...]struct {
+		vk     uintptr
+		button terminal.MouseButton
+	}{{0x01, terminal.MouseBtnLeft}, {0x04, terminal.MouseBtnMiddle}, {0x02, terminal.MouseBtnRight}} {
+		if state, _, _ := procGetKeyState.Call(b.vk); state&0x8000 != 0 {
+			return b.button
+		}
+	}
+	return terminal.MouseBtnNone
+}
+
 // held is the modifiers down as of the message being handled
 func held() terminal.Modifier {
 	var mods terminal.Modifier

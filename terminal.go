@@ -1,6 +1,7 @@
 package terminal
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -61,6 +62,12 @@ type Terminal interface {
 
 	// Fini restores terminal state. Safe to call multiple times
 	Fini()
+
+	// Suspend gives the screen back for a while, as Ctrl+Z does a program in a
+	// cooked terminal: a terminal's process stops until its shell continues it,
+	// then takes the screen back with its modes and draws the next frame whole; a
+	// window is minimized. The error says why where it cannot.
+	Suspend() error
 
 	Size() (width, height int)
 	ResizeChan() <-chan ResizeEvent
@@ -258,6 +265,78 @@ func (t *termImpl) Init() error {
 
 	t.initialized = true
 	return nil
+}
+
+// suspender is a backend that can hand its terminal back while the process
+// stops: suspend restores the terminal's own mode, stops the process until a
+// shell continues it, and makes the terminal raw again
+type suspender interface {
+	suspend() error
+}
+
+// Suspend leaves the screen as Fini does, the modes it undoes noted, has the
+// backend stop the process, and sets the screen and the modes up again on its
+// return; the size is read again, the shell's terminal having changed it alone
+func (t *termImpl) Suspend() error {
+	s, ok := t.backend.(suspender)
+	if !ok {
+		return errors.New("terminal: no suspend on this terminal")
+	}
+	t.mu.Lock()
+	if !t.initialized || t.finalized {
+		t.mu.Unlock()
+		return nil
+	}
+	if t.consoleRaw {
+		t.mu.Unlock()
+		return errors.New("terminal: no suspend while the console's keyboard is raw")
+	}
+	t.releaseLocked()
+	mode, proto, o := t.mouseMode, t.keyProto, t.output
+	if mode != MouseModeNone {
+		t.setMouseModeLocked(MouseModeNone)
+	}
+	if t.paste {
+		o.buf = append(o.buf, csiPasteOff...)
+	}
+	if proto {
+		o.buf = append(o.buf, csiKeyPop...)
+		o.buf = append(o.buf, csiFocusOff...)
+	}
+	o.buf = append(o.buf, csiCursorShow...)
+	o.buf = append(o.buf, csiAltScreenExit...)
+	o.buf = append(o.buf, csiAutoWrapOn...)
+	o.buf = append(o.buf, csiSGR0...)
+	t.sendLocked()
+	t.idleLocked(finiDrainTimeout)
+	t.mu.Unlock()
+
+	err := s.suspend()
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	o.buf = append(o.buf, csiAltScreenEnter...)
+	if !t.cursorVisible.Load() {
+		o.buf = append(o.buf, csiCursorHide...)
+	}
+	o.buf = append(o.buf, csiAutoWrapOff...)
+	if t.paste {
+		o.buf = append(o.buf, csiPasteOn...)
+	}
+	if proto {
+		o.buf = append(o.buf, csiKeyPush...)
+		o.buf = append(o.buf, csiFocusOn...)
+	}
+	if mode != MouseModeNone {
+		t.setMouseModeLocked(mode)
+	}
+	o.forceFullRedraw()
+	o.clearNext = true
+	t.sendLocked()
+	if w, h := t.backend.Size(); w != o.width || h != o.height {
+		postResize(t.resizeCh, ResizeEvent{Width: w, Height: h})
+	}
+	return err
 }
 
 // Fini restores terminal state

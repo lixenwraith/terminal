@@ -68,6 +68,11 @@ type inputReader struct {
 	// An over-long CSI sequence is being dropped up to its final byte
 	dropCSI bool
 
+	// The pointer as its reports left it: the button held, none once let go, and
+	// the cell, where a modifier changed meanwhile reports a drag
+	held MouseButton
+	at   [2]int
+
 	// Key reporting asks: the sources the backend has, the latest ask waiting
 	// for the reader, and how the reader writes to the terminal, false once it
 	// is closing; pushed is whether the protocol's flags are pushed after seq
@@ -526,7 +531,9 @@ func (r *inputReader) parseCSI(data []byte) (int, Event) {
 		r.dropCSI = true
 		return csiMaxLen, Event{Type: EventKey, Key: KeyNone}
 	case data[2] == '<' && (data[n-1] == 'M' || data[n-1] == 'm'):
-		return n, parseSGRMouse(data[3:n-1], data[n-1])
+		ev := parseSGRMouse(data[3:n-1], data[n-1])
+		r.pointer(ev)
+		return n, ev
 	case r.focus && n == 3 && (data[2] == 'I' || data[2] == 'O'):
 		// Holds end as focus leaves, since their releases go elsewhere
 		if data[2] == 'O' {
@@ -754,6 +761,21 @@ func (r *inputReader) sendKey(code uint32, ev Event) {
 }
 
 // sendEvent sends an event to the channel, non-blocking
+// pointer notes the button a report holds and the cell it is at
+func (r *inputReader) pointer(ev Event) {
+	if ev.Type != EventMouse {
+		return
+	}
+	r.at = [2]int{ev.MouseX, ev.MouseY}
+	switch {
+	case ev.MouseBtn > MouseBtnRight:
+	case ev.MouseAction == MouseActionPress:
+		r.held = ev.MouseBtn
+	case ev.MouseAction == MouseActionRelease:
+		r.held = MouseBtnNone
+	}
+}
+
 func (r *inputReader) sendEvent(ev Event) {
 	select {
 	case r.eventCh <- ev:

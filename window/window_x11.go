@@ -100,6 +100,9 @@ func (w *Window) run(cfg Config, opened chan<- error) {
 			w.present()
 		case a := <-w.asks:
 			w.keys.Ask(a.report, a.allow, w.detectable)
+		case <-w.iconify:
+			xIconifyWindow(w.dpy, w.win, xDefaultScreen(w.dpy))
+			xFlush(w.dpy)
 		}
 	}
 }
@@ -249,6 +252,9 @@ func (w *Window) handle(ev *xEvent) bool {
 		var buf [32]byte
 		xLookupString(ev, &buf[0], int32(len(buf)), &keysym, 0)
 		state := uint32(ev.int32At(80))
+		if mask := modifierMask(keysym); mask != 0 {
+			w.modified(heldButton(state), modifiers(state|mask))
+		}
 		if by, ok := zoomKey(keysym, state); ok {
 			return w.zoom(by)
 		}
@@ -257,6 +263,13 @@ func (w *Window) handle(ev *xEvent) bool {
 			w.keys.Down(code, k, w.keys.Held(code))
 		}
 	case xKeyRelease:
+		var keysym uint64
+		var buf [32]byte
+		xLookupString(ev, &buf[0], int32(len(buf)), &keysym, 0)
+		if mask := modifierMask(keysym); mask != 0 {
+			state := uint32(ev.int32At(80))
+			w.modified(heldButton(state), modifiers(state&^mask))
+		}
 		w.keys.Up(uint32(ev.int32At(84)))
 	case xFocusOut:
 		// Focus gone to a child, or the pointer's part in a change to the pointer
@@ -294,16 +307,7 @@ func (w *Window) mouseEvent(ev *xEvent) (terminal.Event, bool) {
 	px, py, mods := int(ev.int32At(64)), int(ev.int32At(68)), modifiers(state)
 	kind, button := ev.int32At(0), ev.int32At(84)
 	if kind == xMotionNotify {
-		held := terminal.MouseBtnNone
-		switch {
-		case state&stateButton1 != 0:
-			held = terminal.MouseBtnLeft
-		case state&stateButton2 != 0:
-			held = terminal.MouseBtnMiddle
-		case state&stateButton3 != 0:
-			held = terminal.MouseBtnRight
-		}
-		return w.pointerEvent(px, py, held, terminal.MouseActionMove, mods)
+		return w.pointerEvent(px, py, heldButton(state), terminal.MouseActionMove, mods)
 	}
 	named, action := terminal.MouseBtnNone, terminal.MouseActionPress
 	if button >= 1 && int(button) <= len(xButtons) {

@@ -90,6 +90,38 @@ func (b *unixBackend) closeTTY() {
 	}
 }
 
+// suspend stops the process group as a cooked terminal's Ctrl+Z does, the
+// terminal in its own mode meanwhile. A process no shell can continue is
+// refused: one whose stops are ignored, one leading its session, or one whose
+// parent is gone or in another session, whose group the kernel never stops.
+func (b *unixBackend) suspend() error {
+	sid, err := unix.Getsid(0)
+	if err != nil {
+		return err
+	}
+	ppid := os.Getppid()
+	psid, perr := unix.Getsid(ppid)
+	switch {
+	case signal.Ignored(syscall.SIGTSTP):
+		return errors.New("terminal: no suspend: stops are ignored")
+	case sid == os.Getpid() || ppid == 1 || perr != nil || psid != sid:
+		return errors.New("terminal: no suspend: no shell to continue the process")
+	}
+	if b.oldTerm != nil {
+		term.Restore(b.inFd, b.oldTerm)
+	}
+	cont := make(chan os.Signal, 1)
+	signal.Notify(cont, syscall.SIGCONT)
+	defer signal.Stop(cont)
+	if err = unix.Kill(0, unix.SIGTSTP); err == nil {
+		<-cont
+	}
+	if _, rerr := term.MakeRaw(b.inFd); err == nil {
+		err = rerr
+	}
+	return err
+}
+
 func (b *unixBackend) Fini() {
 	if b.resizeStopCh != nil {
 		close(b.resizeStopCh)

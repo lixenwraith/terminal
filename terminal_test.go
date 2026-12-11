@@ -690,6 +690,59 @@ func TestAStoppedTerminalHoldsNoCaller(t *testing.T) {
 
 // Fini restores the termios even when the terminal never reads its last
 // sequences: it stops waiting after finiDrainTimeout
+// suspendBackend is a fake terminal that takes what was written by the time the
+// process stops
+type suspendBackend struct {
+	fakeBackend
+	before string
+}
+
+func (s *suspendBackend) suspend() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.before = s.out.String()
+	s.out.Reset()
+	return nil
+}
+
+// Suspend leaves the screen as Fini does, its mouse and paste reports off, and
+// takes it back with them on, drawing the next frame whole
+func TestSuspendHandsTheScreenBackAndTakesItAgain(t *testing.T) {
+	b := &suspendBackend{}
+	term := NewWithBackend(b, ColorModeTrueColor)
+	if err := term.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer term.Fini()
+	_ = term.SetMouseMode(MouseModeClick | MouseModeDrag)
+	_ = term.SetPasteMode(true)
+	frame := []Cell{{Rune: 'x'}}
+	term.Flush(frame, 1, 1)
+	if err := term.Suspend(); err != nil {
+		t.Fatal(err)
+	}
+	for _, seq := range [][]byte{csiMouseDragOff, csiMouseSGROff, csiPasteOff, csiCursorShow, csiAltScreenExit} {
+		if !strings.Contains(b.before, string(seq)) {
+			t.Errorf("stopped without %q: %q", seq, b.before)
+		}
+	}
+	term.Flush(frame, 1, 1)
+	var after string
+	for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		b.mu.Lock()
+		after = b.out.String()
+		b.mu.Unlock()
+		if strings.Contains(after, "x") {
+			break
+		}
+	}
+	for _, seq := range [][]byte{csiAltScreenEnter, csiMouseSGROn, csiMouseDragOn, csiPasteOn, []byte("x")} {
+		if !strings.Contains(after, string(seq)) {
+			t.Errorf("continued without %q: %q", seq, after)
+		}
+	}
+}
+
 func TestFiniLeavesAStoppedTerminal(t *testing.T) {
 	f := &fakeBackend{gate: make(chan struct{})}
 	defer close(f.gate)

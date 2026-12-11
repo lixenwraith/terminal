@@ -125,11 +125,6 @@ def render(font: ImageFont.FreeTypeFont, ch: str, width: int, height: int, thres
     return img.point(lambda v: 255 * (v >= threshold), "1").tobytes()
 
 
-# The diamond suit: a text console's font holds it and Hack does not, so the tool
-# draws it, for a program whose glyph must be one on every screen
-DIAMOND = 0x2666
-
-
 def diamond(width: int, height: int) -> bytes:
     """The suit as a rhombus about the cell's middle, in render's form"""
     img = Image.new("1", (width, height), 0)
@@ -138,6 +133,57 @@ def diamond(width: int, height: int) -> bytes:
         for x in range(width):
             img.putpixel((x, y), int(abs(x - cx) / hw + abs(y - cy) / hh <= 1))
     return img.tobytes()
+
+
+SCALE = 16  # an icon is drawn this many times over, then each pixel set from half cover
+
+
+def icon(width: int, height: int, paint) -> bytes:
+    """An icon in a box of the cell's width and a quarter more of height about its
+    middle, in render's form: paint draws on the box as a unit square, y down,
+    given a point in it and the box's width for a stroke"""
+    img = Image.new("L", (width * SCALE, height * SCALE), 0)
+    w, h = width * SCALE, 1.25 * width * SCALE
+    top = (height * SCALE - h) / 2
+
+    def at(x: float, y: float) -> tuple[float, float]:
+        return x * w, top + y * h
+
+    paint(ImageDraw.Draw(img), at, w)
+    return img.resize((width, height), Image.Resampling.BOX).point(lambda v: 255 * (v >= 128), "1").tobytes()
+
+
+def check(d: ImageDraw.ImageDraw, at, side: float) -> None:
+    d.line([at(0.08, 0.55), at(0.38, 0.85), at(0.92, 0.2)], fill=255, width=round(0.2 * side), joint="curve")
+
+
+def ballot(d: ImageDraw.ImageDraw, at, side: float) -> None:
+    for a, b in (((0.12, 0.2), (0.88, 0.86)), ((0.88, 0.2), (0.12, 0.86))):
+        d.line([at(*a), at(*b)], fill=255, width=round(0.2 * side))
+
+
+def warning(d: ImageDraw.ImageDraw, at, side: float) -> None:
+    d.polygon([at(0.5, 0.0), at(1.0, 0.95), at(0.0, 0.95)], fill=255)
+    d.line([at(0.5, 0.34), at(0.5, 0.64)], fill=0, width=round(0.16 * side))
+    d.rectangle([at(0.42, 0.72), at(0.58, 0.86)], fill=0)
+
+
+def info(d: ImageDraw.ImageDraw, at, side: float) -> None:
+    d.ellipse([at(0.0, 0.0), at(1.0, 1.0)], fill=255)
+    d.line([at(0.5, 0.42), at(0.5, 0.82)], fill=0, width=round(0.18 * side))
+    d.rectangle([at(0.41, 0.16), at(0.59, 0.32)], fill=0)
+
+
+# The tool's own glyphs, drawn where Hack has none: the diamond suit, which a text
+# console's font holds, so a program's glyph can be one on every screen, and the
+# icons a tui toast shows by its severity
+OWN = {
+    0x2666: diamond,
+    0x2139: lambda w, h: icon(w, h, info),
+    0x2713: lambda w, h: icon(w, h, check),
+    0x26A0: lambda w, h: icon(w, h, warning),
+    0x2717: lambda w, h: icon(w, h, ballot),
+}
 
 
 def pack(ttf: bytes, runes: list[int]) -> bytes:
@@ -150,8 +196,8 @@ def pack(ttf: bytes, runes: list[int]) -> bytes:
         text, lines = face(ttf, strike.text.size), face(unhinted(ttf, strike.shift), strike.lines.size)
         out += struct.pack("<HH", strike.width, strike.height)
         for c in runes:
-            if c == DIAMOND:
-                out += diamond(strike.width, strike.height)
+            if c in OWN:
+                out += OWN[c](strike.width, strike.height)
                 continue
             font, draw = (lines, strike.lines) if c in LINES else (text, strike.text)
             out += render(font, chr(c), strike.width, strike.height, draw.threshold)
@@ -177,7 +223,7 @@ def bake(args: argparse.Namespace) -> None:
     ttf = source(args.font, Path(args.cache))
     runes = code_points(ttf)
     out = Path(args.out)
-    drawn = sorted({*runes, DIAMOND})
+    drawn = sorted({*runes, *OWN})
     for name, data in (("hack.bin", pack(ttf, drawn)), ("hack.woff2", web(ttf, runes))):
         (out / name).write_bytes(data)
         print(f"{out / name}: {len(data)} bytes")
