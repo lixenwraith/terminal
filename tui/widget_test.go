@@ -362,6 +362,18 @@ func TestWrapTextIsLinearInLines(t *testing.T) {
 	}
 }
 
+// An editor's value is linear in its lines: 4000 lines allocate under 1 MiB
+func TestEditorValueIsLinearInLines(t *testing.T) {
+	e := NewEditorState(strings.Repeat("x\n", 4000))
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	v := e.Value()
+	runtime.ReadMemStats(&after)
+	if len(v) != 8000 || after.TotalAlloc-before.TotalAlloc > 1<<20 {
+		t.Fatalf("%d bytes, %d bytes allocated", len(v), after.TotalAlloc-before.TotalAlloc)
+	}
+}
+
 // Where the hint column would be narrow, the list shows names alone and the
 // cursor's hint wraps below them, in rows Rows counts; wide, hints sit beside
 func TestNarrowOptionListShowsTheCursorsHint(t *testing.T) {

@@ -189,6 +189,9 @@ r.List(items, state.Selection, state.Offset, tui.ListOpts{CursorBg: color.DarkSl
 r.ScrollBar(r.W-1, state.Offset, state.Visible, state.Total, color.IronGray)
 ```
 
+A `ListItem`'s `Bg` colors its whole row, as a diff's added or removed line or a
+marked file is, and the cursor's `CursorBg` covers it.
+
 `ScrollThumb` is the thumb a bar draws. `ScrollDrag` drives one by the
 pointer, rows counted from the track's top: a press on the thumb takes hold
 of it, a press on the track moves the thumb's middle there and takes hold, and
