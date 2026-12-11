@@ -11,7 +11,20 @@ type BarSection struct {
 	Value      string
 	LabelStyle Style
 	ValueStyle Style
-	Priority   int // Higher = survives truncation
+	Spans      []Span // Where set, the value in place of Value, each span in its own style
+	Priority   int    // Higher = survives truncation
+}
+
+// width is the cells the section takes: its label, and its spans or its value
+func (s BarSection) width() int {
+	if len(s.Spans) == 0 {
+		return RuneLen(s.Label) + RuneLen(s.Value)
+	}
+	w := RuneLen(s.Label)
+	for _, sp := range s.Spans {
+		w += RuneLen(sp.Text)
+	}
+	return w
 }
 
 // BarAlign specifies status bar alignment mode
@@ -67,7 +80,7 @@ func (r Region) StatusBar(y int, sections []BarSection, opts BarOpts) {
 	totalW := 0
 	sectionWidths := make([]int, len(sections))
 	for i, sec := range sections {
-		w := RuneLen(sec.Label) + RuneLen(sec.Value)
+		w := sec.width()
 		sectionWidths[i] = w
 		totalW += w
 		if i < len(sections)-1 {
@@ -138,20 +151,24 @@ func (r Region) StatusBar(y int, sections []BarSection, opts BarOpts) {
 }
 
 func (r Region) renderBarSection(x, y int, sec BarSection, opts BarOpts) int {
-	// Label
-	for _, ch := range sec.Label {
-		if x >= r.W-opts.Padding {
-			break
-		}
-		r.Cell(x, y, ch, sec.LabelStyle.Fg, opts.Bg, sec.LabelStyle.Attr)
-		x++
+	x = r.barText(x, y, sec.Label, sec.LabelStyle, opts)
+	if len(sec.Spans) == 0 {
+		return r.barText(x, y, sec.Value, sec.ValueStyle, opts)
 	}
-	// Value
-	for _, ch := range sec.Value {
+	for _, sp := range sec.Spans {
+		x = r.barText(x, y, sp.Text, sp.Style, opts)
+	}
+	return x
+}
+
+// barText draws s from x in st on the bar's background, as far as its padding,
+// and returns the column after it
+func (r Region) barText(x, y int, s string, st Style, opts BarOpts) int {
+	for _, ch := range s {
 		if x >= r.W-opts.Padding {
 			break
 		}
-		r.Cell(x, y, ch, sec.ValueStyle.Fg, opts.Bg, sec.ValueStyle.Attr)
+		r.Cell(x, y, ch, st.Fg, opts.Bg, st.Attr)
 		x++
 	}
 	return x

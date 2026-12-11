@@ -14,6 +14,7 @@ type ListItem struct {
 	CheckFg   color.RGB
 	Text      string
 	TextStyle Style
+	Spans     []Span    // Where set, the row's text in place of Text, each span in its own style, cut at the row's end
 	Bg        color.RGB // The row's own, zero for DefaultBg; the cursor's CursorBg covers it
 }
 
@@ -88,6 +89,11 @@ func (r Region) List(items []ListItem, cursor, scroll int, opts ListOpts) int {
 		}
 
 		// Text
+		if len(item.Spans) > 0 {
+			r.Spans(x, y, item.Spans)
+			rendered++
+			continue
+		}
 		textStyle := item.TextStyle
 		if textStyle.Bg == (color.RGB{}) {
 			textStyle.Bg = bg

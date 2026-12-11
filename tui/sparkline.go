@@ -9,6 +9,32 @@ var SparklineChars = []rune{'▁', '▂', '▃', '▄', '▅', '▆', '▇', '�
 type SparklineOpts struct {
 	Min, Max float64 // Range bounds, auto-scale if both 0
 	Style    Style
+	Gaps     bool // A value at or under Min is blank, so a histogram's empty bin stands apart from its least
+}
+
+// sparkRange is the floor values are drawn from and the span over it: opts'
+// bounds, or the values' least and greatest where both are 0
+func sparkRange(values []float64, opts SparklineOpts) (lo, span float64) {
+	lo, hi := opts.Min, opts.Max
+	if lo == 0 && hi == 0 {
+		lo, hi = values[0], values[0]
+		for _, v := range values {
+			lo, hi = min(lo, v), max(hi, v)
+		}
+	}
+	if span = hi - lo; span == 0 {
+		span = 1
+	}
+	return lo, span
+}
+
+// sparkRune is v's block over the range, clamped to it; with gaps, a value at
+// or under the floor is a space
+func sparkRune(v, lo, span float64, gaps bool) rune {
+	if gaps && v <= lo {
+		return ' '
+	}
+	return SparklineChars[min(int(max(0, min(1, (v-lo)/span))*7.99), 7)]
 }
 
 // Sparkline renders an inline graph of values, values are mapped to 8-level block characters
@@ -16,62 +42,18 @@ func (r Region) Sparkline(x, y, width int, values []float64, opts SparklineOpts)
 	if y < 0 || y >= r.H || width <= 0 || len(values) == 0 {
 		return
 	}
-
-	// Determine range
-	min, max := opts.Min, opts.Max
-	if min == 0 && max == 0 {
-		min, max = values[0], values[0]
-		for _, v := range values {
-			if v < min {
-				min = v
-			}
-			if v > max {
-				max = v
-			}
-		}
-	}
-
-	// Handle flat line
-	rangeV := max - min
-	if rangeV == 0 {
-		rangeV = 1
-	}
-
-	// Sample or use last N values if more than width
-	var sampled []float64
-	if len(values) <= width {
-		sampled = values
-	} else {
-		sampled = values[len(values)-width:]
-	}
-
-	// Render each value
+	lo, span := sparkRange(values, opts)
+	// The last width values where there are more
+	sampled := values[max(0, len(values)-width):]
 	for i, v := range sampled {
 		if x+i >= r.W {
 			break
 		}
-
-		// Normalize to 0-1
-		norm := (v - min) / rangeV
-		if norm < 0 {
-			norm = 0
-		}
-		if norm > 1 {
-			norm = 1
-		}
-
-		// Map to character index (0-7)
-		idx := int(norm * 7.99)
-		if idx > 7 {
-			idx = 7
-		}
-
-		r.Cell(x+i, y, SparklineChars[idx], opts.Style.Fg, opts.Style.Bg, opts.Style.Attr)
+		r.Cell(x+i, y, sparkRune(v, lo, span, opts.Gaps), opts.Style.Fg, opts.Style.Bg, opts.Style.Attr)
 	}
-
-	// Pad remaining width with lowest char if values shorter than width
+	// Pad remaining width as the floor if values shorter than width
 	for i := len(sampled); i < width && x+i < r.W; i++ {
-		r.Cell(x+i, y, SparklineChars[0], opts.Style.Fg, opts.Style.Bg, terminal.AttrDim)
+		r.Cell(x+i, y, sparkRune(lo, lo, span, opts.Gaps), opts.Style.Fg, opts.Style.Bg, terminal.AttrDim)
 	}
 }
 
@@ -80,52 +62,14 @@ func (r Region) SparklineV(x, y, height int, values []float64, opts SparklineOpt
 	if x < 0 || x >= r.W || height <= 0 || len(values) == 0 {
 		return
 	}
-
-	min, max := opts.Min, opts.Max
-	if min == 0 && max == 0 {
-		min, max = values[0], values[0]
-		for _, v := range values {
-			if v < min {
-				min = v
-			}
-			if v > max {
-				max = v
-			}
-		}
-	}
-
-	rangeV := max - min
-	if rangeV == 0 {
-		rangeV = 1
-	}
-
-	var sampled []float64
-	if len(values) <= height {
-		sampled = values
-	} else {
-		sampled = values[len(values)-height:]
-	}
-
+	lo, span := sparkRange(values, opts)
+	sampled := values[max(0, len(values)-height):]
 	// Render bottom-up
 	for i, v := range sampled {
 		yPos := y + height - 1 - i
 		if yPos < y || yPos >= r.H {
 			continue
 		}
-
-		norm := (v - min) / rangeV
-		if norm < 0 {
-			norm = 0
-		}
-		if norm > 1 {
-			norm = 1
-		}
-
-		idx := int(norm * 7.99)
-		if idx > 7 {
-			idx = 7
-		}
-
-		r.Cell(x, yPos, SparklineChars[idx], opts.Style.Fg, opts.Style.Bg, opts.Style.Attr)
+		r.Cell(x, yPos, sparkRune(v, lo, span, opts.Gaps), opts.Style.Fg, opts.Style.Bg, opts.Style.Attr)
 	}
 }

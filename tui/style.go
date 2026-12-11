@@ -14,6 +14,13 @@ type Style struct {
 	Attr terminal.Attr
 }
 
+// Span is a run of text in a style of its own, as a line drawn in several
+// colors is a list of them
+type Span struct {
+	Text  string
+	Style Style
+}
+
 // DefaultStyle returns style with zero values (transparent bg)
 func DefaultStyle(fg color.RGB) Style {
 	return Style{Fg: fg}
