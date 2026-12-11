@@ -58,6 +58,7 @@ type Window struct {
 	dp      atomic.Uint64 // the zoom, a cell's height in dp as float64 bits, 0 for the font's own
 	pointer atomic.Uint32 // pointerOff, pointerButtons or pointerMotion
 	asks    chan keyAsk   // the latest SetKeyReport the window has not taken
+	iconify chan struct{} // a Suspend the window's thread has not done
 	keys    terminal.HostKeys
 
 	mu             sync.Mutex
@@ -124,6 +125,7 @@ func newWindow(cfg Config) *Window {
 		stop:    make(chan struct{}),
 		done:    make(chan struct{}),
 		asks:    make(chan keyAsk, 1),
+		iconify: make(chan struct{}, 1),
 	}
 	w.keys.Post = func(ev terminal.Event) { w.post(ev) }
 	w.setCell(cfg.Cell)
@@ -365,6 +367,26 @@ func (w *Window) cellAt(px, py int) (int, int) {
 	cw, ch := w.cell()
 	x, y := (px-(w.winW-cols*cw)/2)/cw, (py-(w.winH-rows*ch)/2)/ch
 	return min(max(x, 0), cols-1), min(max(y, 0), rows-1)
+}
+
+// Suspend minimizes the window, as a terminal's process stops at Ctrl+Z; it
+// returns at once, the window's thread doing it
+func (w *Window) Suspend() error {
+	select {
+	case w.iconify <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
+// modified reports a modifier pressed or let go while a button is held as the
+// pointer's drag where it is, as a terminal does, so what a drop does with a
+// modifier follows the key before the pointer moves
+func (w *Window) modified(held terminal.MouseButton, mods terminal.Modifier) {
+	if held != terminal.MouseBtnNone && w.pointer.Load() != pointerOff {
+		w.post(terminal.Event{Type: terminal.EventMouse, MouseX: w.lastCell[0], MouseY: w.lastCell[1],
+			MouseBtn: held, MouseAction: terminal.MouseActionDrag, Modifiers: mods})
+	}
 }
 
 func (w *Window) post(ev terminal.Event) bool {

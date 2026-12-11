@@ -211,6 +211,27 @@ func poll(t *testing.T, term Terminal) Event {
 // what they came to before releases are reported; focus is reported with them,
 // and they end, Lost, as focus leaves. Going back to presses releases what is
 // held, pops the flags and stops focus reports, and Fini pops them too.
+// A modifier pressed or let go while a mouse button is held reports a drag where
+// the pointer is, with the modifiers it leaves; with no button held, or as a
+// repeat, it reports nothing
+func TestAModifierWithAButtonHeldIsADragInPlace(t *testing.T) {
+	got := decoded(KeyReportReleases, strings.Join([]string{
+		"\x1b[<0;5;7M",    // left pressed at 4,6
+		"\x1b[57442;5u",   // left Ctrl down
+		"\x1b[57442;5:2u", // its repeat
+		"\x1b[57442;1:3u", // left Ctrl up
+		"\x1b[<0;5;7m",    // left let go
+		"\x1b[57442;5u",   // Ctrl down, no button held
+	}, ""))
+	at := func(a MouseAction, m Modifier) Event {
+		return Event{Type: EventMouse, MouseX: 4, MouseY: 6, MouseBtn: MouseBtnLeft, MouseAction: a, Modifiers: m}
+	}
+	want := []Event{at(MouseActionPress, 0), at(MouseActionDrag, ModCtrl), at(MouseActionDrag, 0), at(MouseActionRelease, 0)}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %+v\nwant %+v", got, want)
+	}
+}
+
 func TestProtocolSourceComesAndGoes(t *testing.T) {
 	f := &fakeKeyTerm{has: true}
 	term := newTerm(f, ColorMode256)

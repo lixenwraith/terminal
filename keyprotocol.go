@@ -32,6 +32,9 @@ var (
 	csiFocusOff = []byte("\x1b[?1004l")
 )
 
+// The protocol's codes for the modifier keys, left Shift to right Meta
+const protoLeftShift, protoRightMeta int32 = 57441, 57452
+
 // protoTimeout bounds an exchange with the terminal; one that answers nothing
 // by then has no protocol to use
 var protoTimeout = 2 * time.Second
@@ -287,7 +290,9 @@ func parseKeyParams(p []byte) (v keyParams, ok bool) {
 // on: Shift goes into the character, Ctrl with a character becomes its control
 // key, Alt stays a modifier, and Super and the locks are not reported. Keys a
 // legacy terminal sends nothing for (lone modifiers, media keys, F13 and up)
-// are dropped.
+// are dropped, but for a modifier pressed or let go while a mouse button is
+// held: a drag in place, as a window reports it, so a drop's copy or move can
+// follow the key before the pointer moves.
 func (r *inputReader) protoKey(params []byte, final byte) bool {
 	v, ok := parseKeyParams(params)
 	if !ok {
@@ -313,6 +318,13 @@ func (r *inputReader) protoKey(params []byte, final byte) bool {
 			if c >= 0 && printable(rune(c)) {
 				text = append(text, rune(c))
 			}
+		}
+		if num >= protoLeftShift && num <= protoRightMeta {
+			if r.held != MouseBtnNone && action != KeyRepeat {
+				r.sendEvent(Event{Type: EventMouse, MouseX: r.at[0], MouseY: r.at[1], MouseBtn: r.held,
+					MouseAction: MouseActionDrag, Modifiers: keyModifiers(mods)})
+			}
+			return true
 		}
 		if !protoCodeKey(num, v[0][1], mods, text, &ev) {
 			// A key with no legacy key, or text with no key: its text is taps

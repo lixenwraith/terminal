@@ -4,6 +4,32 @@ package window
 
 import "github.com/lixenwraith/terminal"
 
+// modifierMask is the state bit a modifier key's keysym sets, 0 for another key
+func modifierMask(keysym uint64) uint32 {
+	switch keysym {
+	case 0xffe1, 0xffe2: // Shift_L, Shift_R
+		return stateShift
+	case 0xffe3, 0xffe4: // Control_L, Control_R
+		return stateControl
+	case 0xffe7, 0xffe8, 0xffe9, 0xffea: // Meta_L, Meta_R, Alt_L, Alt_R
+		return stateMod1
+	}
+	return 0
+}
+
+// heldButton is the first button a state holds
+func heldButton(state uint32) terminal.MouseButton {
+	switch {
+	case state&stateButton1 != 0:
+		return terminal.MouseBtnLeft
+	case state&stateButton2 != 0:
+		return terminal.MouseBtnMiddle
+	case state&stateButton3 != 0:
+		return terminal.MouseBtnRight
+	}
+	return terminal.MouseBtnNone
+}
+
 // X modifier state bits
 const (
 	stateShift   = 1 << 0

@@ -181,7 +181,8 @@ resizes as `Event`s on a channel, and takes a pointer mode and a key report ask.
 `NewWithHost(h)` makes one a Terminal, so a program written to the interface runs
 on it as it is. `SetMouseMode` becomes the pointer mode and `Clear` a frame of
 blanks; the cursor calls do nothing, a paste is one `EventPaste` whatever the
-paste mode, and `Fini` calls the host's `Close` if it has one.
+paste mode, `Fini` calls the host's `Close` if it has one, and `Suspend` its
+`Suspend`, which a window answers by minimizing.
 
 `HostKeys` is the key report every host shares: presses until a program asks for
 releases (`Ask`), then each key's press, repeats and release paired by the host's
@@ -381,7 +382,10 @@ division approximation; `SoftLight` uses init-time LUTs replacing `math.Sqrt`.
   wheel's four directions, back and forward), `MouseAction`
   (press/release/move/drag; a wheel step is a press with no release),
   modifiers. Enable via `SetMouseMode(MouseModeClick | MouseModeDrag)`; SGR
-  protocol only.
+  protocol only. A modifier pressed or let go while a button is held is a drag
+  where the pointer is, so a drop that copies with Ctrl follows the key before
+  the pointer moves: in a window, and in a terminal whose key protocol reports
+  releases (below); a legacy terminal sends nothing for a lone modifier.
 - `EventResize` — new `Width`/`Height`
 - `EventPaste` — `Text` holds a whole paste, as sent, control characters
   included. Enable via `SetPasteMode(true)` (bracketed paste); off, a paste
@@ -411,6 +415,14 @@ console to know it is the one the player sees: with all three redirected
 refuses it. A resize on Windows arrives with the console's size record, and a
 poll every 100 ms catches a record a read took past.
 `PostEvent` injects synthetic events (used for clean shutdown of blocked `PollEvent`).
+
+`Suspend` is a program's Ctrl+Z, a raw terminal sending the key rather than
+the signal: the screen goes back as `Fini` leaves it, the process stops until
+its shell continues it (`fg`), and the screen and its modes come back with the
+next frame drawn whole and the size read again. It refuses, saying why, where no
+shell could continue the process: stops ignored, the process leading its
+session (run with `exec`, or as a terminal's own command), its parent gone or
+in another session; and while a console's keyboard is raw.
 
 ### Key releases
 

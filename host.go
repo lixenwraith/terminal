@@ -1,6 +1,7 @@
 package terminal
 
 import (
+	"errors"
 	"slices"
 	"sync"
 	"time"
@@ -90,6 +91,15 @@ func (t *hostTerm) pump() {
 }
 
 // Fini stops taking the host's events, then closes a host that can be closed
+// Suspend has the host give its screen back, as a window minimizing; a host
+// without the means says so
+func (t *hostTerm) Suspend() error {
+	if s, ok := t.Host.(interface{ Suspend() error }); ok {
+		return s.Suspend()
+	}
+	return errors.New("terminal: no suspend on this host")
+}
+
 func (t *hostTerm) Fini() {
 	t.mu.Lock()
 	if t.finalized {

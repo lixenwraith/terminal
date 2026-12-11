@@ -96,7 +96,7 @@ const (
 	wmRButtonDown, wmRButtonUp, wmMButtonDown, wmMButtonUp          = 0x0204, 0x0205, 0x0207, 0x0208
 	wmMouseWheel, wmXButtonDown, wmXButtonUp, wmMouseHWheel         = 0x020A, 0x020B, 0x020C, 0x020E
 	wmEnterMenuLoop, wmSizing, wmEnterSizeMove, wmDpiChanged        = 0x0211, 0x0214, 0x0231, 0x02E0
-	wmStop                                                          = 0x8000 // WM_APP
+	wmStop, wmIconify                                               = 0x8000, 0x8001 // WM_APP on
 )
 
 // Arguments and flags of the calls above, under their Win32 names
@@ -250,6 +250,8 @@ func (w *Window) relay() {
 			procInvalidateRect.Call(w.hwnd, 0, 0)
 		case a := <-w.asks:
 			w.keys.Ask(a.report, a.allow, true) // Windows tells a repeat from a press
+		case <-w.iconify:
+			procPostMessageW.Call(w.hwnd, wmIconify, 0, 0)
 		}
 	}
 }
@@ -433,6 +435,9 @@ func (w *Window) handle(message uint32, wParam, lParam uintptr) uintptr {
 	case wmStop:
 		procPostQuitMessage.Call(0)
 		return 0
+	case wmIconify:
+		procShowWindow.Call(w.hwnd, windows.SW_MINIMIZE)
+		return 0
 	case wmKillFocus, wmActivate, wmEnterMenuLoop, wmEnterSizeMove:
 		// The keys' releases go elsewhere from here: to another window, or to a loop
 		// of the system's that moves the window or runs its menu
@@ -443,9 +448,15 @@ func (w *Window) handle(message uint32, wParam, lParam uintptr) uintptr {
 		if message == wmSysKeyDown && wParam == vkF4 {
 			break // Alt+F4 is the system's, which answers with wmClose
 		}
+		if wParam == vkShift || wParam == vkControl || wParam == vkMenu {
+			w.modified(pressed(), held())
+		}
 		w.keyDown(wParam, lParam)
 		return 0
 	case wmKeyUp, wmSysKeyUp: // never the system's, which would open the menu on Alt or F10
+		if wParam == vkShift || wParam == vkControl || wParam == vkMenu {
+			w.modified(pressed(), held())
+		}
 		w.keys.Up(keyCode(wParam, lParam))
 		w.down = noKey
 		return 0
