@@ -567,3 +567,36 @@ func TestLabelsKeepTheirRunesTogether(t *testing.T) {
 		}
 	}
 }
+
+// A list row of spans draws each in its own style over the row's background,
+// cut at the row's end, and a bar section's spans take their width
+func TestSpansDrawEachInItsOwnStyle(t *testing.T) {
+	r := canvas(6, 1, DefaultTheme)
+	red, blue, bg := color.RGB{R: 200}, color.RGB{B: 200}, color.RGB{G: 50}
+	spans := []Span{{Text: "ab", Style: Style{Fg: red}}, {Text: "cdefg", Style: Style{Fg: blue, Attr: terminal.AttrBold}}}
+	r.List([]ListItem{{Spans: spans, Bg: bg}}, -1, 0, ListOpts{IconWidth: 1})
+	if got := row(r, 0); got != " abcde" {
+		t.Fatalf("row %q", got)
+	}
+	for x, want := range map[int]Style{1: {Fg: red, Bg: bg}, 3: {Fg: blue, Bg: bg, Attr: terminal.AttrBold}} {
+		if c := r.Cells[x]; c.Fg != want.Fg || c.Bg != want.Bg || c.Attrs != want.Attr {
+			t.Errorf("column %d %+v, want %+v", x, c, want)
+		}
+	}
+	bar := canvas(12, 1, DefaultTheme)
+	bar.StatusBar(0, []BarSection{{Label: "x", Spans: spans[:1], Priority: 1}, {Spans: spans[1:]}},
+		BarOpts{Separator: " ", Align: BarAlignRight})
+	if got, c := row(bar, 0), bar.Cells[3]; got != "  xab cdefg" || c.Fg != red {
+		t.Fatalf("bar %q, a %+v", got, c)
+	}
+}
+
+// A sparkline with gaps draws a value at its floor blank and the least above it
+// as the lowest block, so one entry stands apart from none
+func TestASparklineWithGapsLeavesItsFloorBlank(t *testing.T) {
+	r := canvas(5, 1, DefaultTheme)
+	r.Sparkline(0, 0, 5, []float64{0, 1, 0, 100, 0}, SparklineOpts{Max: 100, Gaps: true})
+	if got := row(r, 0); got != " ▁ █" {
+		t.Fatalf("%q", got)
+	}
+}

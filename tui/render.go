@@ -42,6 +42,16 @@ func (r Region) TextStyled(x, y int, s string, style Style) {
 	}
 }
 
+// Spans renders spans one after another from x, each in its own style, cut at
+// the region's edge, and returns the column after the last
+func (r Region) Spans(x, y int, spans []Span) int {
+	for _, s := range spans {
+		r.TextStyled(x, y, s.Text, s.Style)
+		x += RuneLen(s.Text)
+	}
+	return x
+}
+
 // TextRight renders text right-aligned on row
 func (r Region) TextRight(y int, s string, fg, bg color.RGB, attr terminal.Attr) {
 	x := r.W - RuneLen(s)

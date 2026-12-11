@@ -92,6 +92,7 @@ r.TextCenter(y, "title", fg, bg, terminal.AttrBold)
 r.TextRight(y, "hint", fg, bg, terminal.AttrDim)
 lines := r.TextBlock(x, y, longText, fg, bg, attr) // word-wrapped, returns line count
 r.TextStyled(x, y, s, tui.Style{Fg: fg, Bg: bg, Attr: attr})
+x = r.Spans(x, y, []tui.Span{{Text: "4.1", Style: num}, {Text: "K", Style: unit}}) // each its own style
 ```
 
 String utilities operate on rune counts: `RuneLen`, `Truncate` /
@@ -190,7 +191,13 @@ r.ScrollBar(r.W-1, state.Offset, state.Visible, state.Total, color.IronGray)
 ```
 
 A `ListItem`'s `Bg` colors its whole row, as a diff's added or removed line or a
-marked file is, and the cursor's `CursorBg` covers it.
+marked file is, and the cursor's `CursorBg` covers it. Its `Spans`, where set,
+are its text in several styles, as a size's unit or a date's age in a color of
+its own; a `BarSection`'s `Spans` are its value so.
+
+A sparkline with `Gaps` draws a value at or under `Min` blank and the least
+above it as the lowest block, so a histogram's lone entry stands apart from an
+empty bin.
 
 `ScrollThumb` is the thumb a bar draws. `ScrollDrag` drives one by the
 pointer, rows counted from the track's top: a press on the thumb takes hold
