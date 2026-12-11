@@ -14,6 +14,7 @@ type ListItem struct {
 	CheckFg   color.RGB
 	Text      string
 	TextStyle Style
+	Bg        color.RGB // The row's own, zero for DefaultBg; the cursor's CursorBg covers it
 }
 
 // ListOpts configures list rendering
@@ -44,8 +45,10 @@ func (r Region) List(items []ListItem, cursor, scroll int, opts ListOpts) int {
 		item := items[idx]
 		isCursor := idx == cursor
 
-		// Row background
 		bg := opts.DefaultBg
+		if item.Bg != (color.RGB{}) {
+			bg = item.Bg
+		}
 		if isCursor {
 			bg = opts.CursorBg
 		}

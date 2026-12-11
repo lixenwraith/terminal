@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"strings"
+
 	"github.com/lixenwraith/terminal"
 )
 
@@ -46,16 +48,7 @@ func NewEditorState(initial string) *EditorState {
 // --- Value access ---
 
 // Value returns all lines joined with newlines
-func (e *EditorState) Value() string {
-	if len(e.Lines) == 0 {
-		return ""
-	}
-	result := e.Lines[0]
-	for i := 1; i < len(e.Lines); i++ {
-		result += "\n" + e.Lines[i]
-	}
-	return result
-}
+func (e *EditorState) Value() string { return strings.Join(e.Lines, "\n") }
 
 // SetValue replaces all content and resets cursor
 func (e *EditorState) SetValue(s string) {
