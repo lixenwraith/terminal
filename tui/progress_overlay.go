@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"cmp"
+
 	"github.com/lixenwraith/color"
 	"github.com/lixenwraith/terminal"
 )
@@ -43,16 +45,30 @@ const (
 	SpinnerGrow                        // ▁▃▄▅▆▇█▇▆▅▄▃
 )
 
-// Spinner frame sets
-var spinnerSets = map[SpinnerStyle][]rune{
-	SpinnerBraille: {'⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'},
-	SpinnerDots:    {'⣾', '⣽', '⣻', '⢿', '⡿', '⣟', '⣯', '⣷'},
-	SpinnerLine:    {'|', '/', '-', '\\'},
-	SpinnerBlock:   {'▖', '▘', '▝', '▗'},
-	SpinnerCircle:  {'◐', '◓', '◑', '◒'},
-	SpinnerArc:     {'◜', '◠', '◝', '◞', '◡', '◟'},
-	SpinnerBounce:  {'⠁', '⠂', '⠄', '⠂'},
-	SpinnerGrow:    {'▁', '▃', '▄', '▅', '▆', '▇', '█', '▇', '▆', '▅', '▄', '▃'},
+// spinnerRunes are each SpinnerStyle's frames
+var spinnerRunes = [...][]rune{
+	SpinnerBraille: []rune("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"),
+	SpinnerDots:    []rune("⣾⣽⣻⢿⡿⣟⣯⣷"),
+	SpinnerLine:    []rune(`|/-\`),
+	SpinnerBlock:   []rune("▖▘▝▗"),
+	SpinnerCircle:  []rune("◐◓◑◒"),
+	SpinnerArc:     []rune("◜◠◝◞◡◟"),
+	SpinnerBounce:  []rune("⠁⠂⠄⠂"),
+	SpinnerGrow:    []rune("▁▃▄▅▆▇█▇▆▅▄▃"),
+}
+
+// frame is the spinner's rune at an animation frame; an unknown style spins
+// as SpinnerBraille
+func (s SpinnerStyle) frame(n int) rune {
+	if int(s) >= len(spinnerRunes) {
+		s = SpinnerBraille
+	}
+	f := spinnerRunes[s]
+	n %= len(f)
+	if n < 0 {
+		n = -n
+	}
+	return f[n]
 }
 
 // BarStyle defines progress bar appearance
@@ -69,8 +85,8 @@ const (
 	BarStyleThick                   // ▰▱
 )
 
-// Bar character sets: [filled, partial, empty]
-var barCharSets = map[BarStyle][3]rune{
+// barRunes are each BarStyle's filled, partial and empty runes
+var barRunes = [...][3]rune{
 	BarStyleBlock:   {'█', '▌', '░'},
 	BarStyleShade:   {'▓', '▒', '░'},
 	BarStyleArrow:   {'=', '>', '-'},
@@ -122,292 +138,136 @@ func DefaultProgressOpts(title, message string, ptype ProgressType) ProgressOver
 	}
 }
 
+// progressTypes are what each ProgressType draws: a spinner beside the
+// message, or a bar under it with its percent or not
+var progressTypes = [...]struct{ spins, percent bool }{
+	ProgressSpinner:       {spins: true},
+	ProgressDeterminate:   {percent: true},
+	ProgressIndeterminate: {},
+	ProgressPulse:         {percent: true},
+	ProgressDots:          {spins: true},
+}
+
+// progressFrames are each ProgressStyle's frame, and the colors and bar it
+// puts in place of the opts'
+var progressFrames = [...]struct {
+	line          LineType
+	shadow        bool
+	accent, barFg color.RGB // where set
+	block         bool      // the bar drawn in BarStyleBlock
+}{
+	ProgressStyleMinimal: {line: LineNone},
+	ProgressStyleBox:     {line: LineSingle},
+	ProgressStyleDouble:  {line: LineDouble},
+	ProgressStyleRounded: {line: LineRounded},
+	ProgressStyleShadow:  {line: LineSingle, shadow: true},
+	ProgressStyleNeon:    {line: LineDouble, accent: color.RGB{G: 255, B: 200}, barFg: color.RGB{R: 255, B: 255}},
+	ProgressStyleRetro:   {line: LineHeavy, block: true},
+}
+
 // ProgressOverlay renders centered progress overlay
 func (r Region) ProgressOverlay(opts ProgressOverlayOpts) Region {
 	if r.W < 10 || r.H < 5 {
 		return Region{}
 	}
-
-	// Calculate overlay dimensions
-	overlayW := opts.Width
-	if overlayW == 0 {
-		overlayW = 40
+	frame := progressFrames[ProgressStyleBox]
+	if int(opts.Style) < len(progressFrames) {
+		frame = progressFrames[opts.Style]
 	}
-	if overlayW > r.W-4 {
-		overlayW = r.W - 4
-	}
-
-	// Height: title + message + progress + cancel hint
-	overlayH := 3 // border top/bottom + 1 content
-	if opts.Title != "" {
-		overlayH++ // Title takes space on border
-	}
-	if opts.Message != "" {
-		overlayH++
-	}
-	if opts.Type != ProgressSpinner && opts.Type != ProgressDots {
-		overlayH++ // Progress bar row
-	}
-	if opts.Cancelable {
-		overlayH++
-	}
-	if overlayH > r.H-2 {
-		overlayH = r.H - 2
-	}
-
-	// Center overlay
-	overlay := Center(r, overlayW, overlayH)
-
-	// Determine border type
-	var borderLine LineType
-	switch opts.Style {
-	case ProgressStyleMinimal:
-		borderLine = LineNone
-	case ProgressStyleBox:
-		borderLine = LineSingle
-	case ProgressStyleDouble:
-		borderLine = LineDouble
-	case ProgressStyleRounded:
-		borderLine = LineRounded
-	case ProgressStyleShadow:
-		// Draw shadow first
-		shadow := r.Sub(overlay.X-r.X+1, overlay.Y-r.Y+1, overlayW, overlayH)
-		shadow.Fill(color.RGB{R: 10, G: 10, B: 15})
-		borderLine = LineSingle
-	case ProgressStyleNeon:
-		borderLine = LineDouble
-		opts.AccentFg = color.RGB{R: 0, G: 255, B: 200}
-		opts.BarFg = color.RGB{R: 255, G: 0, B: 255}
-	case ProgressStyleRetro:
-		borderLine = LineHeavy
+	opts.AccentFg = cmp.Or(frame.accent, opts.AccentFg)
+	opts.BarFg = cmp.Or(frame.barFg, opts.BarFg)
+	if frame.block {
 		opts.BarStyle = BarStyleBlock
 	}
+	var kind struct{ spins, percent bool }
+	if int(opts.Type) < len(progressTypes) {
+		kind = progressTypes[opts.Type]
+	}
+	opts.ShowPercent = opts.ShowPercent && kind.percent
 
-	// Draw frame
-	overlay.BoxFilled(borderLine, opts.Fg, opts.Bg)
-
-	// Title on border
+	// The frame around a row for the spinner and the message, or for the
+	// message and the bar, and one for the cancel hint; the title is on the frame
+	w := min(cmp.Or(opts.Width, 40), r.W-4)
+	rows := 1 + boolToInt(!kind.spins && opts.Message != "") + boolToInt(opts.Cancelable)
+	overlay := Center(r, w, min(2+rows, r.H-2))
+	if frame.shadow {
+		r.shadow(overlay, shadowBg)
+	}
+	overlay.BoxFilled(frame.line, opts.Fg, opts.Bg)
 	if opts.Title != "" {
-		title := " " + opts.Title + " "
-		titleLen := RuneLen(title)
-		if titleLen > overlayW-4 {
-			title = Truncate(title, overlayW-4)
-			titleLen = RuneLen(title)
-		}
-		overlay.Text((overlayW-titleLen)/2, 0, title, opts.AccentFg, opts.Bg, terminal.AttrBold)
+		overlay.title((w-min(RuneLen(opts.Title)+2, w-4))/2, 0, w-4, opts.Title, Style{Fg: opts.AccentFg, Bg: opts.Bg, Attr: terminal.AttrBold})
 	}
 
-	// Content area
 	content := overlay.Inset(1)
+	text := Style{Fg: opts.Fg, Bg: opts.Bg}
 	y := 0
-
-	// Spinner/dots for spinner types - inline with message
-	if opts.Type == ProgressSpinner || opts.Type == ProgressDots {
-		spinnerChar := r.getSpinnerChar(opts)
+	if kind.spins {
 		if content.W > 2 {
-			content.Cell(0, y, spinnerChar, opts.AccentFg, opts.Bg, terminal.AttrBold)
+			content.CellStyled(0, y, opts.SpinnerStyle.frame(opts.Frame), Style{Fg: opts.AccentFg, Bg: opts.Bg, Attr: terminal.AttrBold})
 		}
-
-		// Message after spinner
-		if opts.Message != "" {
-			msg := opts.Message
-			availW := content.W - 2
-			if RuneLen(msg) > availW {
-				msg = Truncate(msg, availW)
-			}
-			content.Text(2, y, msg, opts.Fg, opts.Bg, terminal.AttrNone)
-		}
+		content.textCut(2, y, content.W-2, opts.Message, text)
 		y++
 	} else {
-		// Message on its own line
 		if opts.Message != "" {
-			msg := opts.Message
-			if RuneLen(msg) > content.W {
-				msg = Truncate(msg, content.W)
-			}
-			content.TextCenter(y, msg, opts.Fg, opts.Bg, terminal.AttrNone)
+			content.textCut((content.W-min(RuneLen(opts.Message), content.W))/2, y, content.W, opts.Message, text)
 			y++
 		}
-
-		// Progress bar
 		if y < content.H {
-			r.renderProgressBar(content.Sub(0, y, content.W, 1), opts)
+			content.Sub(0, y, content.W, 1).progressBar(opts)
 			y++
 		}
 	}
 
-	// Cancel hint
 	if opts.Cancelable && y < content.H {
-		hint := opts.CancelKey + " to cancel"
-		if opts.CancelKey == "" {
-			hint = "Esc to cancel"
-		}
+		hint := cmp.Or(opts.CancelKey, "Esc") + " to cancel"
 		content.TextCenter(y, hint, color.RGB{R: 120, G: 120, B: 130}, opts.Bg, terminal.AttrDim)
 	}
-
 	return overlay
 }
 
-func (r Region) getSpinnerChar(opts ProgressOverlayOpts) rune {
-	frames := spinnerSets[opts.SpinnerStyle]
-	if len(frames) == 0 {
-		frames = spinnerSets[SpinnerBraille]
-	}
-	idx := opts.Frame % len(frames)
-	if idx < 0 {
-		idx = -idx
-	}
-	return frames[idx]
-}
-
-func (r Region) renderProgressBar(bar Region, opts ProgressOverlayOpts) {
-	if bar.W < 3 || bar.H < 1 {
+// progressBar draws the bar of a determinate, indeterminate or pulse
+// overlay across the region's row, its percent and its ETA after it
+func (r Region) progressBar(opts ProgressOverlayOpts) {
+	if r.W < 3 || r.H < 1 {
 		return
 	}
-
-	barW := bar.W
-	labelW := 0
-
-	// Reserve space for percentage
-	if opts.ShowPercent {
-		labelW = 5 // " 100%"
-		barW -= labelW
-	}
-
-	// Reserve space for ETA
+	barW := r.W - 5*boolToInt(opts.ShowPercent)
 	if opts.ShowETA != "" {
-		etaW := RuneLen(opts.ShowETA) + 1
-		barW -= etaW
+		barW -= RuneLen(opts.ShowETA) + 1
 	}
+	barW = max(barW, 3)
 
-	if barW < 3 {
-		barW = 3
+	set := barRunes[BarStyleBlock]
+	if int(opts.BarStyle) < len(barRunes) {
+		set = barRunes[opts.BarStyle]
 	}
-
-	chars := barCharSets[opts.BarStyle]
-
+	fill, empty := Style{Fg: opts.BarFg, Bg: opts.Bg}, Style{Fg: opts.BarBg, Bg: opts.Bg}
+	pct := unit(opts.Progress)
 	switch opts.Type {
 	case ProgressDeterminate:
-		pct := opts.Progress
-		if pct < 0 {
-			pct = 0
-		}
-		if pct > 1 {
-			pct = 1
-		}
-
-		filled := int(float64(barW) * pct)
-		remainder := float64(barW)*pct - float64(filled)
-
-		for x := 0; x < barW; x++ {
-			var ch rune
-			var fg color.RGB
-			if x < filled {
-				ch = chars[0]
-				fg = opts.BarFg
-			} else if x == filled && remainder >= 0.5 {
-				ch = chars[1]
-				fg = opts.BarFg
-			} else {
-				ch = chars[2]
-				fg = opts.BarBg
-			}
-			bar.Cell(x, 0, ch, fg, opts.Bg, terminal.AttrNone)
-		}
-
-		// Percentage
-		if opts.ShowPercent {
-			pctStr := formatPercent(int(pct * 100))
-			bar.Text(barW+1, 0, pctStr, opts.Fg, opts.Bg, terminal.AttrNone)
-		}
-
+		r.bar(0, 0, barW, pct, set, fill, empty)
 	case ProgressIndeterminate:
-		// Marquee effect
+		// A marquee a quarter of the bar wide, bouncing between its ends
 		pos := opts.Frame % (barW * 2)
 		if pos >= barW {
 			pos = barW*2 - pos - 1
 		}
-		markerW := barW / 4
-		if markerW < 2 {
-			markerW = 2
-		}
-
-		for x := 0; x < barW; x++ {
-			var ch rune
-			var fg color.RGB
-			if x >= pos && x < pos+markerW {
-				ch = chars[0]
-				fg = opts.BarFg
-			} else {
-				ch = chars[2]
-				fg = opts.BarBg
-			}
-			bar.Cell(x, 0, ch, fg, opts.Bg, terminal.AttrNone)
-		}
-
+		r.run(0, 0, barW, set[2], empty)
+		r.run(pos, 0, min(max(barW/4, 2), barW-pos), set[0], fill)
 	case ProgressPulse:
-		// Pulsing intensity based on frame
-		pulsePhase := opts.Frame % 20
-		intensity := float64(pulsePhase) / 20.0
-		if pulsePhase > 10 {
-			intensity = 1.0 - float64(pulsePhase-10)/10.0
-		}
-
-		pct := opts.Progress
-		if pct < 0 {
-			pct = 0
-		}
-		if pct > 1 {
-			pct = 1
-		}
-
-		filled := int(float64(barW) * pct)
-
-		for x := 0; x < barW; x++ {
-			var ch rune
-			var fg color.RGB
-			if x < filled {
-				ch = chars[0]
-				// Pulse the color
-				fg = color.RGB{
-					R: uint8(float64(opts.BarFg.R) * (0.5 + intensity*0.5)),
-					G: uint8(float64(opts.BarFg.G) * (0.5 + intensity*0.5)),
-					B: uint8(float64(opts.BarFg.B) * (0.5 + intensity*0.5)),
-				}
-			} else {
-				ch = chars[2]
-				fg = opts.BarBg
-			}
-			bar.Cell(x, 0, ch, fg, opts.Bg, terminal.AttrNone)
-		}
-
-		if opts.ShowPercent {
-			pctStr := formatPercent(int(pct * 100))
-			bar.Text(barW+1, 0, pctStr, opts.Fg, opts.Bg, terminal.AttrNone)
-		}
+		// The filled cells brighten to full and dim to half over 20 frames
+		phase := (opts.Frame%20 + 20) % 20
+		fill.Fg = color.Scale(opts.BarFg, 1-float64(max(phase-10, 10-phase))/20)
+		full := int(float64(barW) * pct)
+		r.run(0, 0, full, set[0], fill)
+		r.run(full, 0, barW-full, set[2], empty)
 	}
-
-	// ETA
+	if opts.ShowPercent {
+		r.percent(barW, 0, 5, int(pct*100), Style{Fg: opts.Fg, Bg: opts.Bg})
+	}
 	if opts.ShowETA != "" {
-		etaX := bar.W - RuneLen(opts.ShowETA)
-		bar.Text(etaX, 0, opts.ShowETA, color.RGB{R: 150, G: 150, B: 160}, opts.Bg, terminal.AttrDim)
+		r.Text(r.W-RuneLen(opts.ShowETA), 0, opts.ShowETA, color.RGB{R: 150, G: 150, B: 160}, opts.Bg, terminal.AttrDim)
 	}
-}
-
-func formatPercent(pct int) string {
-	if pct > 100 {
-		pct = 100
-	}
-	if pct < 0 {
-		pct = 0
-	}
-	if pct == 100 {
-		return "100%"
-	}
-	if pct >= 10 {
-		return " " + string(rune('0'+pct/10)) + string(rune('0'+pct%10)) + "%"
-	}
-	return "  " + string(rune('0'+pct)) + "%"
 }
 
 // ProgressState manages progress overlay state

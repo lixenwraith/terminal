@@ -1,14 +1,9 @@
 package tui
 
-import "github.com/lixenwraith/terminal"
+import (
+	"cmp"
 
-// Align specifies text alignment within a column
-type Align uint8
-
-const (
-	AlignLeft Align = iota
-	AlignRight
-	AlignCenter
+	"github.com/lixenwraith/terminal"
 )
 
 // TableOpts configures table rendering
@@ -31,153 +26,106 @@ func DefaultTableOpts() TableOpts {
 	}
 }
 
-// CalculateColumnWidths computes optimal column widths for given data
-// Returns widths that fit within availableW, respecting fixed widths in opts
+// CalculateColumnWidths computes column widths for the data that fit within
+// availableW, respecting fixed widths in opts; Table's are these for the rows
+// it draws
 func CalculateColumnWidths(availableW int, headers []string, rows [][]string, opts TableOpts) []int {
 	if len(headers) == 0 {
 		return nil
 	}
+	return columnWidths(make([]int, len(headers)), availableW, headers, rows, opts)
+}
 
+// columnWidths fills widths, one per header, with each column's widest cell
+// or its fixed width, scaled down together where they do not fit
+func columnWidths(widths []int, availableW int, headers []string, rows [][]string, opts TableOpts) []int {
 	cols := len(headers)
-	widths := make([]int, cols)
-	separatorW := 1 // space between columns
-
-	// Start with header widths
 	for i, h := range headers {
 		widths[i] = RuneLen(h)
 	}
-
-	// Expand to fit data
 	for _, row := range rows {
 		for i := 0; i < cols && i < len(row); i++ {
-			w := RuneLen(row[i])
-			if w > widths[i] {
-				widths[i] = w
-			}
+			widths[i] = max(widths[i], RuneLen(row[i]))
 		}
 	}
-
-	// Apply fixed widths from opts
 	for i := 0; i < cols && i < len(opts.ColWidths); i++ {
 		if opts.ColWidths[i] > 0 {
 			widths[i] = opts.ColWidths[i]
 		}
 	}
 
-	// Calculate total and scale if needed
-	total := 0
+	// A column apart from the next by one separator
+	content := 0
 	for _, w := range widths {
-		total += w
+		content += w
 	}
-	total += (cols - 1) * separatorW
-
-	if total > availableW && availableW > cols {
-		// Proportionally shrink
-		contentW := availableW - (cols-1)*separatorW
-		scale := float64(contentW) / float64(total-(cols-1)*separatorW)
+	if content+cols-1 > availableW && availableW > cols {
+		scale := float64(availableW-(cols-1)) / float64(content)
 		for i := range widths {
-			widths[i] = int(float64(widths[i]) * scale)
-			if widths[i] < 1 {
-				widths[i] = 1
-			}
+			widths[i] = max(int(float64(widths[i])*scale), 1)
 		}
 	}
-
 	return widths
 }
 
-// Table renders a table with headers and rows
+// Table renders a table with headers and rows, as many as fit, its columns
+// as wide as the rows it draws need
 func (r Region) Table(headers []string, rows [][]string, opts TableOpts) {
 	if r.H < 1 || r.W < 1 || len(headers) == 0 {
 		return
 	}
-
-	widths := CalculateColumnWidths(r.W, headers, rows, opts)
-	sep := opts.ColSeparator
-	if sep == 0 {
-		sep = ' '
+	var buf [16]int
+	widths := buf[:0]
+	if len(headers) > len(buf) {
+		widths = make([]int, len(headers))
 	}
+	shown := max(r.H-1-boolToInt(opts.RowSeparator != LineNone), 0)
+	rows = rows[:min(len(rows), shown)]
+	widths = columnWidths(widths[:len(headers)], r.W, headers, rows, opts)
+	sep := cmp.Or(opts.ColSeparator, ' ')
 
 	y := 0
-
-	// Header row
-	if y < r.H {
-		r.renderTableRow(y, headers, widths, opts.ColAligns, sep, opts.HeaderStyle)
-		y++
-	}
-
-	// Header separator
+	r.tableRow(y, headers, widths, opts.ColAligns, sep, opts.HeaderStyle)
+	y++
 	if opts.RowSeparator != LineNone && y < r.H {
-		r.HLine(y, opts.RowSeparator, opts.HeaderStyle.Fg)
+		rule := Style{Fg: opts.HeaderStyle.Fg, Attr: opts.HeaderStyle.Attr & terminal.AttrFgColor}
+		r.run(0, y, r.W, opts.RowSeparator.runes()[boxH], rule)
 		y++
 	}
-
-	// Data rows
-	for rowIdx, row := range rows {
+	for i, row := range rows {
 		if y >= r.H {
 			break
 		}
-
 		style := opts.RowStyle
-		if !opts.AltRowStyle.IsZero() && rowIdx%2 == 1 {
+		if !opts.AltRowStyle.IsZero() && i%2 == 1 {
 			style = opts.AltRowStyle
 		}
-
-		r.renderTableRow(y, row, widths, opts.ColAligns, sep, style)
+		r.tableRow(y, row, widths, opts.ColAligns, sep, style)
 		y++
 	}
 }
 
-// renderTableRow renders a single table row
-// The row is cleared to style.Bg across the full region width first, so
-// alternating-row backgrounds render as continuous bands rather than only
-// under glyphs. A zero style.Bg inherits the underlying background.
-func (r Region) renderTableRow(y int, cells []string, widths []int, aligns []Align, sep rune, style Style) {
-	// Clear row with row background (full width, List-consistent banding)
-	for cx := 0; cx < r.W; cx++ {
-		r.Cell(cx, y, ' ', style.Fg, style.Bg, terminal.AttrNone)
-	}
-
+// tableRow draws a row's cells in their columns, the row's background across
+// the region first so alternate rows band evenly; a zero style.Bg inherits
+// the one beneath
+func (r Region) tableRow(y int, cells []string, widths []int, aligns []Align, sep rune, style Style) {
+	r.run(0, y, r.W, ' ', style.colors())
 	x := 0
 	for i, w := range widths {
 		if x >= r.W {
 			break
 		}
-
-		text := ""
+		text, align := "", AlignLeft
 		if i < len(cells) {
 			text = cells[i]
 		}
-
-		align := AlignLeft
 		if i < len(aligns) {
 			align = aligns[i]
 		}
-
-		// Truncate if needed
-		if RuneLen(text) > w {
-			text = Truncate(text, w)
-		}
-
-		// Render with alignment
-		textLen := RuneLen(text)
-		var startX int
-		switch align {
-		case AlignRight:
-			startX = x + w - textLen
-		case AlignCenter:
-			startX = x + (w-textLen)/2
-		default:
-			startX = x
-		}
-
-		r.TextStyled(startX, y, text, style)
-
+		r.TextFit(x, y, w, text, align, style)
 		x += w
-
-		// Column separator
 		if i < len(widths)-1 && x < r.W {
-			r.Cell(x, y, sep, style.Fg, style.Bg, terminal.AttrDim)
+			r.CellStyled(x, y, sep, style.dim())
 			x++
 		}
 	}

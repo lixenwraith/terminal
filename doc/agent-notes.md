@@ -128,6 +128,11 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   strike: a test that wants 12x24 cells runs at density 2.
 - Tried for `Font.index` and no faster: a search without a branch (the probes
   chain) and `sort.Find` (twice as slow, a closure a probe).
+- A `tui` refactor is checked against HEAD's: copy HEAD's `tui` and the working
+  one into a scratch module (`git show HEAD:tui/x.go`), draw each widget from
+  both on random inputs into two identical buffers and compare them cell by
+  cell. A change meant to show is patched into the old copy until nothing else
+  differs; a space's foreground, dim and bold do not show, so compare those.
 - What a terminal does to its screen on a resize shows only in that terminal:
   run the program in it under Xvfb, shrink it with `xdotool windowsize --sync`
   and take it with `import -window`. Alacritty, xterm and tmux all keep the

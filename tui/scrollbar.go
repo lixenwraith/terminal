@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"cmp"
+
 	"github.com/lixenwraith/color"
 	"github.com/lixenwraith/terminal"
 )
@@ -25,32 +27,19 @@ func (r Region) ScrollBarStyled(x int, offset, visible, total int, opts ScrollBa
 	if x < 0 || x >= r.W || r.H < 1 {
 		return
 	}
-
-	thumbCh, trackCh := opts.Thumb, opts.Track
-	if thumbCh == 0 {
-		thumbCh = '█'
-	}
-	if trackCh == 0 {
-		trackCh = '░'
-	}
-
-	trackH := r.H
-	thumbY, thumbH := ScrollThumb(trackH, offset, visible, total)
-	if thumbH == 0 {
+	thumb, track := cmp.Or(opts.Thumb, '█'), cmp.Or(opts.Track, '░')
+	top, h := ScrollThumb(r.H, offset, visible, total)
+	if h == 0 {
 		if opts.HideIdle {
 			return
 		}
-		for y := range trackH {
-			r.Cell(x, y, '│', opts.TrackFg, opts.Bg, terminal.AttrDim)
-		}
-		return
+		track = '│'
 	}
-
-	for y := range trackH {
-		if y >= thumbY && y < thumbY+thumbH {
-			r.Cell(x, y, thumbCh, opts.ThumbFg, opts.Bg, terminal.AttrNone)
+	for y := range r.H {
+		if y >= top && y < top+h {
+			r.CellStyled(x, y, thumb, Style{Fg: opts.ThumbFg, Bg: opts.Bg})
 		} else {
-			r.Cell(x, y, trackCh, opts.TrackFg, opts.Bg, terminal.AttrDim)
+			r.CellStyled(x, y, track, Style{Fg: opts.TrackFg, Bg: opts.Bg, Attr: terminal.AttrDim})
 		}
 	}
 }
@@ -58,7 +47,7 @@ func (r Region) ScrollBarStyled(x int, offset, visible, total int, opts ScrollBa
 // ScrollThumb is the thumb a scrollbar trackH rows tall draws for offset: its
 // first row and its height, 0 when content fits or the track is under 3 rows
 func ScrollThumb(trackH, offset, visible, total int) (y, h int) {
-	if total <= visible || trackH < 3 {
+	if total <= visible || total <= 0 || trackH < 3 {
 		return 0, 0
 	}
 	h = min(max((visible*trackH)/total, 1), trackH)
@@ -119,25 +108,13 @@ func scrollOffsetAt(top, trackH, h, visible, total int) int {
 
 // ScrollIndicator draws compact indicator text (Top/Bot/XX%)
 func (r Region) ScrollIndicator(y int, offset, visible, total int, fg color.RGB) {
-	if y < 0 || y >= r.H {
-		return
+	st := Style{Fg: fg, Attr: terminal.AttrDim}
+	switch {
+	case total <= visible || offset <= 0:
+		r.text(r.W-3, y, "Top", st)
+	case offset+visible >= total:
+		r.text(r.W-3, y, "Bot", st)
+	default:
+		r.percent(r.W-3, y, 3, min(ScrollPercent(offset, visible, total), 99), st)
 	}
-
-	var text string
-	if total <= visible || offset <= 0 {
-		text = "Top"
-	} else if offset+visible >= total {
-		text = "Bot"
-	} else {
-		pct := ScrollPercent(offset, visible, total)
-		if pct >= 100 {
-			text = "99%"
-		} else if pct >= 10 {
-			text = string(rune('0'+pct/10)) + string(rune('0'+pct%10)) + "%"
-		} else {
-			text = " " + string(rune('0'+pct)) + "%"
-		}
-	}
-
-	r.TextRight(y, text, fg, color.RGB{}, terminal.AttrDim)
 }

@@ -1,125 +1,88 @@
 package tui
 
-import (
-	"github.com/lixenwraith/color"
-	"github.com/lixenwraith/terminal"
-)
-
-// Progress bar characters
-const (
-	progressFull  = '█'
-	progressEmpty = '░'
-	progressHalf  = '▌'
-)
+import "github.com/lixenwraith/color"
 
 // Progress draws horizontal progress bar (0.0-1.0)
 func (r Region) Progress(x, y, w int, pct float64, fg, bg color.RGB) {
-	if y < 0 || y >= r.H || w <= 0 {
+	r.bar(x, y, w, pct, barRunes[BarStyleBlock], Style{Fg: fg, Bg: bg}, Style{Fg: fg, Bg: bg})
+}
+
+// unit is f within [0, 1], a NaN 0
+func unit(f float64) float64 {
+	if !(f > 0) {
+		return 0
+	}
+	return min(f, 1)
+}
+
+// bar draws a bar w wide from column x of row y filled to pct (0.0-1.0) in
+// set's runes: full cells in fill, a partial one where half a cell or more
+// is left over, and the rest empty
+func (r Region) bar(x, y, w int, pct float64, set [3]rune, fill, empty Style) {
+	if w <= 0 {
 		return
 	}
-	if pct < 0 {
-		pct = 0
+	full := w // float64(w) can round past MaxInt, so a full bar is w itself
+	if f := float64(w) * unit(pct); f < float64(w) {
+		full = int(f)
 	}
-	if pct > 1 {
-		pct = 1
+	r.run(x, y, full, set[0], fill)
+	if full < w && float64(w)*unit(pct)-float64(full) >= 0.5 {
+		r.CellStyled(x+full, y, set[1], fill)
+		full++
 	}
+	r.run(x+full, y, w-full, set[2], empty)
+}
 
-	filled := int(float64(w) * pct)
-	remainder := float64(w)*pct - float64(filled)
-
-	for i := 0; i < w; i++ {
-		if x+i >= r.W {
-			break
-		}
-		var ch rune
-		if i < filled {
-			ch = progressFull
-		} else if i == filled && remainder >= 0.5 {
-			ch = progressHalf
-		} else {
-			ch = progressEmpty
-		}
-		r.Cell(x+i, y, ch, fg, bg, terminal.AttrNone)
-	}
+// percent draws pct right-aligned and its '%' in the last of w columns
+func (r Region) percent(x, y, w, pct int, st Style) {
+	r.Number(x, y, w-1, pct, st)
+	r.CellStyled(x+w-1, y, '%', st)
 }
 
 // ProgressV draws vertical progress bar (fills bottom-up)
 func (r Region) ProgressV(x, y, h int, pct float64, fg, bg color.RGB) {
-	if x < 0 || x >= r.W || h <= 0 {
+	if h <= 0 {
 		return
 	}
-	if pct < 0 {
-		pct = 0
+	set, st := barRunes[BarStyleBlock], Style{Fg: fg, Bg: bg}
+	full := h
+	if f := float64(h) * unit(pct); f < float64(h) {
+		full = int(f)
 	}
-	if pct > 1 {
-		pct = 1
-	}
-
-	filled := int(float64(h) * pct)
-
-	for i := 0; i < h; i++ {
-		if y+i >= r.H {
-			break
+	for i := max(-y, 0); i < h && y+i < r.H; i++ { // the rows in the region alone
+		ch := set[2]
+		if h-1-i < full {
+			ch = set[0]
 		}
-		var ch rune
-		// Fill from bottom up
-		if h-1-i < filled {
-			ch = progressFull
-		} else {
-			ch = progressEmpty
-		}
-		r.Cell(x, y+i, ch, fg, bg, terminal.AttrNone)
+		r.CellStyled(x, y+i, ch, st)
 	}
 }
 
 // Spinner draws spinner character based on frame counter
 func (r Region) Spinner(x, y int, frame int, fg color.RGB) {
-	if x < 0 || x >= r.W || y < 0 || y >= r.H {
-		return
-	}
-	idx := frame % len(spinnerFrames)
-	if idx < 0 {
-		idx = -idx
-	}
-	r.Cell(x, y, spinnerFrames[idx], fg, color.RGB{}, terminal.AttrNone)
+	r.CellStyled(x, y, SpinnerBraille.frame(frame), Style{Fg: fg})
 }
 
-// Gauge draws labeled gauge with percentage
-func (r Region) Gauge(x, y, w int, value, max int, fg, bg color.RGB) {
-	if w < 5 || y < 0 || y >= r.H {
+// Gauge draws labeled gauge with percentage, as "[████░░░░]  75%", the
+// percent left out where the width leaves the bar under a cell
+func (r Region) Gauge(x, y, w int, value, total int, fg, bg color.RGB) {
+	if w < 3 {
 		return
 	}
-
 	var pct float64
-	if max > 0 {
-		pct = float64(value) / float64(max)
+	if total > 0 {
+		pct = unit(float64(value) / float64(total))
 	}
-	if pct > 1 {
-		pct = 1
-	}
-	if pct < 0 {
-		pct = 0
-	}
-
-	// Format: [████░░░░] 75%
-	labelW := 5 // " XXX%" or " 100%"
-	barW := w - labelW - 2
+	barW := w - 7
 	if barW < 1 {
-		barW = 1
+		barW = w - 2
 	}
-
-	r.Cell(x, y, '[', fg, bg, terminal.AttrNone)
+	st := Style{Fg: fg, Bg: bg}
+	r.CellStyled(x, y, '[', st)
 	r.Progress(x+1, y, barW, pct, fg, bg)
-	r.Cell(x+1+barW, y, ']', fg, bg, terminal.AttrNone)
-
-	pctInt := int(pct * 100)
-	var label string
-	if pctInt >= 100 {
-		label = " 100%"
-	} else if pctInt >= 10 {
-		label = " " + string(rune('0'+pctInt/10)) + string(rune('0'+pctInt%10)) + "%"
-	} else {
-		label = "  " + string(rune('0'+pctInt)) + "%"
+	r.CellStyled(x+1+barW, y, ']', st)
+	if barW == w-7 {
+		r.percent(x+2+barW, y, 5, int(pct*100), st)
 	}
-	r.Text(x+2+barW, y, label, fg, bg, terminal.AttrNone)
 }

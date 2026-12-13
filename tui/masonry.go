@@ -61,8 +61,14 @@ func (m *MasonryState) CalculateLayout(items []MasonryItem, width int, opts Maso
 
 	colW := max((width-(cols-1)*gapX)/cols, 1)
 
-	m.Layouts = make([]MasonryLayout, 0, len(items))
-	colHeights := make([]int, cols)
+	m.Layouts = m.Layouts[:0]
+	var buf [8]int
+	colHeights := buf[:0]
+	if cols > len(buf) {
+		colHeights = make([]int, 0, cols)
+	}
+	colHeights = colHeights[:cols]
+	clear(colHeights)
 
 	for _, item := range items {
 		minCol := 0
@@ -96,6 +102,7 @@ func (m *MasonryState) CalculateLayout(items []MasonryItem, width int, opts Maso
 	}
 
 	m.Viewport.ContentH = totalH
+	clear(m.Layouts[len(m.Layouts):cap(m.Layouts)]) // no stale item's Data kept alive
 }
 
 func (m *MasonryState) autoColumns(width int, opts MasonryOpts) int {
@@ -111,8 +118,10 @@ func (m *MasonryState) autoColumns(width int, opts MasonryOpts) int {
 		return best
 	}
 
-	cols := max(width/opts.MinColW, 1)
-	return cols
+	if opts.MinColW <= 0 {
+		return 1 // no width to fit columns by
+	}
+	return max(width/opts.MinColW, 1)
 }
 
 // SetViewport updates viewport height
@@ -137,28 +146,4 @@ func (r Region) Masonry(state *MasonryState, render MasonryRenderFunc) {
 		itemRegion := r.Sub(l.X, viewY, l.W, viewH)
 		render(itemRegion, l, offset)
 	}
-}
-
-// ScrollIndicator renders scroll position indicator for masonry
-func (m *MasonryState) ScrollIndicator() string {
-	if !m.Viewport.CanScroll() {
-		return ""
-	}
-	pos := m.Viewport.Offset + 1
-	maxPos := m.Viewport.MaxOffset() + 1
-	return "[" + itoa(pos) + "/" + itoa(maxPos) + "]"
-}
-
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	var buf [20]byte
-	i := len(buf)
-	for n > 0 {
-		i--
-		buf[i] = byte('0' + n%10)
-		n /= 10
-	}
-	return string(buf[i:])
 }

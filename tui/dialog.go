@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"cmp"
+
 	"github.com/lixenwraith/color"
 	"github.com/lixenwraith/terminal"
 )
@@ -136,108 +138,23 @@ func (r Region) ConfirmDialog(state *ConfirmState, opts ConfirmOpts) Region {
 	if style == (ConfirmStyle{}) {
 		style = DefaultConfirmStyle()
 	}
+	yes, no := cmp.Or(opts.YesLabel, "Yes"), cmp.Or(opts.NoLabel, "No")
+	yesW, noW := RuneLen(yes)+2, RuneLen(no)+2
+	content, y := r.dialog(opts.Title, opts.Message, 40, yesW+4+noW, style)
+	x := max((content.W-yesW-4-noW)/2, 0)
 
-	if opts.YesLabel == "" {
-		opts.YesLabel = "Yes"
+	yesSt, noSt := Style{Fg: style.ButtonFg, Bg: style.ButtonBg}, Style{Fg: style.ButtonFg, Bg: style.ButtonBg}
+	switch {
+	case !state.FocusYes:
+		noSt = Style{Fg: style.ButtonFocusFg, Bg: style.ButtonFocusBg}
+	case opts.Destructive:
+		yesSt = Style{Fg: style.DestructiveFg, Bg: style.DestructiveBg}
+	default:
+		yesSt = Style{Fg: style.ButtonFocusFg, Bg: style.ButtonFocusBg}
 	}
-	if opts.NoLabel == "" {
-		opts.NoLabel = "No"
-	}
-
-	// Calculate dialog size
-	msgLines := WrapText(opts.Message, r.W-8)
-	if len(msgLines) == 0 {
-		msgLines = []string{""}
-	}
-
-	dialogW := 40
-	msgMaxW := 0
-	for _, line := range msgLines {
-		if w := RuneLen(line); w > msgMaxW {
-			msgMaxW = w
-		}
-	}
-	if msgMaxW+6 > dialogW {
-		dialogW = msgMaxW + 6
-	}
-	if dialogW > r.W-4 {
-		dialogW = r.W - 4
-	}
-	if dialogW < 20 {
-		dialogW = 20
-	}
-
-	dialogH := 3 + len(msgLines) + 3 // border + message + spacing + buttons + border
-	if dialogH > r.H-2 {
-		dialogH = r.H - 2
-	}
-
-	// Center dialog
-	dialog := Center(r, dialogW, dialogH)
-
-	// Draw modal frame
-	content := dialog.Modal(ModalOpts{
-		Title:    opts.Title,
-		Border:   LineDouble,
-		BorderFg: style.BorderFg,
-		TitleFg:  style.TitleFg,
-		Bg:       style.Bg,
-	})
-
-	// Message
-	y := 0
-	for _, line := range msgLines {
-		if y >= content.H-2 {
-			break
-		}
-		content.TextCenter(y, line, style.MessageFg, style.Bg, terminal.AttrNone)
-		y++
-	}
-
-	// Buttons row
-	buttonY := content.H - 1
-	if buttonY < y+1 {
-		buttonY = y + 1
-	}
-
-	yesLabel := " " + opts.YesLabel + " "
-	noLabel := " " + opts.NoLabel + " "
-
-	yesW := RuneLen(yesLabel)
-	noW := RuneLen(noLabel)
-	buttonGap := 4
-	totalButtonW := yesW + buttonGap + noW
-
-	buttonX := (content.W - totalButtonW) / 2
-	if buttonX < 0 {
-		buttonX = 0
-	}
-
-	// Yes button
-	yesFg := style.ButtonFg
-	yesBg := style.ButtonBg
-	if state.FocusYes {
-		if opts.Destructive {
-			yesFg = style.DestructiveFg
-			yesBg = style.DestructiveBg
-		} else {
-			yesFg = style.ButtonFocusFg
-			yesBg = style.ButtonFocusBg
-		}
-	}
-	content.Text(buttonX, buttonY, yesLabel, yesFg, yesBg, terminal.AttrNone)
-
-	// No button
-	noX := buttonX + yesW + buttonGap
-	noFg := style.ButtonFg
-	noBg := style.ButtonBg
-	if !state.FocusYes {
-		noFg = style.ButtonFocusFg
-		noBg = style.ButtonFocusBg
-	}
-	content.Text(noX, buttonY, noLabel, noFg, noBg, terminal.AttrNone)
-
-	return content.Sub(0, 0, content.W, buttonY-1)
+	content.title(x, y, yesW, yes, yesSt)
+	content.title(x+yesW+4, y, noW, no, noSt)
+	return content.Sub(0, 0, content.W, y-1)
 }
 
 // AlertOpts configures single-button alert dialog
@@ -248,68 +165,46 @@ type AlertOpts struct {
 	Style   ConfirmStyle
 }
 
-// AlertDialog renders single-button alert, returns true when dismissed
+// AlertDialog renders a single-button alert centered in region and returns
+// the region above its message's button row, for additional content
 func (r Region) AlertDialog(opts AlertOpts) Region {
 	style := opts.Style
 	if style == (ConfirmStyle{}) {
 		style = DefaultConfirmStyle()
 	}
+	button := cmp.Or(opts.Button, "OK")
+	w := RuneLen(button) + 2
+	content, y := r.dialog(opts.Title, opts.Message, 36, w, style)
+	content.title((content.W-w)/2, y, w, button, Style{Fg: style.ButtonFocusFg, Bg: style.ButtonFocusBg})
+	return content.Sub(0, 0, content.W, y-1)
+}
 
-	if opts.Button == "" {
-		opts.Button = "OK"
+// dialog draws a modal sized to the message wrapped in it, minW wide where
+// the region allows and never narrower than its buttons, buttonsW wide, the
+// message centered on its first rows; it returns its content and the buttons' row
+func (r Region) dialog(title, message string, minW, buttonsW int, style ConfirmStyle) (Region, int) {
+	wrapW, lines, longest := r.W-8, 0, 0
+	for line := range wrapLines(message, wrapW) {
+		lines, longest = lines+1, max(longest, RuneLen(line))
 	}
+	lines = max(lines, 1)
+	w := max(min(max(minW, longest+6), r.W-4), buttonsW+2)
+	h := min(3+lines+3, r.H-2)
 
-	msgLines := WrapText(opts.Message, r.W-8)
-	if len(msgLines) == 0 {
-		msgLines = []string{""}
-	}
-
-	dialogW := 36
-	msgMaxW := 0
-	for _, line := range msgLines {
-		if w := RuneLen(line); w > msgMaxW {
-			msgMaxW = w
-		}
-	}
-	if msgMaxW+6 > dialogW {
-		dialogW = msgMaxW + 6
-	}
-	if dialogW > r.W-4 {
-		dialogW = r.W - 4
-	}
-
-	dialogH := 3 + len(msgLines) + 3
-	if dialogH > r.H-2 {
-		dialogH = r.H - 2
-	}
-
-	dialog := Center(r, dialogW, dialogH)
-
-	content := dialog.Modal(ModalOpts{
-		Title:    opts.Title,
+	content := Center(r, w, h).Modal(ModalOpts{
+		Title:    title,
 		Border:   LineDouble,
 		BorderFg: style.BorderFg,
 		TitleFg:  style.TitleFg,
 		Bg:       style.Bg,
 	})
-
-	// Message
 	y := 0
-	for _, line := range msgLines {
+	for line := range wrapLines(message, wrapW) {
 		if y >= content.H-2 {
 			break
 		}
 		content.TextCenter(y, line, style.MessageFg, style.Bg, terminal.AttrNone)
 		y++
 	}
-
-	// Button
-	buttonY := content.H - 1
-	buttonLabel := " " + opts.Button + " "
-	buttonW := RuneLen(buttonLabel)
-	buttonX := (content.W - buttonW) / 2
-
-	content.Text(buttonX, buttonY, buttonLabel, style.ButtonFocusFg, style.ButtonFocusBg, terminal.AttrNone)
-
-	return content.Sub(0, 0, content.W, buttonY-1)
+	return content, max(content.H-1, 0)
 }

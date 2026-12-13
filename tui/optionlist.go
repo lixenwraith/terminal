@@ -1,7 +1,9 @@
 package tui
 
 import (
-	"strings"
+	"bytes"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/lixenwraith/terminal"
 )
@@ -22,6 +24,8 @@ type OptionListState struct {
 	Cursor  int  // index into Matches
 	Scroll  int  // first match shown
 	Menu    bool // no filter; Pick finds an option by its Key
+
+	matches []int
 }
 
 // minHintW is the narrowest hint column beside the names; narrower, the
@@ -34,17 +38,93 @@ func NewOptionListState(options []Option) *OptionListState {
 }
 
 // Matches returns the indices of the options the filter matches, in order,
-// keeping the cursor on one of them
+// keeping the cursor on one of them; the slice is the state's own, valid
+// until the next Matches, Chosen, HandleKey or OptionList
 func (s *OptionListState) Matches() []int {
-	filter := strings.ToLower(s.Filter.Value())
-	var m []int
+	var buf [64]rune
+	filter := buf[:0]
+	for _, r := range s.Filter.Text {
+		filter = append(filter, lower(r))
+	}
+	s.matches = s.matches[:0]
 	for i, o := range s.Options {
-		if strings.Contains(strings.ToLower(o.Name), filter) || strings.Contains(strings.ToLower(o.Hint), filter) {
-			m = append(m, i)
+		if containsFold(o.Name, filter) || containsFold(o.Hint, filter) {
+			s.matches = append(s.matches, i)
 		}
 	}
-	s.Cursor = max(0, min(s.Cursor, len(m)-1))
-	return m
+	s.Cursor = ClampCursor(s.Cursor, len(s.matches))
+	return s.matches
+}
+
+// containsFold reports whether s holds sub, which is in lower case,
+// regardless of s's case: ASCII both, by bytes.Index over s folded a chunk at
+// a time; else rune by rune, as a rune past ASCII can fold to an ASCII one
+func containsFold(s string, sub []rune) bool {
+	var fb [64]byte
+	f := fb[:0]
+	for _, r := range sub {
+		if r >= utf8.RuneSelf || len(f) == len(fb) {
+			return foldScan(s, sub)
+		}
+		f = append(f, byte(r))
+	}
+	if len(f) == 0 {
+		return true
+	}
+	var buf [512]byte
+	for len(s) >= len(f) {
+		w := buf[:min(len(s), len(buf))]
+		for i := range w {
+			c := s[i]
+			if c >= utf8.RuneSelf {
+				return foldScan(s, sub)
+			}
+			if 'A' <= c && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			w[i] = c
+		}
+		if bytes.Index(w, f) >= 0 {
+			return true
+		}
+		if len(w) == len(s) {
+			return false
+		}
+		s = s[len(w)-len(f)+1:] // a match across the chunk's end starts in the next
+	}
+	return false
+}
+
+// foldScan is containsFold rune by rune
+func foldScan(s string, sub []rune) bool {
+	for i := range s {
+		j, k := i, 0
+		for k < len(sub) && j < len(s) {
+			ch, n := rune(s[j]), 1
+			if ch >= utf8.RuneSelf {
+				ch, n = utf8.DecodeRuneInString(s[j:])
+			}
+			if lower(ch) != sub[k] {
+				break
+			}
+			j, k = j+n, k+1
+		}
+		if k == len(sub) {
+			return true
+		}
+	}
+	return false
+}
+
+// lower is r in lower case, ASCII without a table lookup
+func lower(r rune) rune {
+	if r < utf8.RuneSelf {
+		if 'A' <= r && r <= 'Z' {
+			r += 'a' - 'A'
+		}
+		return r
+	}
+	return unicode.ToLower(r)
 }
 
 // Chosen returns the index in Options of the option under the cursor, and
@@ -60,7 +140,7 @@ func (s *OptionListState) Chosen() (int, bool) {
 // HandleKey moves the cursor on Up and Down, or edits the filter, and
 // reports whether anything changed
 func (s *OptionListState) HandleKey(key terminal.Key, r rune, mod terminal.Modifier) bool {
-	filter := s.Filter.Value()
+	n := len(s.Filter.Text)
 	switch {
 	case key == terminal.KeyUp:
 		s.Cursor--
@@ -68,7 +148,7 @@ func (s *OptionListState) HandleKey(key terminal.Key, r rune, mod terminal.Modif
 		s.Cursor++
 	case s.Menu || !s.Filter.HandleKey(key, r, mod):
 		return false
-	case s.Filter.Value() != filter:
+	case len(s.Filter.Text) != n: // every edit adds or takes runes
 		s.Cursor = 0
 	}
 	s.Matches() // keeps the cursor on a match
@@ -112,7 +192,7 @@ func (s *OptionListState) layout(w int) (nameW, nameX, hintRows int) {
 	nameW = w - nameX
 	for _, o := range s.Options {
 		if o.Hint != "" {
-			hintRows = max(hintRows, min(3, len(WrapText(o.Hint, max(1, w-2)))))
+			hintRows = max(hintRows, min(3, WrapCount(o.Hint, max(1, w-2))))
 		}
 	}
 	return nameW, nameX, hintRows
@@ -148,29 +228,58 @@ func (r Region) OptionList(s *OptionListState, th Theme) {
 	}
 	nameW, nameX, hintRows := s.layout(r.W)
 	rows := max(1, r.H-top-hintRows)
-	s.Scroll = AdjustScroll(s.Cursor, ClampScroll(s.Scroll, rows, len(m)), rows, len(m))
+	s.Scroll = AdjustScroll(s.Cursor, s.Scroll, rows, len(m))
 	for y := 0; y < rows && s.Scroll+y < len(m); y++ {
-		o := s.Options[m[s.Scroll+y]]
+		o := &s.Options[m[s.Scroll+y]]
 		row := r.Sub(0, top+y, r.W, 1)
 		var bg Style
 		if s.Scroll+y == s.Cursor {
 			bg = th.Selected
 			row.FillStyle(th.Text.On(bg))
-			row.TextStyled(0, 0, string(th.Glyphs.Pointer), th.Accent.On(bg))
+			row.CellStyled(0, 0, th.Glyphs.Pointer, th.Accent.On(bg))
 		}
 		if s.Menu && o.Key != 0 {
-			row.TextStyled(2, 0, string(o.Key), th.Accent.On(bg))
+			row.CellStyled(2, 0, o.Key, th.Accent.On(bg))
 		}
-		row.TextStyled(nameX, 0, Truncate(o.Name, nameW), th.Text.On(bg))
+		row.textCut(nameX, 0, nameW, o.Name, th.Text.On(bg))
 		if hintRows == 0 {
-			row.TextStyled(nameX+nameW+2, 0, Truncate(o.Hint, r.W-nameX-nameW-2), th.Muted.On(bg))
+			row.textCut(nameX+nameW+2, 0, r.W-nameX-nameW-2, o.Hint, th.Muted.On(bg))
 		}
 	}
-	hint, n := WrapText(s.Options[m[s.Cursor]].Hint, max(1, r.W-2)), min(hintRows, r.H-top-rows)
-	if len(hint) > n && n > 0 { // the last row shown ends in '…'
-		hint = append(hint[:n-1], Truncate(hint[n-1]+" "+hint[n], r.W-2))
+
+	// The cursor's hint on the last rows, so the list ends on text; where it
+	// runs on, the last row joins its line and the next, cut with '…'
+	n := min(hintRows, r.H-top-rows)
+	if n <= 0 {
+		return
 	}
-	for y, l := range hint[:min(n, len(hint))] { // on the last rows, so the list ends on text
-		r.TextStyled(2, r.H-min(n, len(hint))+y, l, th.Muted)
+	hint, w := s.Options[m[s.Cursor]].Hint, max(1, r.W-2)
+	y0 := r.H - min(WrapCount(hint, w), n)
+	i, last := 0, ""
+	for l := range wrapLines(hint, w) {
+		if i > n { // more than the joined row holds: it ends in '…'
+			r.CellStyled(1+w, y0+n-1, '…', th.Muted)
+			break
+		}
+		if i == n {
+			y, x, rest := y0+n-1, 2+RuneLen(last), w-RuneLen(last)
+			switch rest {
+			case 0:
+				r.CellStyled(x-1, y, '…', th.Muted)
+			case 1: // the space joining an empty next line fits; another does not
+				ch := '…'
+				if l == "" {
+					ch = ' '
+				}
+				r.CellStyled(x, y, ch, th.Muted)
+			default:
+				r.CellStyled(x, y, ' ', th.Muted)
+				r.textCut(x+1, y, rest-1, l, th.Muted)
+			}
+			i++
+			continue
+		}
+		r.text(2, y0+i, l, th.Muted)
+		i, last = i+1, l
 	}
 }

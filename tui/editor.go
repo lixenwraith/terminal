@@ -9,7 +9,6 @@ import (
 type EditorOpts struct {
 	LineNumbers  bool
 	LineNumWidth int // 0 = auto-size
-	WrapLines    bool
 	Border       LineType
 	Focused      bool
 	Style        EditorStyle
@@ -46,153 +45,97 @@ func (r Region) Editor(state *EditorState, opts EditorOpts) int {
 	if r.W < 3 || r.H < 1 {
 		return 0
 	}
-
 	style := opts.Style
 	if style == (EditorStyle{}) {
 		style = DefaultEditorStyle()
 	}
 
-	// Calculate content area accounting for border
-	contentX := 0
-	contentY := 0
-	contentW := r.W
-	contentH := r.H
-
+	content := r
 	if opts.Border != LineNone {
 		if r.H < 3 {
 			return 0
 		}
 		r.Box(opts.Border, style.BorderFg)
-		contentX = 1
-		contentY = 1
-		contentW = r.W - 2
-		contentH = r.H - 2
+		content = r.Inset(1)
 	}
 
-	// Line number gutter
 	gutterW := 0
 	if opts.LineNumbers {
 		gutterW = opts.LineNumWidth
 		if gutterW == 0 {
-			digits := 1
-			n := len(state.Lines)
-			for n >= 10 {
-				digits++
-				n /= 10
-			}
-			gutterW = digits + 1
+			gutterW = digits(len(state.Lines)) + 1
 		}
-		contentW -= gutterW
 	}
-
-	if contentW < 1 || contentH < 1 {
+	gutter := content.Sub(0, 0, gutterW, content.H)
+	text := content.Sub(gutterW, 0, content.W-gutterW, content.H)
+	if text.W < 1 || text.H < 1 {
 		return 0
 	}
+	state.AdjustScroll(text.W, text.H)
 
-	state.AdjustScroll(contentW, contentH)
-
-	// Render each visible line
-	for y := 0; y < contentH; y++ {
-		lineIdx := state.ScrollY + y
-		isCurrentLine := lineIdx == state.CursorLine
-
-		bg := style.TextBg
-		if isCurrentLine && opts.Focused {
-			bg = style.CurrentLineBg
-		}
-
-		// Line number gutter
-		if opts.LineNumbers {
-			for gx := 0; gx < gutterW-1; gx++ {
-				r.Cell(contentX+gx, contentY+y, ' ', style.LineNumFg, style.LineNumBg, terminal.AttrNone)
+	num := Style{Fg: style.LineNumFg, Bg: style.LineNumBg}
+	mark := Style{Fg: style.LineNumFg, Attr: terminal.AttrDim}
+	for y := range text.H {
+		line := state.ScrollY + y
+		if gutterW > 0 {
+			if line < len(state.Lines) {
+				gutter.Number(0, y, gutterW-1, line+1, num)
+			} else {
+				gutter.run(0, y, gutterW-1, ' ', num)
 			}
-			r.Cell(contentX+gutterW-1, contentY+y, '│', style.LineNumFg, style.LineNumBg, terminal.AttrDim)
-
-			if lineIdx < len(state.Lines) {
-				numStr := formatLineNum(lineIdx+1, gutterW-1)
-				for i, ch := range numStr {
-					r.Cell(contentX+i, contentY+y, ch, style.LineNumFg, style.LineNumBg, terminal.AttrNone)
-				}
-			}
+			gutter.CellStyled(gutterW-1, y, '│', Style{Fg: num.Fg, Bg: num.Bg, Attr: terminal.AttrDim})
 		}
 
-		textX := contentX + gutterW
-
-		// Fill text area with background
-		for x := 0; x < contentW; x++ {
-			r.Cell(textX+x, contentY+y, ' ', style.TextFg, bg, terminal.AttrNone)
+		st := Style{Fg: style.TextFg, Bg: style.TextBg}
+		if line == state.CursorLine && opts.Focused {
+			st.Bg = style.CurrentLineBg
 		}
-
-		if lineIdx >= len(state.Lines) {
+		if line >= len(state.Lines) {
+			text.run(0, y, text.W, ' ', st)
 			continue
 		}
+		// No rune right of the view is read, however long the line
+		s := state.Lines[line]
+		rest := s[skipRunes(s, state.ScrollX):]
+		shown := rest[:skipRunes(rest, text.W)]
+		x := text.text(0, y, shown, st)
+		text.run(x, y, text.W-x, ' ', st)
 
-		line := []rune(state.Lines[lineIdx])
-
-		// Scroll indicator left
-		if state.ScrollX > 0 && len(line) > 0 {
-			r.Cell(textX, contentY+y, '◀', style.LineNumFg, bg, terminal.AttrDim)
-		}
-
-		// Render visible text
-		for x := 0; x < contentW; x++ {
-			charIdx := state.ScrollX + x
-			if charIdx >= len(line) {
-				break
-			}
-
-			ch := line[charIdx]
-			fg := style.TextFg
-			cellBg := bg
-
-			if opts.Focused && lineIdx == state.CursorLine && charIdx == state.CursorCol {
-				fg = style.CursorFg
-				cellBg = style.CursorBg
-			}
-
-			r.Cell(textX+x, contentY+y, ch, fg, cellBg, terminal.AttrNone)
-		}
-
-		// Scroll indicator right
-		if state.ScrollX+contentW < len(line) {
-			r.Cell(textX+contentW-1, contentY+y, '▶', style.LineNumFg, bg, terminal.AttrDim)
-		}
-
-		// Cursor at end of line
-		if opts.Focused && lineIdx == state.CursorLine && state.CursorCol >= len(line) {
-			cursorX := state.CursorCol - state.ScrollX
-			if cursorX >= 0 && cursorX < contentW {
-				r.Cell(textX+cursorX, contentY+y, ' ', style.CursorFg, style.CursorBg, terminal.AttrNone)
+		// Marks of text out of view, never under the cursor, which is drawn last
+		at, here := state.CursorCol-state.ScrollX, opts.Focused && line == state.CursorLine
+		edge := func(x int, ch rune) {
+			if !here || at != x {
+				text.CellStyled(x, y, ch, mark)
 			}
 		}
-	}
-
-	// Vertical scroll indicators
-	if state.ScrollY > 0 {
-		r.Cell(contentX+gutterW+contentW-1, contentY, '▲', style.LineNumFg, style.TextBg, terminal.AttrDim)
-	}
-	if state.ScrollY+contentH < len(state.Lines) {
-		r.Cell(contentX+gutterW+contentW-1, contentY+contentH-1, '▼', style.LineNumFg, style.TextBg, terminal.AttrDim)
+		if state.ScrollX > 0 && s != "" {
+			edge(0, '◀')
+		}
+		if len(shown) < len(rest) {
+			edge(text.W-1, '▶')
+		}
+		if y == 0 && state.ScrollY > 0 {
+			edge(text.W-1, '▲')
+		}
+		if y == text.H-1 && state.ScrollY+text.H < len(state.Lines) {
+			edge(text.W-1, '▼')
+		}
+		if here {
+			text.cursor(at, y, Style{Fg: style.CursorFg, Bg: style.CursorBg})
+		}
 	}
 
 	if opts.Border != LineNone {
 		return r.H
 	}
-	return contentH
+	return text.H
 }
 
-// formatLineNum formats line number right-aligned to width
-func formatLineNum(num, width int) string {
-	s := ""
-	for num > 0 {
-		s = string(rune('0'+num%10)) + s
-		num /= 10
+// digits is the number of decimal digits in n
+func digits(n int) int {
+	d := 1
+	for ; n >= 10; n /= 10 {
+		d++
 	}
-	if s == "" {
-		s = "0"
-	}
-	for len(s) < width {
-		s = " " + s
-	}
-	return s
+	return d
 }

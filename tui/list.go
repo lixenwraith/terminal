@@ -1,9 +1,6 @@
 package tui
 
-import (
-	"github.com/lixenwraith/color"
-	"github.com/lixenwraith/terminal"
-)
+import "github.com/lixenwraith/color"
 
 // ListItem represents a single row in a scrollable list
 type ListItem struct {
@@ -27,85 +24,73 @@ type ListOpts struct {
 
 // List renders scrollable list items within region, returns number of rows rendered
 func (r Region) List(items []ListItem, cursor, scroll int, opts ListOpts) int {
-	if r.H < 1 || len(items) == 0 {
-		return 0
-	}
-
 	iconW := opts.IconWidth
 	if iconW == 0 {
 		iconW = 2
 	}
-
-	rendered := 0
-	for y := 0; y < r.H; y++ {
-		idx := scroll + y
-		if idx >= len(items) {
-			break
-		}
-
-		item := items[idx]
-		isCursor := idx == cursor
-
+	if scroll < 0 { // the rows before the first item are blank
+		r, scroll = r.Sub(0, -scroll, r.W, r.H+scroll), 0
+	}
+	y := 0
+	for ; y < r.H && scroll+y < len(items); y++ {
+		item := &items[scroll+y]
 		bg := opts.DefaultBg
 		if item.Bg != (color.RGB{}) {
 			bg = item.Bg
 		}
-		if isCursor {
+		if scroll+y == cursor {
 			bg = opts.CursorBg
 		}
-
-		// Clear row
-		for x := 0; x < r.W; x++ {
-			r.Cell(x, y, ' ', color.RGB{}, bg, terminal.AttrNone)
-		}
+		r.run(0, y, r.W, ' ', Style{Bg: bg})
 
 		x := item.Indent
-
-		// Icon
-		if item.Icon != 0 && x < r.W {
-			r.Cell(x, y, item.Icon, item.IconFg, bg, terminal.AttrNone)
+		if item.Icon != 0 {
+			r.CellStyled(x, y, item.Icon, Style{Fg: item.IconFg, Bg: bg})
 		}
 		x += iconW
-
-		// Checkbox
 		if item.Check != CheckNone || item.CheckFg != (color.RGB{}) {
-			if x+3 <= r.W {
-				var ch rune
-				switch item.Check {
-				case CheckNone:
-					ch = ' '
-				case CheckPartial:
-					ch = 'o'
-				case CheckFull:
-					ch = 'x'
-				case CheckPlus:
-					ch = '+'
-				}
-				r.Cell(x, y, '[', item.CheckFg, bg, terminal.AttrNone)
-				r.Cell(x+1, y, ch, item.CheckFg, bg, terminal.AttrNone)
-				r.Cell(x+2, y, ']', item.CheckFg, bg, terminal.AttrNone)
-			}
+			r.check(x, y, item.Check, Style{Fg: item.CheckFg, Bg: bg})
 			x += 4
 		}
 
-		// Text
 		if len(item.Spans) > 0 {
 			r.Spans(x, y, item.Spans)
-			rendered++
 			continue
 		}
-		textStyle := item.TextStyle
-		if textStyle.Bg == (color.RGB{}) {
-			textStyle.Bg = bg
-		}
-		text := item.Text
-		if x+RuneLen(text) > r.W {
-			text = Truncate(text, r.W-x)
-		}
-		r.TextStyled(x, y, text, textStyle)
-
-		rendered++
+		r.textCut(x, y, r.W-x, item.Text, item.TextStyle) // with no background of its own, the row's
 	}
+	return y
+}
 
-	return rendered
+// CheckState represents checkbox visual state
+type CheckState uint8
+
+const (
+	CheckNone    CheckState = iota // [ ]
+	CheckPartial                   // [o]
+	CheckFull                      // [x]
+	CheckPlus                      // [+]
+)
+
+// checkRunes are each CheckState's mark between its brackets
+var checkRunes = [...]rune{CheckNone: ' ', CheckPartial: 'o', CheckFull: 'x', CheckPlus: '+'}
+
+// Checkbox draws a checkbox indicator
+func (r Region) Checkbox(x, y int, state CheckState, fg color.RGB) {
+	r.check(x, y, state, Style{Fg: fg})
+}
+
+// check draws state's box from column x of row y where all three cells fit
+func (r Region) check(x, y int, state CheckState, s Style) {
+	cells, at := r.span(y, x, x+3)
+	if at != x || len(cells) < 3 {
+		return
+	}
+	mark := ' '
+	if int(state) < len(checkRunes) {
+		mark = checkRunes[state]
+	}
+	s.put(&cells[0], '[')
+	s.put(&cells[1], mark)
+	s.put(&cells[2], ']')
 }

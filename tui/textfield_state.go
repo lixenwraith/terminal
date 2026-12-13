@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"slices"
 	"strings"
 	"unicode"
 
@@ -12,11 +13,36 @@ func isWordChar(r rune) bool {
 	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_'
 }
 
+// wordStart is where a word motion left from i lands: past the non-word
+// runes before i, then the word before them
+func wordStart(rs []rune, i int) int {
+	for i > 0 && !isWordChar(rs[i-1]) {
+		i--
+	}
+	for i > 0 && isWordChar(rs[i-1]) {
+		i--
+	}
+	return i
+}
+
+// wordEnd is where a word motion right from i lands: past the word at i,
+// then the non-word runes after it
+func wordEnd(rs []rune, i int) int {
+	for i < len(rs) && isWordChar(rs[i]) {
+		i++
+	}
+	for i < len(rs) && !isWordChar(rs[i]) {
+		i++
+	}
+	return i
+}
+
 // TextFieldState holds editable text field state
 type TextFieldState struct {
 	Text   []rune
-	Cursor int // Positions before which cursor sits (0 = before first char)
-	Scroll int // First visible rune index
+	Cursor int  // Position before which the cursor sits (0 = before the first rune)
+	Scroll int  // First visible rune index
+	Mask   rune // Drawn in place of each rune, as a password is, 0 = none
 
 	// Accept, when set, filters the runes typed or pasted: AcceptInteger
 	// and AcceptNumber make a typed field
@@ -39,9 +65,6 @@ func NewTextFieldState(initial string) *TextFieldState {
 	}
 }
 
-// --- Value access ---
-
-// Value returns current text as string
 func (t *TextFieldState) Value() string {
 	return string(t.Text)
 }
@@ -60,8 +83,6 @@ func (t *TextFieldState) Clear() {
 	t.Scroll = 0
 }
 
-// --- Character insertion ---
-
 // clampCursor keeps Cursor within Text, which a caller may have replaced
 func (t *TextFieldState) clampCursor() {
 	t.Cursor = max(0, min(t.Cursor, len(t.Text)))
@@ -69,17 +90,19 @@ func (t *TextFieldState) clampCursor() {
 
 // Insert adds rune at cursor position
 func (t *TextFieldState) Insert(r rune) {
+	t.insert(r)
+}
+
+// insert adds runes at the cursor and moves it past them
+func (t *TextFieldState) insert(rs ...rune) {
 	t.clampCursor()
-	t.Text = append(t.Text[:t.Cursor], append([]rune{r}, t.Text[t.Cursor:]...)...)
-	t.Cursor++
+	t.Text = slices.Insert(t.Text, t.Cursor, rs...)
+	t.Cursor += len(rs)
 }
 
 // InsertString adds string at cursor position
 func (t *TextFieldState) InsertString(s string) {
-	t.clampCursor()
-	runes := []rune(s)
-	t.Text = append(t.Text[:t.Cursor], append(runes, t.Text[t.Cursor:]...)...)
-	t.Cursor += len(runes)
+	t.insert([]rune(s)...)
 }
 
 // Paste inserts pasted text at the cursor: a line break or tab becomes a
@@ -95,17 +118,15 @@ func (t *TextFieldState) Paste(s string) bool {
 			runes = append(runes, r)
 		}
 	}
-	t.InsertString(string(runes))
+	t.insert(runes...)
 	return len(runes) > 0
 }
-
-// --- Character deletion ---
 
 // DeleteBackward removes rune before cursor
 func (t *TextFieldState) DeleteBackward() bool {
 	t.clampCursor()
 	if t.Cursor > 0 {
-		t.Text = append(t.Text[:t.Cursor-1], t.Text[t.Cursor:]...)
+		t.Text = slices.Delete(t.Text, t.Cursor-1, t.Cursor)
 		t.Cursor--
 		return true
 	}
@@ -116,13 +137,11 @@ func (t *TextFieldState) DeleteBackward() bool {
 func (t *TextFieldState) DeleteForward() bool {
 	t.clampCursor()
 	if t.Cursor < len(t.Text) {
-		t.Text = append(t.Text[:t.Cursor], t.Text[t.Cursor+1:]...)
+		t.Text = slices.Delete(t.Text, t.Cursor, t.Cursor+1)
 		return true
 	}
 	return false
 }
-
-// --- Word deletion ---
 
 // DeleteWordBackward removes word before cursor
 func (t *TextFieldState) DeleteWordBackward() bool {
@@ -130,20 +149,8 @@ func (t *TextFieldState) DeleteWordBackward() bool {
 	if t.Cursor == 0 {
 		return false
 	}
-	// Skip trailing non-word chars
-	end := t.Cursor
-	for end > 0 && !isWordChar(t.Text[end-1]) {
-		end--
-	}
-	// Skip word chars
-	start := end
-	for start > 0 && isWordChar(t.Text[start-1]) {
-		start--
-	}
-	if start == t.Cursor {
-		start = t.Cursor - 1
-	}
-	t.Text = append(t.Text[:start], t.Text[t.Cursor:]...)
+	start := wordStart(t.Text, t.Cursor)
+	t.Text = slices.Delete(t.Text, start, t.Cursor)
 	t.Cursor = start
 	return true
 }
@@ -154,19 +161,7 @@ func (t *TextFieldState) DeleteWordForward() bool {
 	if t.Cursor >= len(t.Text) {
 		return false
 	}
-	// Skip word chars
-	end := t.Cursor
-	for end < len(t.Text) && isWordChar(t.Text[end]) {
-		end++
-	}
-	// Skip trailing non-word chars
-	for end < len(t.Text) && !isWordChar(t.Text[end]) {
-		end++
-	}
-	if end == t.Cursor {
-		end = t.Cursor + 1
-	}
-	t.Text = append(t.Text[:t.Cursor], t.Text[end:]...)
+	t.Text = slices.Delete(t.Text, t.Cursor, wordEnd(t.Text, t.Cursor))
 	return true
 }
 
@@ -192,8 +187,6 @@ func (t *TextFieldState) DeleteToStart() bool {
 	return false
 }
 
-// --- Character movement ---
-
 // MoveLeft moves cursor left
 func (t *TextFieldState) MoveLeft() {
 	t.clampCursor()
@@ -210,41 +203,17 @@ func (t *TextFieldState) MoveRight() {
 	}
 }
 
-// --- Word movement ---
-
 // MoveWordLeft moves cursor to previous word boundary
 func (t *TextFieldState) MoveWordLeft() {
 	t.clampCursor()
-	if t.Cursor == 0 {
-		return
-	}
-	// Skip non-word chars
-	for t.Cursor > 0 && !isWordChar(t.Text[t.Cursor-1]) {
-		t.Cursor--
-	}
-	// Skip word chars
-	for t.Cursor > 0 && isWordChar(t.Text[t.Cursor-1]) {
-		t.Cursor--
-	}
+	t.Cursor = wordStart(t.Text, t.Cursor)
 }
 
 // MoveWordRight moves cursor to next word boundary
 func (t *TextFieldState) MoveWordRight() {
 	t.clampCursor()
-	if t.Cursor >= len(t.Text) {
-		return
-	}
-	// Skip word chars
-	for t.Cursor < len(t.Text) && isWordChar(t.Text[t.Cursor]) {
-		t.Cursor++
-	}
-	// Skip non-word chars
-	for t.Cursor < len(t.Text) && !isWordChar(t.Text[t.Cursor]) {
-		t.Cursor++
-	}
+	t.Cursor = wordEnd(t.Text, t.Cursor)
 }
-
-// --- Line movement ---
 
 // MoveToStart moves cursor to beginning
 func (t *TextFieldState) MoveToStart() {
@@ -256,8 +225,6 @@ func (t *TextFieldState) MoveToEnd() {
 	t.Cursor = len(t.Text)
 }
 
-// --- Scroll management ---
-
 // AdjustScroll updates scroll to keep the cursor visible within viewport
 // width, and the viewport filled up to the end of the text
 func (t *TextFieldState) AdjustScroll(viewportW int) {
@@ -265,19 +232,8 @@ func (t *TextFieldState) AdjustScroll(viewportW int) {
 		return
 	}
 	t.clampCursor()
-	t.Scroll = min(t.Scroll, max(0, len(t.Text)+1-viewportW))
-	if t.Cursor < t.Scroll {
-		t.Scroll = t.Cursor
-	}
-	if t.Cursor >= t.Scroll+viewportW {
-		t.Scroll = t.Cursor - viewportW + 1
-	}
-	if t.Scroll < 0 {
-		t.Scroll = 0
-	}
+	t.Scroll = AdjustScroll(t.Cursor, t.Scroll, viewportW, len(t.Text)+1)
 }
-
-// --- Input handling ---
 
 // HandleKey processes keyboard input, returns true if state changed
 func (t *TextFieldState) HandleKey(key terminal.Key, r rune, mod terminal.Modifier) bool {

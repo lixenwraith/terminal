@@ -14,30 +14,20 @@ type PaneOpts struct {
 	TitleFg  color.RGB
 }
 
-// Pane draws bordered pane with optional title, returns content region
-// Content region is inside border, below title row if present
+// Pane draws bordered pane with optional title on its top edge, and returns
+// the region inside the border
 func (r Region) Pane(opts PaneOpts) Region {
 	if r.W < 3 || r.H < 3 {
 		return r.Sub(1, 1, 0, 0)
 	}
 
-	// Fill background
 	r.Fill(opts.Bg)
-
-	// Draw border
 	r.Box(opts.Border, opts.BorderFg)
-
-	// Title on top edge
 	if opts.Title != "" {
-		title := " " + opts.Title + " "
-		if RuneLen(title) > r.W-4 {
-			title = Truncate(title, r.W-4)
-		}
-		r.Text(2, 0, title, opts.TitleFg, opts.Bg, terminal.AttrBold)
+		r.title(2, 0, r.W-4, opts.Title, Style{Fg: opts.TitleFg, Bg: opts.Bg, Attr: terminal.AttrBold})
 	}
-
-	// Content region is everything inside the border. The title sits ON the border row.
-	return r.Sub(1, 1, r.W-2, r.H-2)
+	// The title sits on the border, so the content is all the inside
+	return r.Inset(1)
 }
 
 // TitledPane fills region with background, draws centered title at top, returns content region

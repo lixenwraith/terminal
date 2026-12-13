@@ -18,16 +18,21 @@ const (
 	LineDashed                  // ╭╌╮╎╰╯
 )
 
-// lineChars are each LineType's runes by the arms that meet in a cell: up 1,
+// lineRunes are each LineType's runes by the arms that meet in a cell: up 1,
 // right 2, down 4, left 8, so corners, tees and crossings all join
-var lineChars = [...]string{
-	LineSingle:  " │─└││┌├─┘─┴┐┤┬┼",
-	LineDouble:  " ║═╚║║╔╠═╝═╩╗╣╦╬",
-	LineRounded: " │─╰││╭├─╯─┴╮┤┬┼",
-	LineHeavy:   " ┃━┗┃┃┏┣━┛━┻┓┫┳╋",
-	LineNone:    "                ",
-	LineASCII:   " |-+||++-+-+++++",
-	LineDashed:  " ╎╌╰╎╎╭├╌╯╌┴╮┤┬┼",
+var lineRunes = [...][16]rune{
+	LineSingle:  runes16(" │─└││┌├─┘─┴┐┤┬┼"),
+	LineDouble:  runes16(" ║═╚║║╔╠═╝═╩╗╣╦╬"),
+	LineRounded: runes16(" │─╰││╭├─╯─┴╮┤┬┼"),
+	LineHeavy:   runes16(" ┃━┗┃┃┏┣━┛━┻┓┫┳╋"),
+	LineNone:    runes16("                "),
+	LineASCII:   runes16(" |-+||++-+-+++++"),
+	LineDashed:  runes16(" ╎╌╰╎╎╭├╌╯╌┴╮┤┬┼"),
+}
+
+func runes16(s string) (r [16]rune) {
+	copy(r[:], []rune(s))
+	return r
 }
 
 const (
@@ -40,11 +45,11 @@ const (
 )
 
 // runes returns the line's runes by arms; an unknown type draws single
-func (l LineType) runes() []rune {
-	if l >= LineType(len(lineChars)) {
+func (l LineType) runes() *[16]rune {
+	if int(l) >= len(lineRunes) {
 		l = LineSingle
 	}
-	return []rune(lineChars[l])
+	return &lineRunes[l]
 }
 
 // --- Box Rendering ---
@@ -83,95 +88,65 @@ func (r Region) boxStyled(line LineType, s Style, totalH, off int) {
 			left, right = chars[boxBL], chars[boxBR]
 			r.run(1, y, r.W-2, chars[boxH], s)
 		}
-		r.Cell(0, y, left, s.Fg, s.Bg, s.Attr)
-		r.Cell(r.W-1, y, right, s.Fg, s.Bg, s.Attr)
+		r.CellStyled(0, y, left, s)
+		r.CellStyled(r.W-1, y, right, s)
 	}
 }
 
-// run draws n cells of ch from column x of row y, without building a string
-func (r Region) run(x, y, n int, ch rune, s Style) {
-	for i := range n {
-		r.Cell(x+i, y, ch, s.Fg, s.Bg, s.Attr)
-	}
-}
-
-// BoxFilled draws border and fills interior with background
+// BoxFilled fills the region with bg and draws the border on it
 func (r Region) BoxFilled(line LineType, fg, bg color.RGB) {
-	// Fill interior first
-	for y := 1; y < r.H-1; y++ {
-		for x := 1; x < r.W-1; x++ {
-			r.Cell(x, y, ' ', fg, bg, terminal.AttrNone)
-		}
-	}
-	// Draw border on top
+	r.rect(' ', Style{Fg: fg, Bg: bg})
 	r.Box(line, fg)
+}
+
+// shadowBg is the shade a floating box casts
+var shadowBg = color.RGB{R: 10, G: 10, B: 15}
+
+// shadow shades the cells box casts on r, a cell down and right of it, under
+// the box too, which shows it where the box's background is transparent
+func (r Region) shadow(box Region, bg color.RGB) {
+	r.Sub(box.X-r.X+1, box.Y-r.Y+1, box.W, box.H).Fill(bg)
 }
 
 // --- Line rendering ---
 
 // HLine draws horizontal line across region width at row y
 func (r Region) HLine(y int, line LineType, fg color.RGB) {
-	if y < 0 || y >= r.H {
-		return
-	}
-	ch := line.runes()[boxH]
-	for x := 0; x < r.W; x++ {
-		r.Cell(x, y, ch, fg, color.RGB{}, terminal.AttrNone)
-	}
+	r.run(0, y, r.W, line.runes()[boxH], Style{Fg: fg})
 }
 
 // VLine draws vertical line across region height at column x
 func (r Region) VLine(x int, line LineType, fg color.RGB) {
-	if x < 0 || x >= r.W {
-		return
-	}
 	ch := line.runes()[boxV]
-	for y := 0; y < r.H; y++ {
-		r.Cell(x, y, ch, fg, color.RGB{}, terminal.AttrNone)
+	for y := range r.H {
+		r.CellStyled(x, y, ch, Style{Fg: fg})
 	}
 }
 
 // Divider draws horizontal line with optional centered label
 func (r Region) Divider(y int, label string, line LineType, fg color.RGB) {
-	if y < 0 || y >= r.H {
-		return
-	}
-	hChar := line.runes()[boxH]
-
-	// Fill with horizontal line
-	for x := 0; x < r.W; x++ {
-		r.Cell(x, y, hChar, fg, color.RGB{}, terminal.AttrNone)
-	}
-
-	// Center label if provided
+	r.HLine(y, line, fg)
 	if label != "" && r.W > 4 {
-		text := " " + label + " "
-		textLen := RuneLen(text)
-		if textLen > r.W-2 {
-			text = Truncate(text, r.W-2)
-			textLen = RuneLen(text)
-		}
-		r.Text((r.W-textLen)/2, y, text, fg, color.RGB{}, terminal.AttrBold)
+		r.title((r.W-min(RuneLen(label)+2, r.W-2))/2, y, r.W-2, label, Style{Fg: fg, Attr: terminal.AttrBold})
 	}
 }
 
-// --- Card rendering ---
-
-// Card draws titled border and returns inner content region
-func (r Region) Card(title string, line LineType, fg color.RGB) Region {
-	r.Box(line, fg)
-
-	if title != "" && r.W > 4 {
-		maxTitleLen := r.W - 4
-		displayTitle := title
-		if RuneLen(displayTitle) > maxTitleLen {
-			displayTitle = Truncate(displayTitle, maxTitleLen)
-		}
-		titleX := (r.W - RuneLen(displayTitle) - 2) / 2
-		r.Text(titleX, 0, " "+displayTitle+" ", fg, color.RGB{}, terminal.AttrBold)
+// title draws " s " from column x of row y within w columns, s cut to fit
+// between its spaces, as a title or a hint on a border, and returns the
+// column after it
+func (r Region) title(x, y, w int, s string, st Style) int {
+	if w < 2 {
+		return x
 	}
-
-	return r.Inset(1)
+	if w == 2 && s != "" { // no rune of it fits between the pads
+		r.CellStyled(x, y, ' ', st)
+		r.CellStyled(x+1, y, '…', st)
+		return x + 2
+	}
+	r.CellStyled(x, y, ' ', st)
+	x = r.textCut(x+1, y, w-2, s, st)
+	r.CellStyled(x, y, ' ', st)
+	return x + 1
 }
 
 // --- Themed frames, rules and wires ---
@@ -183,7 +158,7 @@ func (r Region) Frame(title string, th Theme) Region {
 	r.FillStyle(th.Text)
 	r.BoxStyle(th.Glyphs.Line, th.Border)
 	if title != "" && r.W > 6 {
-		r.TextStyled(2, 0, " "+Truncate(title, r.W-6)+" ", th.Accent)
+		r.title(2, 0, r.W-4, title, th.Accent)
 	}
 	return r.Sub(2, 1, r.W-4, r.H-2)
 }
@@ -193,12 +168,12 @@ func (r Region) Frame(title string, th Theme) Region {
 // both do not fit.
 func (r Region) Rule(y int, title, hint string, th Theme) {
 	r.run(0, y, r.W, th.Glyphs.Line.runes()[boxH], th.Border)
+	titleW := 0
 	if title != "" && r.W > 6 {
-		title = " " + Truncate(title, r.W-6) + " "
-		r.TextStyled(2, y, title, th.Text)
+		titleW = r.title(2, y, r.W-4, title, th.Text) - 2
 	}
-	if hint != "" && RuneLen(title)+RuneLen(hint)+6 <= r.W {
-		r.TextStyled(r.W-RuneLen(hint)-3, y, " "+hint+" ", th.Muted)
+	if hint != "" && titleW+RuneLen(hint)+6 <= r.W {
+		r.title(r.W-RuneLen(hint)-3, y, r.W, hint, th.Muted)
 	}
 }
 
@@ -240,10 +215,19 @@ func (g Wires) arm(x, y int, a uint8) {
 
 // DrawWires draws every cell of the grid that has arms, in the line type
 func (r Region) DrawWires(g Wires, line LineType, s Style) {
+	if g.W <= 0 {
+		return
+	}
 	chars := line.runes()
-	for i, arms := range g.Arms {
-		if arms != 0 {
-			r.TextStyled(i%g.W, i/g.W, string(chars[arms&15]), s)
+	for i := 0; i < len(g.Arms); i++ {
+		for i < len(g.Arms) && g.Arms[i] == 0 { // a grid is mostly empty
+			i++
+		}
+		if i == len(g.Arms) {
+			break
+		}
+		if c := r.at(i%g.W, i/g.W); c != nil {
+			s.put(c, chars[g.Arms[i]&15])
 		}
 	}
 }

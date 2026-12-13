@@ -34,17 +34,16 @@ type Field struct {
 	Error    string // shown under the field, in place of Help
 }
 
-// Field draws a form row at y: the focus mark, the label in a column labelW
-// wide with the required mark, and below, the error, or the help while
-// focused, wrapped. The label column leaves the value half the row; labelW 0
-// stacks the label on its own row and the value under it, indented. It
-// returns the region for the value, where the caller draws a TextInput,
-// Radio or Toggle, and the rows it used.
+// Field draws a form row at y: the focus mark, the label labelW wide with the
+// required mark, and under it the error, or while focused the help, wrapped.
+// The label leaves the value half the row; labelW 0 stacks the label above
+// the value, indented. It returns the value's region, for a TextInput, Radio
+// or Toggle, and the rows it used.
 func (r Region) Field(y, labelW int, f Field, focused bool, th Theme) (Region, int) {
 	label := th.Muted
 	if focused {
 		label = th.Text
-		r.TextStyled(0, y, string(th.Glyphs.Focus), th.Accent)
+		r.CellStyled(0, y, th.Glyphs.Focus, th.Accent)
 	}
 	x, rows := 4, 2 // stacked: the label's own row, the value under it
 	if labelW > 0 {
@@ -53,12 +52,12 @@ func (r Region) Field(y, labelW int, f Field, focused bool, th Theme) (Region, i
 	} else {
 		labelW = r.W - 2
 	}
-	name := f.Label
+	nameW := labelW
 	if f.Required {
-		name = Truncate(name, labelW-2)
-		r.TextStyled(2+RuneLen(name)+1, y, string(th.Glyphs.Required), th.Accent)
+		nameW = labelW - 2
+		r.run(2+min(RuneLen(f.Label), max(nameW, 0))+1, y, 1, th.Glyphs.Required, th.Accent)
 	}
-	r.TextStyled(2, y, Truncate(name, labelW), label)
+	r.textCut(2, y, nameW, f.Label, label)
 	value := r.Sub(x, y+rows-1, r.W-x, 1)
 
 	note, style := f.Error, th.Error
@@ -68,11 +67,12 @@ func (r Region) Field(y, labelW int, f Field, focused bool, th Theme) (Region, i
 	if note == "" {
 		return value, rows
 	}
-	lines := WrapText(note, r.W-x)
-	for i, l := range lines {
-		r.TextStyled(x, y+rows+i, l, style)
+	n := 0
+	for l := range wrapLines(note, r.W-x) {
+		r.text(x, y+rows+n, l, style)
+		n++
 	}
-	return value, rows + len(lines)
+	return value, rows + n
 }
 
 // TextInput draws state's text on r's first row, or, empty, the placeholder
@@ -87,33 +87,7 @@ func (r Region) TextInput(state *TextFieldState, placeholder string, focused boo
 	if focused {
 		bg = th.Input
 	}
-	state.AdjustScroll(r.W)
-	text, style := []rune(Truncate(placeholder, r.W)), th.Muted.On(bg)
-	if len(state.Text) > 0 {
-		text, style = state.Text[state.Scroll:], th.Text.On(bg)
-	}
-	for x := 0; x < r.W; x++ {
-		ch := ' '
-		if x < len(text) {
-			ch = text[x]
-		}
-		r.Cell(x, 0, ch, style.Fg, style.Bg, style.Attr)
-	}
-	// Text scrolled out of view on either side is marked, never under the cursor
-	hidden := th.Muted.On(bg)
-	if state.Scroll > 0 && (state.Cursor != state.Scroll || !focused) {
-		r.Cell(0, 0, '…', hidden.Fg, hidden.Bg, hidden.Attr)
-	}
-	if end := r.W - 1; len(text) > r.W && (state.Cursor-state.Scroll != end || !focused) {
-		r.Cell(end, 0, '…', hidden.Fg, hidden.Bg, hidden.Attr)
-	}
-	if focused {
-		x, ch := state.Cursor-state.Scroll, ' '
-		if x < len(text) {
-			ch = text[x]
-		}
-		r.Cell(x, 0, ch, th.Cursor.Fg, th.Cursor.Bg, th.Cursor.Attr)
-	}
+	r.Sub(0, 0, r.W, 1).edit(state, placeholder, focused, th.Text.On(bg), th.Cursor, th.Muted.On(bg))
 }
 
 // Group draws a foldable group's header at y: the focus mark, the Folded or
@@ -126,11 +100,13 @@ func (r Region) Group(y int, title, summary string, open, focused bool, th Theme
 	}
 	if focused {
 		style = th.Text
-		r.TextStyled(0, y, string(th.Glyphs.Focus), th.Accent)
+		r.CellStyled(0, y, th.Glyphs.Focus, th.Accent)
 	}
-	r.TextStyled(2, y, string(mark)+" "+title, style)
+	r.CellStyled(2, y, mark, style)
+	r.CellStyled(3, y, ' ', style)
+	r.text(4, y, title, style)
 	if !open && summary != "" {
 		x := 2 + 2 + RuneLen(title) + 2
-		r.TextStyled(x, y, Truncate(summary, r.W-x), th.Muted)
+		r.textCut(x, y, r.W-x, summary, th.Muted)
 	}
 }

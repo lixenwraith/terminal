@@ -14,72 +14,39 @@ func Center(outer Region, w, h int) Region {
 
 // SplitH splits region horizontally by ratios (0.0-1.0)
 func SplitH(r Region, ratios ...float64) []Region {
-	if len(ratios) == 0 {
-		return nil
-	}
-
-	// Normalize ratios
-	var sum float64
-	for _, ratio := range ratios {
-		sum += ratio
-	}
-	if sum <= 0 {
-		sum = 1
-	}
-
-	regions := make([]Region, len(ratios))
-	x := 0
-	remaining := r.W
-
-	for i, ratio := range ratios {
-		var w int
-		if i == len(ratios)-1 {
-			w = remaining // Last one gets remainder to avoid rounding gaps
-		} else {
-			w = int((float64(r.W) * ratio / sum) + 0.5) // Round to nearest cell
-			if w > remaining {
-				w = remaining
-			}
-		}
-		regions[i] = r.Sub(x, 0, w, r.H)
-		x += w
-		remaining -= w
-	}
-
-	return regions
+	return splitRatios(r.W, ratios, func(at, n int) Region { return r.Sub(at, 0, n, r.H) })
 }
 
 // SplitV splits region vertically by ratios (0.0-1.0)
 func SplitV(r Region, ratios ...float64) []Region {
+	return splitRatios(r.H, ratios, func(at, n int) Region { return r.Sub(0, at, r.W, n) })
+}
+
+// splitRatios divides total cells by ratios, each boundary rounded to the
+// nearest cell, so every part is within a cell of its share and none is lost
+func splitRatios(total int, ratios []float64, part func(at, n int) Region) []Region {
 	if len(ratios) == 0 {
 		return nil
 	}
-
-	var sum float64
-	for _, ratio := range ratios {
-		sum += ratio
+	var sum, cum float64
+	for _, f := range ratios {
+		sum += f
 	}
 	if sum <= 0 {
 		sum = 1
 	}
-
-	regions := make([]Region, len(ratios))
-	y := 0
-	remaining := r.H
-
-	for i, ratio := range ratios {
-		var h int
-		if i == len(ratios)-1 {
-			h = remaining
-		} else {
-			h = int(float64(r.H) * ratio / sum)
+	parts := make([]Region, len(ratios))
+	at := 0
+	for i, f := range ratios {
+		cum += f
+		end := total
+		if i < len(ratios)-1 {
+			end = min(max(int(float64(total)*cum/sum+0.5), at), total)
 		}
-		regions[i] = r.Sub(0, y, r.W, h)
-		y += h
-		remaining -= h
+		parts[i] = part(at, end-at)
+		at = end
 	}
-
-	return regions
+	return parts
 }
 
 // --- Fixed-size splitting ---
@@ -119,30 +86,9 @@ func SplitHEqual(r Region, n, gap int) []Region {
 	if n <= 0 {
 		return nil
 	}
-	if n == 1 {
-		return []Region{r}
-	}
-
-	totalGaps := gap * (n - 1)
-	availW := r.W - totalGaps
-	if availW < n {
-		availW = n
-	}
-
-	baseW := availW / n
-	extra := availW % n
-
-	regions := make([]Region, n)
-	x := 0
-	for i := 0; i < n; i++ {
-		w := baseW
-		if i < extra {
-			w++
-		}
-		regions[i] = r.Sub(x, 0, w, r.H)
-		x += w + gap
-	}
-	return regions
+	parts := make([]Region, 0, n)
+	equalParts(r.W, n, gap, func(at, size int) { parts = append(parts, r.Sub(at, 0, size, r.H)) })
+	return parts
 }
 
 // SplitVEqual splits region into n equal-height rows
@@ -151,30 +97,24 @@ func SplitVEqual(r Region, n, gap int) []Region {
 	if n <= 0 {
 		return nil
 	}
-	if n == 1 {
-		return []Region{r}
-	}
+	parts := make([]Region, 0, n)
+	equalParts(r.H, n, gap, func(at, size int) { parts = append(parts, r.Sub(0, at, r.W, size)) })
+	return parts
+}
 
-	totalGaps := gap * (n - 1)
-	availH := r.H - totalGaps
-	if availH < n {
-		availH = n
-	}
-
-	baseH := availH / n
-	extra := availH % n
-
-	regions := make([]Region, n)
-	y := 0
-	for i := 0; i < n; i++ {
-		h := baseH
-		if i < extra {
-			h++
+// equalParts calls part with the offset and size of n equal parts of total,
+// gap apart, the first ones a cell larger where it does not divide evenly
+func equalParts(total, n, gap int, part func(at, size int)) {
+	avail := max(total-gap*(n-1), n)
+	at := 0
+	for i := range n {
+		size := avail / n
+		if i < avail%n {
+			size++
 		}
-		regions[i] = r.Sub(0, y, r.W, h)
-		y += h + gap
+		part(at, size)
+		at += size + gap
 	}
-	return regions
 }
 
 // --- Grid layout ---
@@ -186,6 +126,9 @@ func Columns(availableW, itemW, gap int) int {
 	}
 	if availableW < itemW {
 		return 0
+	}
+	if itemW+gap <= 0 { // gaps that overlap the items fit only one
+		return 1
 	}
 	// First item has no gap, subsequent items need gap + itemW
 	cols := 1 + (availableW-itemW)/(itemW+gap)
@@ -228,68 +171,25 @@ func GridLayout(r Region, cols, rows, gapX, gapY int) []Region {
 // DividerPositions returns X coordinates for vertical dividers between equal columns
 // Use with VLine to draw dividers in gaps created by SplitHEqual
 func DividerPositions(regionW, n, gap int) []int {
-	if n <= 1 || gap <= 0 {
-		return nil
-	}
-
-	totalGaps := gap * (n - 1)
-	availW := regionW - totalGaps
-	if availW < n {
-		availW = n
-	}
-
-	baseW := availW / n
-	extra := availW % n
-
-	positions := make([]int, n-1)
-	x := 0
-	for i := 0; i < n-1; i++ {
-		w := baseW
-		if i < extra {
-			w++
-		}
-		x += w
-		positions[i] = x
-		x += gap
-	}
-	return positions
+	return dividers(regionW, n, gap)
 }
 
 // HDividerPositions returns Y coordinates for horizontal dividers between equal rows
 func HDividerPositions(regionH, n, gap int) []int {
+	return dividers(regionH, n, gap)
+}
+
+// dividers returns the first cell of each gap between n equal parts of total
+func dividers(total, n, gap int) []int {
 	if n <= 1 || gap <= 0 {
 		return nil
 	}
-
-	totalGaps := gap * (n - 1)
-	availH := regionH - totalGaps
-	if availH < n {
-		availH = n
-	}
-
-	baseH := availH / n
-	extra := availH % n
-
-	positions := make([]int, n-1)
-	y := 0
-	for i := 0; i < n-1; i++ {
-		h := baseH
-		if i < extra {
-			h++
-		}
-		y += h
-		positions[i] = y
-		y += gap
-	}
-	return positions
+	at := make([]int, 0, n)
+	equalParts(total, n, gap, func(start, size int) { at = append(at, start+size) })
+	return at[:n-1]
 }
 
 // --- Responsive utilities ---
-
-// FitOrScroll returns true if content exceeds available height
-func FitOrScroll(contentH, availableH int) bool {
-	return contentH > availableH
-}
 
 // Breakpoints should be in descending order
 
@@ -301,9 +201,4 @@ func BreakpointH(w int, breakpoints ...int) int {
 		}
 	}
 	return len(breakpoints)
-}
-
-// BreakpointV returns index of first breakpoint <= h
-func BreakpointV(h int, breakpoints ...int) int {
-	return BreakpointH(h, breakpoints...)
 }

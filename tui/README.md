@@ -93,12 +93,20 @@ r.TextRight(y, "hint", fg, bg, terminal.AttrDim)
 lines := r.TextBlock(x, y, longText, fg, bg, attr) // word-wrapped, returns line count
 r.TextStyled(x, y, s, tui.Style{Fg: fg, Bg: bg, Attr: attr})
 x = r.Spans(x, y, []tui.Span{{Text: "4.1", Style: num}, {Text: "K", Style: unit}}) // each its own style
+r.TextFit(x, y, 12, name, tui.AlignLeft, st) // in 12 columns, cut with '…' where longer
+r.Number(0, y, 4, line, st)                  // right-aligned in 4 columns
+r.CellStyled(x, y, '▸', st)
 ```
+
+A run of cells is clipped to the region once and written as a slice, and no
+draw builds a string: `TextFit` and `Number` stand in for `Truncate`,
+`PadLeft` or `strconv` on every frame.
 
 String utilities operate on rune counts: `RuneLen`, `Truncate` /
 `TruncateLeft` / `TruncateMiddle` (ellipsis variants), `PadLeft` / `PadRight` /
 `PadCenter`, `WrapText` (at line breaks and spaces; a path or key longer than
-the line breaks after `.`, `,`, `:`, `/`, `[` or `]`).
+the line breaks after `.`, `,`, `:`, `/`, `[` or `]`) and `WrapCount`, the
+lines it makes without making them.
 
 `Style{Fg, Bg, Attr}` bundles cell appearance; most widget option structs
 accept it.
@@ -111,9 +119,9 @@ state lives in plain structs passed by pointer. Available renderers:
 boxes and lines (`Box`, `BoxFilled`, `HLine`, `VLine` — single, double,
 rounded, heavy, dashed and ASCII line types), `List`, `Table`, `Tree`, `TabBar`, `KeyValue` /
 `KeyValueWrap`, `Progress` / `ProgressV` / `Gauge` / `Spinner`,
-`ProgressOverlay`, `Sparkline` / `SparklineV`, `Input` / `TextField`,
-`Editor`, `Modal` / `Overlay` / `ConfirmDialog`, `ScrollBar` /
-`ScrollIndicator`, masonry layout.
+`ProgressOverlay`, `Sparkline` / `SparklineV`, `TextField`, `Editor`,
+`Modal` / `ConfirmDialog`, `Toast`, `ScrollBar` / `ScrollIndicator`, masonry
+layout.
 
 Representative patterns below; remaining widgets follow the same
 opts-struct + state-struct shape — read the source for full options.
@@ -235,9 +243,9 @@ content := dlg.Modal(tui.ModalOpts{
 content.TextBlock(0, 0, body, fg, color.DarkSlate, terminal.AttrNone)
 ```
 
-`Modal` fills, borders, titles, and returns the content region. `Overlay`
-adds fullscreen/floating/shadow variants; `ConfirmDialog` adds yes/no buttons
-with focus state.
+`Modal` fills, borders, titles, and returns the content region; its hint, on
+the right of the top edge, gives way to the title. `ConfirmDialog` adds
+yes/no buttons with focus state.
 
 ### Progress overlay
 
@@ -263,7 +271,7 @@ ed := tui.NewEditorState(initialText)
 
 // input:
 if ev.Type == terminal.EventKey {
-    ed.HandleKey(ev.Key, ev.Rune, ev.Modifiers) // full emacs-style bindings built in
+    ed.HandleKey(ev.Key, ev.Rune, ev.Modifiers) // Ctrl+A/E/K/U/W, word motions with Ctrl
 }
 
 // render:
@@ -271,8 +279,10 @@ r.Editor(ed, tui.EditorOpts{LineNumbers: true, Border: tui.LineSingle, Focused: 
 text := ed.Value()
 ```
 
-`TextFieldState` + `TextField` provide the single-line equivalent
-(placeholder, prefix, password mask, max length).
+`InsertString` pastes text, its line breaks splitting lines. `TextFieldState` +
+`TextField` provide the single-line equivalent, with a prefix and a
+placeholder shown while it is empty; `TextFieldState.Mask` draws each rune as
+the mask, for a password, and `Accept` filters what is typed.
 
 ## State helpers
 
@@ -282,13 +292,15 @@ Pure logic, no rendering — usable independently:
   (`SelectNext/Prev`, `EnsureVisible`, `PageUp/Down`, `AtTop/AtBottom`)
 - `ViewportScroll` — row-based content scrolling with viewport clipping
   (`ClipToViewport` maps content rows to visible rows, `EnsureRange` keeps a
-  range in view); `Region.Window` draws content taller than the region off
-  screen and shows the rows in view
+  range in view); `Region.Window` draws content taller than the region
+  straight into it, every row out of view dropped
 - `TreeState` + `TreeExpansion` + `TreeBuilder` — cursor/scroll, expand/collapse
-  keyed state, hierarchical → flat visible-node list
+  keyed state, hierarchical → flat visible-node list; `Tree` draws each
+  connector from the depths of the nodes after it
 - `EditorState`, `TextFieldState` — text content, cursor, scroll, key handling
 - `MasonryState` — multi-column layout calculation over a viewport
-- Free functions: `AdjustScroll`, `ClampScroll`, `ClampCursor`, `ScrollPercent`,
+- Free functions: `AdjustScroll` (keeps a cursor in view, clamped as
+  `ClampScroll` clamps), `ClampScroll`, `ClampCursor`, `ScrollPercent`,
   `PageDelta`
 
 ## Notes

@@ -8,7 +8,7 @@ import (
 // ModalOpts configures modal overlay rendering
 type ModalOpts struct {
 	Title    string
-	Hint     string // Right-aligned hint text
+	Hint     string // Right-aligned on the top edge, giving way to the title
 	Border   LineType
 	BorderFg color.RGB
 	TitleFg  color.RGB
@@ -22,38 +22,21 @@ func (r Region) Modal(opts ModalOpts) Region {
 		return r.Sub(1, 1, 0, 0)
 	}
 
-	// Fill entire region
 	r.Fill(opts.Bg)
-
-	// Draw border
 	r.Box(opts.Border, opts.BorderFg)
-
-	// Title centered on top edge
+	end := 1 // the column after the title
 	if opts.Title != "" {
-		title := " " + opts.Title + " "
-		titleLen := RuneLen(title)
-		if titleLen > r.W-4 {
-			title = Truncate(title, r.W-4)
-			titleLen = RuneLen(title)
-		}
-		r.Text((r.W-titleLen)/2, 0, title, opts.TitleFg, opts.Bg, terminal.AttrBold)
+		end = r.title((r.W-min(RuneLen(opts.Title)+2, r.W-4))/2, 0, r.W-4, opts.Title, Style{Fg: opts.TitleFg, Bg: opts.Bg, Attr: terminal.AttrBold})
 	}
-
-	// Hint right-aligned on top edge
-	if opts.Hint != "" {
-		hint := opts.Hint
-		hintLen := RuneLen(hint)
-		if hintLen > r.W/3 {
-			hint = Truncate(hint, r.W/3)
-			hintLen = RuneLen(hint)
+	// The hint, padded as the title is, ends a line's cell short of the right
+	// corner in at most a third of the width; the title keeps its room, and
+	// the hint is cut to what is left beside it, or dropped
+	if n := RuneLen(opts.Hint); n > 0 {
+		// Some of its text shows, or the whole of a one-rune hint
+		if w := min(n, r.W/3, r.W-5-end); w >= min(n, 2) {
+			w += 2
+			r.title(r.W-2-w, 0, w, opts.Hint, Style{Fg: opts.HintFg, Bg: opts.Bg})
 		}
-		x := r.W - hintLen - 2
-		if x < r.W/2 {
-			x = r.W / 2
-		}
-		r.Sub(0, 0, r.W-1, 1).Text(x, 0, hint, opts.HintFg, opts.Bg, terminal.AttrNone)
 	}
-
-	// Return content region
-	return r.Sub(1, 1, r.W-2, r.H-2)
+	return r.Inset(1)
 }

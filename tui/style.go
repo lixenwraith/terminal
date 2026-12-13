@@ -21,9 +21,24 @@ type Span struct {
 	Style Style
 }
 
-// DefaultStyle returns style with zero values (transparent bg)
-func DefaultStyle(fg color.RGB) Style {
-	return Style{Fg: fg}
+// put writes ch in s to c; a zero Bg with no Bg color bits is transparent
+// and keeps c's background, bits and all
+func (s Style) put(c *terminal.Cell, ch rune) {
+	if s.Bg == (color.RGB{}) && s.Attr&terminal.AttrBgColor == 0 {
+		c.Rune, c.Fg, c.Attrs = ch, s.Fg, s.Attr|c.Attrs&terminal.AttrBgColor
+		return
+	}
+	*c = terminal.Cell{Rune: ch, Fg: s.Fg, Bg: s.Bg, Attrs: s.Attr}
+}
+
+// dim is s's colors, color bits and all, dimmed: a separator beside text in s
+func (s Style) dim() Style {
+	return Style{Fg: s.Fg, Bg: s.Bg, Attr: s.Attr&(terminal.AttrFgColor|terminal.AttrBgColor) | terminal.AttrDim}
+}
+
+// colors is s's colors, color bits and all, without its other attributes
+func (s Style) colors() Style {
+	return Style{Fg: s.Fg, Bg: s.Bg, Attr: s.Attr & (terminal.AttrFgColor | terminal.AttrBgColor)}
 }
 
 // IsZero returns true if style has no colors or attributes set

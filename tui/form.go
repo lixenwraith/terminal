@@ -83,7 +83,7 @@ func (f *FormState) HandleKey(key terminal.Key, r rune, mod terminal.Modifier) b
 			f.FocusNext()
 		}
 		return true
-	case terminal.KeyUp:
+	case terminal.KeyBacktab, terminal.KeyUp:
 		f.FocusPrev()
 		return true
 	case terminal.KeyDown:
@@ -133,94 +133,35 @@ func (r Region) Form(state *FormState, opts FormOpts) int {
 	if len(state.Fields) == 0 || r.H < 1 {
 		return 0
 	}
-
 	style := opts.Style
 	if style == (FormStyle{}) {
 		style = DefaultFormStyle()
 	}
-
 	labelW := opts.LabelWidth
 	if labelW <= 0 {
 		for _, f := range state.Fields {
-			if w := RuneLen(f.Label); w > labelW {
-				labelW = w
-			}
+			labelW = max(labelW, RuneLen(f.Label))
 		}
 		labelW += 2
 	}
-
-	spacing := opts.Spacing
-	if spacing < 1 {
-		spacing = 1
-	}
+	spacing := max(opts.Spacing, 1)
 
 	y := 0
 	for i, field := range state.Fields {
 		if y >= r.H {
 			break
 		}
+		label := r.Sub(0, y, labelW, 1)
+		x := label.text(0, 0, field.Label, Style{Fg: style.LabelFg, Bg: style.Bg})
+		label.text(x, 0, ":", Style{Fg: style.LabelFg, Bg: style.Bg})
 
-		isFocused := i == state.Focus
-
-		// Label
-		label := field.Label + ":"
-		r.Sub(0, y, labelW, 1).Text(0, 0, label, style.LabelFg, style.Bg, terminal.AttrNone)
-
-		// Field area
-		fieldX := labelW
-		fieldW := r.W - labelW
-		if fieldW < 1 {
-			y += spacing
-			continue
+		bg := style.FieldBg
+		if i == state.Focus {
+			bg = style.FocusBg
 		}
-
-		fieldBg := style.FieldBg
-		if isFocused {
-			fieldBg = style.FocusBg
-		}
-
-		for x := fieldX; x < fieldX+fieldW && x < r.W; x++ {
-			r.Cell(x, y, ' ', style.FieldFg, fieldBg, terminal.AttrNone)
-		}
-
-		// Render text using existing TextField logic
-		text := field.State.Text
-		scroll := field.State.Scroll
-		cursor := field.State.Cursor
-
-		field.State.AdjustScroll(fieldW)
-		scroll = field.State.Scroll
-
-		for x := 0; x < fieldW; x++ {
-			runeIdx := scroll + x
-			ch := ' '
-			if runeIdx < len(text) {
-				ch = text[runeIdx]
-			}
-
-			fg := style.FieldFg
-			bg := fieldBg
-
-			if isFocused && runeIdx == cursor {
-				fg = style.CursorFg
-				bg = style.CursorBg
-			}
-
-			if fieldX+x < r.W {
-				r.Cell(fieldX+x, y, ch, fg, bg, terminal.AttrNone)
-			}
-		}
-
-		// Cursor at end of text
-		if isFocused && cursor == len(text) {
-			cursorX := fieldX + cursor - scroll
-			if cursorX >= fieldX && cursorX < fieldX+fieldW && cursorX < r.W {
-				r.Cell(cursorX, y, ' ', style.CursorFg, style.CursorBg, terminal.AttrNone)
-			}
-		}
-
+		r.Sub(labelW, y, r.W-labelW, 1).edit(field.State, "", i == state.Focus,
+			Style{Fg: style.FieldFg, Bg: bg}, Style{Fg: style.CursorFg, Bg: style.CursorBg}, Style{Fg: style.LabelFg, Bg: bg})
 		y += spacing
 	}
-
 	return y
 }

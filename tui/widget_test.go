@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -343,6 +344,7 @@ func TestWrapTextBreaksAtLinesAndMarks(t *testing.T) {
 	for text, want := range map[string][]string{
 		"ab\ncd ef\n\ngh":                      {"ab", "cd ef", "", "gh"},
 		"key: /etc/logwisp/very/long/path.pem": {"key:", "/etc/logwisp/very/", "long/path.pem"},
+		"aaaaaaaaaa b.ccccccccccccccccccc":     {"aaaaaaaaaa", "b.", "ccccccccccccccccccc"},
 	} {
 		if got := WrapText(text, map[bool]int{true: 5, false: 20}[strings.HasPrefix(text, "ab")]); !slices.Equal(got, want) {
 			t.Errorf("%q: %q, want %q", text, got, want)
@@ -598,5 +600,277 @@ func TestASparklineWithGapsLeavesItsFloorBlank(t *testing.T) {
 	r.Sparkline(0, 0, 5, []float64{0, 1, 0, 100, 0}, SparklineOpts{Max: 100, Gaps: true})
 	if got := row(r, 0); got != " ▁ █" {
 		t.Fatalf("%q", got)
+	}
+}
+
+// TextFit places text in its columns by its alignment, and cuts what is longer
+// with '…' as Truncate cuts it
+func TestTextFitAlignsAndCuts(t *testing.T) {
+	for _, c := range []struct {
+		s    string
+		a    Align
+		want string
+		end  int
+	}{{"ab", AlignLeft, "ab", 2}, {"ab", AlignRight, "    ab", 6}, {"ab", AlignCenter, "  ab", 4}, {"abcdefgh", AlignRight, "abcde…", 6}} {
+		r := canvas(8, 1, MonoTheme)
+		if end := r.TextFit(0, 0, 6, c.s, c.a, MonoTheme.Text); row(r, 0) != c.want || end != c.end {
+			t.Errorf("%q %d: %q ending at %d, want %q at %d", c.s, c.a, row(r, 0), end, c.want, c.end)
+		}
+	}
+}
+
+// A modal's hint gives way to its title: cut to the room beside it, or dropped
+func TestModalHintGivesWayToTitle(t *testing.T) {
+	for w, want := range map[int]string{
+		60: "┌────────────────── TAG EDITOR (3 files) ─ Tab:pane Spac… ─┐",
+		28: "┌── TAG EDITOR (3 files) ──┐",
+	} {
+		r := canvas(w, 3, MonoTheme)
+		if r.Modal(ModalOpts{Title: "TAG EDITOR (3 files)", Hint: "Tab:pane Space:del"}); row(r, 0) != want {
+			t.Errorf("%d columns: %q", w, row(r, 0))
+		}
+	}
+}
+
+// A filled box's border is on the box's background, so a shadow under it
+// shows on one side only
+func TestBoxFilledFillsUnderItsBorder(t *testing.T) {
+	r := canvas(6, 3, DefaultTheme)
+	bg := color.RGB{R: 1, G: 2, B: 3}
+	r.BoxFilled(LineSingle, color.RGB{R: 9}, bg)
+	for i, c := range r.Cells {
+		if c.Bg != bg {
+			t.Fatalf("cell %d on %v", i, c.Bg)
+		}
+	}
+}
+
+// A branch ends at its last sibling, which the depths of the nodes after it
+// tell, though only the rows above them are drawn
+func TestTreeEndsABranchAtItsLastSibling(t *testing.T) {
+	nodes := []TreeNode{{Label: "a"}, {Label: "b", Depth: 1}, {Label: "c", Depth: 2}, {Label: "d", Depth: 1}, {Label: "e"}}
+	opts := DefaultTreeOpts()
+	opts.LineMode = TreeLinesSimple
+	r := canvas(12, 3, MonoTheme)
+	r.Tree(nodes, -1, 0, opts)
+	if got := [3]string{row(r, 0), row(r, 1), row(r, 2)}; got != [3]string{"• a", "├─• b", "│ └─• c"} {
+		t.Fatalf("%q", got)
+	}
+}
+
+// A separator dimmed beside a palette color stays a palette color
+func TestTableSeparatorKeepsItsColorKind(t *testing.T) {
+	r := canvas(9, 2, Theme16)
+	r.Table([]string{"a", "b"}, [][]string{{"1", "2"}}, TableOpts{RowStyle: Theme16.Muted, ColSeparator: '|', RowSeparator: LineNone})
+	if c := r.Cells[r.W+1]; c.Rune != '|' || c.Fg != Theme16.Muted.Fg || c.Attrs&terminal.AttrFg256 == 0 {
+		t.Fatalf("separator %q %v %x", c.Rune, c.Fg, c.Attrs)
+	}
+}
+
+// A status bar's sections are drawn on its background, whatever their own
+func TestStatusBarSectionsDrawOnItsBackground(t *testing.T) {
+	r := canvas(20, 1, MonoTheme)
+	bg := color.RGB{R: 1, G: 2, B: 3}
+	r.StatusBar(0, []BarSection{{Label: "k ", Value: "v", LabelStyle: MonoTheme.Text, ValueStyle: MonoTheme.Muted}}, BarOpts{Bg: bg, Align: BarAlignLeft})
+	for x, c := range r.Cells {
+		if c.Bg != bg || c.Attrs&terminal.AttrBgColor != 0 {
+			t.Fatalf("column %d on %v %x", x, c.Bg, c.Attrs)
+		}
+	}
+}
+
+// A progress overlay is as tall as the rows it draws, its title on its frame
+func TestProgressOverlayFitsItsRows(t *testing.T) {
+	for typ, h := range map[ProgressType]int{ProgressDeterminate: 4, ProgressSpinner: 3} {
+		if got := canvas(60, 20, DefaultTheme).ProgressOverlay(DefaultProgressOpts("Indexing", "scanning", typ)).H; got != h {
+			t.Errorf("type %d: %d rows, want %d", typ, got, h)
+		}
+	}
+}
+
+// Pasted text's line breaks split lines, a "\r\n" or a "\r" as a "\n"
+func TestEditorPasteSplitsLines(t *testing.T) {
+	e := NewEditorState("ab")
+	e.CursorCol = 1
+	e.InsertString("1\r\n2\r3\n4")
+	if !slices.Equal(e.Lines, []string{"a1", "2", "3", "4b"}) || e.CursorLine != 3 || e.CursorCol != 1 {
+		t.Fatalf("%q at %d:%d", e.Lines, e.CursorLine, e.CursorCol)
+	}
+}
+
+// AdjustScroll clamps the offset it is given, so no caller clamps it first
+func TestAdjustScrollClamps(t *testing.T) {
+	if got := AdjustScroll(15, 40, 10, 20); got != 10 {
+		t.Errorf("past the end: %d", got)
+	}
+	if got := AdjustScroll(0, -3, 10, 20); got != 0 {
+		t.Errorf("before the start: %d", got)
+	}
+}
+
+// A masonry layout with no options is one column, not a division by zero
+func TestMasonryWithoutOptionsIsOneColumn(t *testing.T) {
+	m := NewMasonryState()
+	m.CalculateLayout([]MasonryItem{{Height: 2}, {Height: 3}}, 40, MasonryOpts{})
+	if len(m.Layouts) != 2 || m.Layouts[1].X != 0 || m.Layouts[1].Y != 2 {
+		t.Fatalf("%+v", m.Layouts)
+	}
+}
+
+// A field whose region starts left of the buffer is cut there, its text and
+// cursor at their own columns
+func TestFieldClipsAtTheBufferEdge(t *testing.T) {
+	cells := make([]terminal.Cell, 8)
+	s := NewTextFieldState("abcdefgh")
+	s.Cursor = 5
+	NewRegion(cells, 8, -3, 0, 12, 1).TextField(s, TextFieldOpts{Border: LineNone, Focused: true})
+	var got strings.Builder
+	for _, c := range cells {
+		got.WriteRune(c.Rune)
+	}
+	if got.String() != "defgh   " || cells[2].Bg != DefaultTextFieldStyle().CursorBg {
+		t.Fatalf("%q, cursor on %q", got.String(), cells[2].Rune)
+	}
+}
+
+// BenchmarkDraw draws each widget family into a 160x48 screen, as one frame does
+func BenchmarkDraw(b *testing.B) {
+	const w, h = 160, 48
+	th := DefaultTheme
+	items := make([]ListItem, 200)
+	nodes := make([]TreeNode, 400)
+	rows := make([][]string, 60)
+	values := make([]float64, 120)
+	var opts []Option
+	for i := range items {
+		items[i] = ListItem{Icon: '▸', Check: CheckState(i % 4), CheckFg: color.RGB{R: 9}, Text: "item number " + strconv.Itoa(i) + " with a fairly long name that is cut"}
+	}
+	for i := range nodes {
+		nodes[i] = TreeNode{Key: strconv.Itoa(i), Label: "node " + strconv.Itoa(i), Depth: i % 6, Expandable: i%6 < 5, Expanded: true, Suffix: " (3 files)", Style: Style{Fg: color.RGB{R: 200, G: 200, B: 200}}}
+	}
+	for i := range rows {
+		rows[i] = []string{strconv.Itoa(i), "name " + strconv.Itoa(i), "a value that is wide enough to be cut somewhere", "ok"}
+	}
+	for i := range values {
+		values[i] = float64(i % 17)
+	}
+	for i := range 40 {
+		opts = append(opts, Option{Name: "option " + strconv.Itoa(i), Hint: "what option " + strconv.Itoa(i) + " does, in a line long enough to matter"})
+	}
+	ol := NewOptionListState(opts)
+	tf := NewTextFieldState("a text field holding a value longer than its box is wide, so it scrolls")
+	ed := NewEditorState("")
+	for i := range 300 {
+		ed.InsertString("line " + strconv.Itoa(i) + " of the editor buffer with some words on it\n")
+	}
+	var blocks []DocBlock
+	for i := range 30 {
+		blocks = append(blocks, DocBlock{Kind: DocSection, Text: "Section " + strconv.Itoa(i)},
+			DocBlock{Kind: DocEntry, Key: "key" + strconv.Itoa(i), Text: "a description that wraps across the text column more than once when narrow"},
+			DocBlock{Kind: DocPara, Text: "A paragraph of prose that wraps over the width of the document, as help text does."})
+	}
+	doc := NewDocState()
+	docOpts := DocOpts{Rule: LineSingle, Gap: 2}
+	sections := []BarSection{
+		{Label: "mode ", Value: "NORMAL", Priority: 3},
+		{Label: "file ", Value: "/a/rather/long/path/to/some/file.go", Priority: 1},
+		{Label: "pos ", Spans: []Span{{Text: "120"}, {Text: ":"}, {Text: "44"}}, Priority: 2},
+		{Label: "enc ", Value: "utf-8"},
+	}
+	vs := NewViewportScroll()
+	confirm := NewConfirmState(true)
+	cells := make([]terminal.Cell, w*h)
+	root := NewRegion(cells, w, 0, 0, w, h)
+	draws := []struct {
+		name string
+		draw func(Region)
+	}{
+		{"fill", func(r Region) { r.FillStyle(th.Text) }},
+		{"box", func(r Region) {
+			for i := range 8 {
+				r.Sub(i*2, i, r.W-i*4, r.H-i*2).BoxStyle(LineType(i%7), th.Border)
+			}
+		}},
+		{"text", func(r Region) {
+			for y := range r.H {
+				r.Text(0, y, "a line of text that runs across most of the screen width, as a log line does in a viewer", th.Text.Fg, color.RGB{}, terminal.AttrNone)
+			}
+		}},
+		{"list", func(r Region) { r.List(items, 20, 10, ListOpts{CursorBg: color.RGB{R: 40}}) }},
+		{"table", func(r Region) { r.Table([]string{"#", "name", "value", "state"}, rows, DefaultTableOpts()) }},
+		{"tree", func(r Region) {
+			o := DefaultTreeOpts()
+			o.LineMode = TreeLinesSimple
+			r.Tree(nodes, 30, 20, o)
+		}},
+		{"statusbar", func(r Region) {
+			for y := range r.H {
+				r.Sub(0, y, 60+y, 1).StatusBar(0, sections, DefaultBarOpts())
+			}
+		}},
+		{"textfield", func(r Region) {
+			for y := range r.H / 3 {
+				r.Sub(0, y*3, 50, 3).TextField(tf, TextFieldOpts{Border: LineSingle, Focused: true, Prefix: "> "})
+			}
+		}},
+		{"editor", func(r Region) { r.Editor(ed, EditorOpts{LineNumbers: true, Border: LineRounded, Focused: true}) }},
+		{"optionlist", func(r Region) { r.Sub(0, 0, 70, r.H).OptionList(ol, th) }},
+		{"form", func(r Region) {
+			for y := 0; y+2 < r.H; y += 3 {
+				v, _ := r.Field(y, 12, Field{Label: "a field label", Required: true, Help: "help shown under the focused field"}, y == 3, th)
+				v.TextInput(tf, "placeholder", y == 3, th)
+			}
+		}},
+		{"modal", func(r Region) {
+			c := Center(r, 60, 20).Modal(ModalOpts{Title: "A modal dialog", Hint: "esc", Border: LineDouble, Bg: color.RGB{R: 20}})
+			c.TextBlock(0, 0, "Body text of the dialog, which is wrapped into the content region of the modal frame over a few lines of output.", th.Text.Fg, color.RGB{}, 0)
+		}},
+		{"confirm", func(r Region) {
+			r.ConfirmDialog(confirm, ConfirmOpts{Title: "Delete", Message: "Delete the selected files? This cannot be undone once it is done.", Destructive: true})
+		}},
+		{"toast", func(r Region) {
+			for s := range ToastSeverity(4) {
+				o := DefaultToastOpts("a toast that says something happened", s)
+				o.Position, o.Style = ToastPosition(s+2), ToastStyleRounded
+				r.Toast(o)
+			}
+		}},
+		{"progress", func(r Region) {
+			for i, t := range []ProgressType{ProgressSpinner, ProgressDeterminate, ProgressIndeterminate, ProgressPulse} {
+				o := DefaultProgressOpts("Working", "doing the thing", t)
+				o.Progress, o.Frame, o.ShowETA = 0.42, i*7, "3s"
+				r.Sub(0, i*8, r.W, 8).ProgressOverlay(o)
+			}
+		}},
+		{"sparkline", func(r Region) {
+			for y := range r.H {
+				r.Sparkline(0, y, r.W, values, SparklineOpts{Style: th.Accent, Gaps: true})
+			}
+		}},
+		{"keyvalue", func(r Region) {
+			for y := 0; y < r.H; y += 2 {
+				r.KeyValueWrap(y, "some.config.key", "a value long enough that it wraps to a second line in the value column", th.Muted, th.Text, ':')
+			}
+		}},
+		{"doc", func(r Region) {
+			doc.Layout(blocks, r.W, docOpts)
+			r.Doc(doc, docOpts)
+		}},
+		{"window", func(r Region) {
+			vs.Offset = 30
+			r.Window(200, vs, th.Text, func(c Region) {
+				for y := 0; y < c.H; y += 4 {
+					c.Text(0, y, "content row drawn off screen", th.Text.Fg, color.RGB{}, 0)
+				}
+			})
+		}},
+	}
+	for _, d := range draws {
+		b.Run(d.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				d.draw(root)
+			}
+		})
 	}
 }

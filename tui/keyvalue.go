@@ -1,9 +1,5 @@
 package tui
 
-import (
-	"github.com/lixenwraith/terminal"
-)
-
 // keyValueSplit divides a row between the key and value columns, excluding the
 // separator. Each column takes the width it needs and yields only when that
 // would push the other below a third of the row.
@@ -43,42 +39,35 @@ func (r Region) KeyValueColumn(y, keyW int, key, value string, keyStyle, valStyl
 		valW = r.W - keyW - 1
 	}
 
-	key = Truncate(key, keyW)
-	value = Truncate(value, valW)
+	r.keyColumn(y, keyW, key, keyStyle, sep)
+	r.textCut(keyW+1, y, valW, value, valStyle)
+}
 
-	// Key is right-aligned within its column, so the separators line up when
-	// callers share a column width
-	r.TextStyled(keyW-RuneLen(key), y, key, keyStyle)
-	r.Cell(keyW, y, sep, keyStyle.Fg, keyStyle.Bg, terminal.AttrDim)
-	r.TextStyled(keyW+1, y, value, valStyle)
+// keyColumn draws key right-aligned in the keyW columns before the separator,
+// so a set of rows sharing keyW lines up on it
+func (r Region) keyColumn(y, keyW int, key string, keyStyle Style, sep rune) {
+	r.TextFit(0, y, keyW, key, AlignRight, keyStyle)
+	r.CellStyled(keyW, y, sep, keyStyle.dim())
 }
 
 // KeyValueWrap renders a key with its value wrapped into the value column,
-// returning the number of lines used
-//
-//	key: value text that is
-//	     long and wraps to
-//	     next line
+// each line under the last, and returns the lines used
 func (r Region) KeyValueWrap(y int, key, value string, keyStyle, valStyle Style, sep rune) int {
 	if y < 0 || y >= r.H || r.W < 3 {
 		return 0
 	}
 
 	keyW, valW := keyValueSplit(r.W, RuneLen(key), RuneLen(value))
-	k := Truncate(key, keyW)
-
-	r.TextStyled(keyW-RuneLen(k), y, k, keyStyle)
-	r.Cell(keyW, y, sep, keyStyle.Fg, keyStyle.Bg, terminal.AttrDim)
-
-	rendered := 0
-	for i, line := range WrapText(value, valW) {
-		if y+i >= r.H {
+	r.keyColumn(y, keyW, key, keyStyle, sep)
+	n := 0
+	for line := range wrapLines(value, valW) {
+		if y+n >= r.H {
 			break
 		}
-		r.TextStyled(keyW+1, y+i, line, valStyle)
-		rendered++
+		r.text(keyW+1, y+n, line, valStyle)
+		n++
 	}
-	return max(rendered, 1)
+	return max(n, 1)
 }
 
 // MeasureKeyValueWrap returns the line count KeyValueWrap needs, for layout
@@ -88,5 +77,5 @@ func (r Region) MeasureKeyValueWrap(key, value string) int {
 		return 1
 	}
 	_, valW := keyValueSplit(r.W, RuneLen(key), RuneLen(value))
-	return max(len(WrapText(value, valW)), 1)
+	return max(WrapCount(value, valW), 1)
 }

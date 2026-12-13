@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"cmp"
+
 	"github.com/lixenwraith/color"
 	"github.com/lixenwraith/terminal"
 )
@@ -61,155 +63,74 @@ func (r Region) StatusBar(y int, sections []BarSection, opts BarOpts) {
 	if y < 0 || y >= r.H || len(sections) == 0 {
 		return
 	}
+	opts.Separator = cmp.Or(opts.Separator, " │ ")
+	opts.Padding = cmp.Or(opts.Padding, 1)
+	r.run(0, y, r.W, ' ', Style{Bg: opts.Bg})
 
-	if opts.Separator == "" {
-		opts.Separator = " │ "
+	// Sections drop, the lowest priority first, until the rest fit
+	dropped := make([]bool, len(sections))
+	sepW := RuneLen(opts.Separator)
+	total := -sepW
+	for _, sec := range sections {
+		total += sec.width() + sepW
 	}
-	if opts.Padding == 0 {
-		opts.Padding = 1
-	}
-
-	// Fill background
-	for x := 0; x < r.W; x++ {
-		r.Cell(x, y, ' ', color.RGB{}, opts.Bg, terminal.AttrNone)
-	}
-
-	sepLen := RuneLen(opts.Separator)
-
-	// Calculate total width needed
-	totalW := 0
-	sectionWidths := make([]int, len(sections))
-	for i, sec := range sections {
-		w := sec.width()
-		sectionWidths[i] = w
-		totalW += w
-		if i < len(sections)-1 {
-			totalW += sepLen
-		}
-	}
-
 	availW := r.W - opts.Padding*2
-
-	// Truncate low-priority sections if needed
-	if totalW > availW {
-		sections, sectionWidths = truncateSections(sections, sectionWidths, sepLen, availW)
-		totalW = 0
-		for i, w := range sectionWidths {
-			totalW += w
-			if i < len(sectionWidths)-1 {
-				totalW += sepLen
+	kept := len(sections)
+	for ; total > availW && kept > 1; kept-- {
+		low := -1
+		for i := range sections {
+			if !dropped[i] && (low < 0 || sections[i].Priority < sections[low].Priority) {
+				low = i
 			}
 		}
+		dropped[low] = true
+		total -= sections[low].width() + sepW
 	}
 
-	// Calculate starting position based on alignment
-	var x int
+	x, gap := 0, sepW
 	switch opts.Align {
 	case BarAlignLeft:
 		x = opts.Padding
 	case BarAlignRight:
-		x = r.W - opts.Padding - totalW
-		if x < opts.Padding {
-			x = opts.Padding
-		}
+		x = max(r.W-opts.Padding-total, opts.Padding)
 	case BarAlignDistribute:
-		x = opts.Padding
-		// Handled specially below
+		// The sections spread across the row, the space between them even
+		x, gap = opts.Padding, 0
+		if kept > 1 {
+			gap = max((availW-total)/(kept-1)+sepW, 0)
+		}
 	case BarAlignCenter:
-		x = (r.W - totalW) / 2
-		if x < opts.Padding {
-			x = opts.Padding
-		}
+		x = max((r.W-total)/2, opts.Padding)
 	}
 
-	// Render sections
-	if opts.Align == BarAlignDistribute && len(sections) > 1 {
-		gap := (availW - totalW) / (len(sections) - 1)
-		if gap < 0 {
-			gap = 0
+	// Drawn in a row that ends at the padding, which cuts what overflows
+	bar := r.Sub(0, y, r.W-opts.Padding, 1)
+	first := true
+	for i, sec := range sections {
+		if dropped[i] {
+			continue
 		}
-		for i, sec := range sections {
-			x = r.renderBarSection(x, y, sec, opts)
-			if i < len(sections)-1 {
-				x += gap
+		if !first {
+			if opts.Align != BarAlignDistribute {
+				bar.text(x, 0, opts.Separator, onBar(opts.SepStyle))
 			}
+			x += gap
 		}
-	} else {
-		for i, sec := range sections {
-			x = r.renderBarSection(x, y, sec, opts)
-			if i < len(sections)-1 {
-				// Separator
-				for j, ch := range opts.Separator {
-					if x+j < r.W-opts.Padding {
-						r.Cell(x+j, y, ch, opts.SepStyle.Fg, opts.Bg, opts.SepStyle.Attr)
-					}
-				}
-				x += sepLen
-			}
+		first = false
+		x = bar.text(x, 0, sec.Label, onBar(sec.LabelStyle))
+		if len(sec.Spans) == 0 {
+			x = bar.text(x, 0, sec.Value, onBar(sec.ValueStyle))
+			continue
+		}
+		for _, sp := range sec.Spans {
+			x = bar.text(x, 0, sp.Text, onBar(sp.Style))
 		}
 	}
 }
 
-func (r Region) renderBarSection(x, y int, sec BarSection, opts BarOpts) int {
-	x = r.barText(x, y, sec.Label, sec.LabelStyle, opts)
-	if len(sec.Spans) == 0 {
-		return r.barText(x, y, sec.Value, sec.ValueStyle, opts)
-	}
-	for _, sp := range sec.Spans {
-		x = r.barText(x, y, sp.Text, sp.Style, opts)
-	}
-	return x
-}
-
-// barText draws s from x in st on the bar's background, as far as its padding,
-// and returns the column after it
-func (r Region) barText(x, y int, s string, st Style, opts BarOpts) int {
-	for _, ch := range s {
-		if x >= r.W-opts.Padding {
-			break
-		}
-		r.Cell(x, y, ch, st.Fg, opts.Bg, st.Attr)
-		x++
-	}
-	return x
-}
-
-// truncateSections removes lowest priority sections until fit
-func truncateSections(sections []BarSection, widths []int, sepLen, availW int) ([]BarSection, []int) {
-	// Copy to avoid modifying original
-	secs := make([]BarSection, len(sections))
-	copy(secs, sections)
-	ws := make([]int, len(widths))
-	copy(ws, widths)
-
-	for {
-		total := 0
-		for i, w := range ws {
-			total += w
-			if i < len(ws)-1 {
-				total += sepLen
-			}
-		}
-		if total <= availW || len(secs) <= 1 {
-			break
-		}
-
-		// Find lowest priority
-		minIdx := 0
-		minPrio := secs[0].Priority
-		for i, sec := range secs {
-			if sec.Priority < minPrio {
-				minPrio = sec.Priority
-				minIdx = i
-			}
-		}
-
-		// RemoveEntityAt it
-		secs = append(secs[:minIdx], secs[minIdx+1:]...)
-		ws = append(ws[:minIdx], ws[minIdx+1:]...)
-	}
-
-	return secs, ws
+// onBar is s drawn on the bar's background, whatever its own
+func onBar(s Style) Style {
+	return Style{Fg: s.Fg, Attr: s.Attr &^ terminal.AttrBgColor}
 }
 
 // QuickStatusBar renders simple label:value pairs right-aligned

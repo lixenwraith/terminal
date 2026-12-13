@@ -1,16 +1,16 @@
 package tui
 
 import (
+	"cmp"
+
 	"github.com/lixenwraith/color"
 	"github.com/lixenwraith/terminal"
 )
 
 // TextFieldOpts configures text field rendering
 type TextFieldOpts struct {
-	Placeholder string   // Shown when empty
+	Placeholder string   // Shown while the text is empty
 	Prefix      string   // Left prompt (e.g., "> ")
-	Mask        rune     // Password mask, 0 = none
-	MaxLen      int      // Max runes, 0 = unlimited
 	Border      LineType // Border style, LineNone = no border
 	Focused     bool     // Show cursor and accept input
 	Style       TextFieldStyle
@@ -35,7 +35,7 @@ type TextFieldStyle struct {
 	TextBg        color.RGB
 	CursorFg      color.RGB
 	CursorBg      color.RGB
-	PlaceholderFg color.RGB
+	PlaceholderFg color.RGB // the placeholder, and the marks of text out of view
 	PrefixFg      color.RGB
 	BorderFg      color.RGB
 }
@@ -45,123 +45,71 @@ func (r Region) TextField(state *TextFieldState, opts TextFieldOpts) int {
 	if r.W < 3 || r.H < 1 {
 		return 0
 	}
-
 	style := opts.Style
 	if style == (TextFieldStyle{}) {
 		style = DefaultTextFieldStyle()
 	}
-
-	// Calculate content area
-	contentY := 0
-	contentX := 0
-	contentW := r.W
-	contentH := 1
-
+	used, row := 1, r.Sub(0, 0, r.W, 1)
 	if opts.Border != LineNone {
 		if r.H < 3 {
 			return 0
 		}
 		r.Box(opts.Border, style.BorderFg)
-		contentY = 1
-		contentX = 1
-		contentW = r.W - 2
-		contentH = r.H - 2
-		if contentH > 1 {
-			contentH = 1
-		}
+		used, row = 3, r.Sub(1, 1, r.W-2, 1)
 	}
 
-	// Fill background
-	for x := contentX; x < contentX+contentW; x++ {
-		r.Cell(x, contentY, ' ', style.TextFg, style.TextBg, terminal.AttrNone)
+	text := Style{Fg: style.TextFg, Bg: style.TextBg}
+	row.run(0, 0, row.W, ' ', text)
+	row.text(0, 0, opts.Prefix, Style{Fg: style.PrefixFg, Bg: style.TextBg})
+	x := RuneLen(opts.Prefix) // where drawn or not, so the field scrolls at its own width
+	field := row.Sub(x, 0, row.W-x, 1)
+	if field.W < 1 {
+		return used
 	}
-
-	x := contentX
-
-	// Prefix
-	if opts.Prefix != "" {
-		for _, ch := range opts.Prefix {
-			if x >= contentX+contentW {
-				break
-			}
-			r.Cell(x, contentY, ch, style.PrefixFg, style.TextBg, terminal.AttrNone)
-			x++
-		}
-	}
-
-	// Calculate viewport
-	viewportW := contentX + contentW - x
-	if viewportW < 1 {
-		return contentH + 2*boolToInt(opts.Border != LineNone)
-	}
-
-	// Adjust scroll
-	state.AdjustScroll(viewportW)
-
-	// Render text or placeholder
-	text := state.Text
-	isEmpty := len(text) == 0
-
-	if isEmpty && opts.Placeholder != "" && !opts.Focused {
-		// Placeholder
-		placeholder := opts.Placeholder
-		if RuneLen(placeholder) > viewportW {
-			placeholder = Truncate(placeholder, viewportW)
-		}
-		r.Text(x, contentY, placeholder, style.PlaceholderFg, style.TextBg, terminal.AttrDim)
-	} else {
-		// Scroll indicators
-		if state.Scroll > 0 && x > contentX {
-			r.Cell(x-1, contentY, '◀', style.PlaceholderFg, style.TextBg, terminal.AttrNone)
-		}
-
-		// Text content
-		for i := 0; i < viewportW; i++ {
-			runeIdx := state.Scroll + i
-			ch := ' '
-			if runeIdx < len(text) {
-				ch = text[runeIdx]
-				if opts.Mask != 0 {
-					ch = opts.Mask
-				}
-			}
-
-			fg := style.TextFg
-			bg := style.TextBg
-
-			// Cursor highlighting
-			if opts.Focused && runeIdx == state.Cursor {
-				fg = style.CursorFg
-				bg = style.CursorBg
-			}
-
-			r.Cell(x+i, contentY, ch, fg, bg, terminal.AttrNone)
-		}
-
-		// Cursor at end
-		if opts.Focused && state.Cursor == len(text) {
-			cursorX := x + state.Cursor - state.Scroll
-			if cursorX >= x && cursorX < contentX+contentW {
-				r.Cell(cursorX, contentY, ' ', style.CursorFg, style.CursorBg, terminal.AttrNone)
-			}
-		}
-
-		// Right scroll indicator
-		if state.Scroll+viewportW < len(text) {
-			r.Cell(contentX+contentW-1, contentY, '▶', style.PlaceholderFg, style.TextBg, terminal.AttrNone)
-		}
-	}
-
-	if opts.Border != LineNone {
-		return 3
-	}
-	return 1
+	muted := Style{Fg: style.PlaceholderFg, Bg: style.TextBg, Attr: terminal.AttrDim}
+	field.edit(state, opts.Placeholder, opts.Focused, text, Style{Fg: style.CursorFg, Bg: style.CursorBg}, muted)
+	return used
 }
 
-// boolToInt converts boolean to integer (0 or 1)
-func boolToInt(b bool) int {
-	if b {
-		return 1
+// edit draws state's text across the region's first row from its scroll,
+// scrolled first to keep the cursor in view: each rune its Mask where set,
+// the placeholder in muted where the text is empty, a '…' in muted where
+// text is out of view on either side but not under the cursor, and focused,
+// the cursor's cell in cur
+func (r Region) edit(state *TextFieldState, placeholder string, focused bool, text, cur, muted Style) {
+	if r.W < 1 {
+		return
 	}
-	return 0
+	state.AdjustScroll(r.W)
+	shown := state.Text[state.Scroll:]
+	if len(state.Text) == 0 {
+		r.run(0, 0, r.W, ' ', muted)
+		r.textCut(0, 0, r.W, placeholder, muted)
+	} else {
+		cells, at := r.span(0, 0, r.W)
+		for i := range cells {
+			ch := ' '
+			if x := at + i; x < len(shown) {
+				ch = cmp.Or(state.Mask, shown[x])
+			}
+			text.put(&cells[i], ch)
+		}
+	}
+	at := state.Cursor - state.Scroll
+	if state.Scroll > 0 && (at != 0 || !focused) {
+		r.CellStyled(0, 0, '…', muted)
+	}
+	if end := r.W - 1; len(shown) > r.W && (at != end || !focused) {
+		r.CellStyled(end, 0, '…', muted)
+	}
+	if focused {
+		r.cursor(at, 0, cur)
+	}
+}
+
+// cursor restyles the cell at (x, y) in cur, keeping its rune
+func (r Region) cursor(x, y int, cur Style) {
+	if c := r.at(x, y); c != nil {
+		cur.put(c, c.Rune)
+	}
 }

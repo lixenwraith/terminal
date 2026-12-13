@@ -1,7 +1,5 @@
 package tui
 
-import "github.com/lixenwraith/terminal"
-
 // ViewportScroll manages row-based scroll for content regions
 // Distinct from ScrollState which is item-index based
 type ViewportScroll struct {
@@ -24,11 +22,7 @@ func (v *ViewportScroll) SetDimensions(contentH, viewportH int) {
 
 // MaxOffset returns maximum valid scroll offset
 func (v *ViewportScroll) MaxOffset() int {
-	maxOffset := v.ContentH - v.ViewportH
-	if maxOffset < 0 {
-		return 0
-	}
-	return maxOffset
+	return max(v.ContentH-v.ViewportH, 0)
 }
 
 // CanScroll returns true if content exceeds viewport
@@ -69,13 +63,7 @@ func (v *ViewportScroll) End() {
 }
 
 func (v *ViewportScroll) clamp() {
-	max := v.MaxOffset()
-	if v.Offset > max {
-		v.Offset = max
-	}
-	if v.Offset < 0 {
-		v.Offset = 0
-	}
+	v.Offset = ClampScroll(v.Offset, v.ViewportH, v.ContentH)
 }
 
 // IsVisible returns true if content row range intersects viewport
@@ -121,22 +109,27 @@ func (v *ViewportScroll) EnsureRange(y, h int) {
 }
 
 // Window shows content h rows tall through the region, from v's offset:
-// draw paints a buffer as wide as the region and h tall, filled with bg, and
-// the rows in view are copied. Window sets v's heights; a caller keeping a
+// draw paints a region as wide as this one and h tall, on bg, and only its
+// rows in view reach the screen. Window sets v's heights; a caller keeping a
 // row in view sets them first and calls EnsureRange.
 func (r Region) Window(h int, v *ViewportScroll, bg Style, draw func(Region)) {
 	h = max(0, h)
 	v.SetDimensions(h, r.H)
-	if r.W <= 0 || r.H <= 0 {
+	if r.W <= 0 || r.H <= 0 || r.TotalW <= 0 {
 		return
 	}
-	cells := make([]terminal.Cell, r.W*h)
-	full := NewRegion(cells, r.W, 0, 0, r.W, h)
-	full.FillStyle(bg)
-	draw(full)
-	shown := min(r.H, h-v.Offset)
-	for y := range shown {
-		copy(r.Cells[(r.Y+y)*r.TotalW+r.X:][:r.W], cells[(v.Offset+y)*r.W:][:r.W])
-	}
-	r.Sub(0, shown, r.W, r.H-shown).FillStyle(bg)
+	r.FillStyle(bg)
+	// The content draws into the buffer's rows in view alone: a row above or
+	// below them falls outside the slice, where every draw is dropped
+	top := max(r.Y, 0)
+	from := min(top*r.TotalW, len(r.Cells))
+	to := max(min(max(r.Y+r.H, 0)*r.TotalW, len(r.Cells)), from)
+	draw(Region{
+		Cells:  r.Cells[from:to],
+		TotalW: r.TotalW,
+		X:      r.X,
+		Y:      r.Y - top - v.Offset,
+		W:      r.W,
+		H:      h,
+	})
 }

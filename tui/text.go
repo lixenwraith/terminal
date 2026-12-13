@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"iter"
 	"strings"
 	"unicode/utf8"
 )
@@ -11,24 +12,26 @@ func RuneLen(s string) int {
 	return utf8.RuneCountInString(s)
 }
 
+// skipRunes returns the byte offset of s's nth rune, len(s) past its end
+func skipRunes(s string, n int) int {
+	for i := range s {
+		if n == 0 {
+			return i
+		}
+		n--
+	}
+	return len(s)
+}
+
 // Truncate truncates string with … suffix if exceeds maxLen
 func Truncate(s string, maxLen int) string {
 	if maxLen <= 0 {
 		return ""
 	}
-	if utf8.RuneCountInString(s) <= maxLen {
+	if RuneLen(s) <= maxLen {
 		return s
 	}
-
-	// Boundary-safe truncation for UTF-8
-	count := 0
-	for i := range s {
-		if count == maxLen-1 {
-			return s[:i] + "…"
-		}
-		count++
-	}
-	return s
+	return s[:skipRunes(s, maxLen-1)] + "…"
 }
 
 // TruncateLeft truncates with … prefix, keeps end of string
@@ -36,14 +39,11 @@ func TruncateLeft(s string, maxLen int) string {
 	if maxLen <= 0 {
 		return ""
 	}
-	runes := []rune(s)
-	if len(runes) <= maxLen {
+	n := RuneLen(s)
+	if n <= maxLen {
 		return s
 	}
-	if maxLen <= 1 {
-		return "…"
-	}
-	return "…" + string(runes[len(runes)-maxLen+1:])
+	return "…" + s[skipRunes(s, n-maxLen+1):]
 }
 
 // TruncateMiddle keeps start and end, … in middle
@@ -51,62 +51,31 @@ func TruncateMiddle(s string, maxLen int) string {
 	if maxLen <= 0 {
 		return ""
 	}
-	runes := []rune(s)
-	if len(runes) <= maxLen {
+	n := RuneLen(s)
+	if n <= maxLen {
 		return s
 	}
 	if maxLen <= 3 {
 		return Truncate(s, maxLen)
 	}
-
-	startLen := (maxLen - 1) / 2
-	endLen := maxLen - 1 - startLen
-
-	return string(runes[:startLen]) + "…" + string(runes[len(runes)-endLen:])
+	head := (maxLen - 1) / 2
+	return s[:skipRunes(s, head)] + "…" + s[skipRunes(s, n-(maxLen-1-head)):]
 }
 
 // PadRight pads string with spaces to width
 func PadRight(s string, width int) string {
-	runes := []rune(s)
-	if len(runes) >= width {
-		return s
-	}
-	result := make([]rune, width)
-	copy(result, runes)
-	for i := len(runes); i < width; i++ {
-		result[i] = ' '
-	}
-	return string(result)
+	return s + strings.Repeat(" ", max(width-RuneLen(s), 0))
 }
 
 // PadLeft left-pads string with spaces to width
 func PadLeft(s string, width int) string {
-	runes := []rune(s)
-	if len(runes) >= width {
-		return s
-	}
-	result := make([]rune, width)
-	padding := width - len(runes)
-	for i := 0; i < padding; i++ {
-		result[i] = ' '
-	}
-	copy(result[padding:], runes)
-	return string(result)
+	return strings.Repeat(" ", max(width-RuneLen(s), 0)) + s
 }
 
 // PadCenter centers string within width
 func PadCenter(s string, width int) string {
-	runes := []rune(s)
-	if len(runes) >= width {
-		return s
-	}
-	result := make([]rune, width)
-	leftPad := (width - len(runes)) / 2
-	for i := range result {
-		result[i] = ' '
-	}
-	copy(result[leftPad:], runes)
-	return string(result)
+	pad := max(width-RuneLen(s), 0)
+	return strings.Repeat(" ", pad/2) + s + strings.Repeat(" ", pad-pad/2)
 }
 
 // WrapText wraps text to fit width: at each line break, at spaces, or, in a
@@ -114,78 +83,80 @@ func PadCenter(s string, width int) string {
 // that fits (a path or a key such as a[0].b); a word without one is cut.
 // Returns slice of lines, each no longer than width.
 func WrapText(s string, width int) []string {
-	if width <= 0 {
-		return nil
-	}
 	var lines []string
-	for line := range strings.SplitSeq(s, "\n") {
-		lines = append(lines, wrapLine(line, width)...)
+	for line := range wrapLines(s, width) {
+		lines = append(lines, line)
 	}
 	return lines
 }
 
-// wrapLine wraps one line, s holding no line break
-func wrapLine(s string, width int) []string {
-	runes := []rune(s)
-	if len(runes) == 0 {
-		return []string{""}
-	}
-
-	var lines []string
-	lineStart := 0
-	lastSpace, lastMark := -1, -1
-
-	for i := 0; i <= len(runes); i++ {
-		if i-lineStart >= width || i == len(runes) {
-			if i == len(runes) {
-				if lineStart < len(runes) {
-					lines = append(lines, string(runes[lineStart:]))
-				}
-				break
+// wrapLines yields the lines WrapText returns, each a slice of s, so a
+// renderer wraps without building them
+func wrapLines(s string, width int) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		if width <= 0 {
+			return
+		}
+		for line := range strings.SplitSeq(s, "\n") {
+			if !wrapLine(line, width, yield) {
+				return
 			}
+		}
+	}
+}
 
-			wrapAt := i
+// WrapCount returns the number of lines WrapText returns, without building them
+func WrapCount(s string, width int) int {
+	n := 0
+	for range wrapLines(s, width) {
+		n++
+	}
+	return n
+}
+
+// wrapLine yields the lines of s, which holds no line break, and reports
+// whether yield asked for more. A line is cut at its last space, else after
+// its last mark, past its start; a space it is cut at is dropped. A mark
+// before the cut still counts for the next line.
+func wrapLine(s string, width int, yield func(string) bool) bool {
+	if s == "" {
+		return yield("")
+	}
+	start, n := 0, 0      // the line's first byte, and its runes before i
+	space, mark := -1, -1 // the last space, and the byte after the last mark
+	for i, ch := range s {
+		if n >= width {
+			at := i
 			switch {
-			case lastSpace > lineStart:
-				wrapAt = lastSpace
-			case lastMark > lineStart:
-				wrapAt = lastMark
+			case space > start:
+				at = space
+			case mark > start:
+				at = mark
 			}
-
-			lines = append(lines, string(runes[lineStart:wrapAt]))
-
-			if wrapAt < len(runes) && runes[wrapAt] == ' ' {
-				lineStart = wrapAt + 1
-			} else {
-				lineStart = wrapAt
+			if !yield(s[start:at]) {
+				return false
 			}
-			lastSpace, lastMark = -1, -1
+			start = at
+			if at < len(s) && s[at] == ' ' {
+				start++
+			}
+			n = 0
+			if start < i {
+				n = RuneLen(s[start:i])
+			} else if start > i {
+				n = -1 // the space at i begins no line
+			}
 		}
-
-		// Track spaces for word wrapping, and the marks a long word breaks after
-		if i < len(runes) && runes[i] == ' ' {
-			lastSpace = i
+		switch ch {
+		case ' ':
+			space = i
+		case '.', ',', ':', '/', '[', ']':
+			mark = i + 1
 		}
-		if i < len(runes) && strings.ContainsRune(".,:/[]", runes[i]) {
-			lastMark = i + 1
-		}
+		n++
 	}
-
-	if len(lines) == 0 {
-		lines = []string{""}
+	if start < len(s) {
+		return yield(s[start:])
 	}
-
-	return lines
-}
-
-// RepeatRune returns a string of n repeated runes, for string repeat use strings.Repeat
-func RepeatRune(r rune, n int) string {
-	if n <= 0 {
-		return ""
-	}
-	runes := make([]rune, n)
-	for i := range runes {
-		runes[i] = r
-	}
-	return string(runes)
+	return true
 }

@@ -81,14 +81,19 @@ var Theme16 = Theme{
 	Glyphs:   GlyphsUnicode,
 }
 
+// themes are each color mode's theme
+var themes = [...]*Theme{
+	terminal.ColorMode256:       &DefaultTheme,
+	terminal.ColorModeTrueColor: &DefaultTheme,
+	terminal.ColorMode16:        &Theme16,
+	terminal.ColorModeNone:      &MonoTheme,
+}
+
 // ThemeFor returns the theme for a color mode: DefaultTheme with 256 colors
 // or more, Theme16 with 16, MonoTheme with none
 func ThemeFor(mode terminal.ColorMode) Theme {
-	switch mode {
-	case terminal.ColorMode16:
-		return Theme16
-	case terminal.ColorModeNone:
-		return MonoTheme
+	if int(mode) < len(themes) {
+		return *themes[mode]
 	}
 	return DefaultTheme
 }

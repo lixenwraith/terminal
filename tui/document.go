@@ -136,36 +136,36 @@ func (d *DocState) Layout(blocks []DocBlock, width int, opts DocOpts) {
 			d.rows = append(d.rows, docRow{kind: docRowSection, text: b.Text})
 
 		case DocPara:
-			for _, line := range WrapText(b.Text, max(docW-indent, 1)) {
-				d.rows = append(d.rows, docRow{kind: docRowText, x: indent, text: line})
-			}
+			d.wrap(b.Text, max(docW-indent, 1), indent)
 
 		case DocEntry:
 			// Narrow document: every entry stacks at the stack indent
 			if stacked {
 				d.rows = append(d.rows, docRow{kind: docRowKey, x: indent, key: b.Key})
-				for _, line := range WrapText(b.Text, stackW) {
-					d.rows = append(d.rows, docRow{kind: docRowText, x: stackX, text: line})
-				}
+				d.wrap(b.Text, stackW, stackX)
 				continue
 			}
 			// Over-long key stacks alone but keeps the shared text column
 			if RuneLen(b.Key) > d.keyW {
 				d.rows = append(d.rows, docRow{kind: docRowKey, x: indent, key: b.Key})
-				for _, line := range WrapText(b.Text, textW) {
-					d.rows = append(d.rows, docRow{kind: docRowText, x: textX, text: line})
-				}
+				d.wrap(b.Text, textW, textX)
 				continue
 			}
-			lines := WrapText(b.Text, textW)
-			d.rows = append(d.rows, docRow{kind: docRowEntry, x: indent, key: b.Key, text: lines[0]})
-			for _, line := range lines[1:] {
-				d.rows = append(d.rows, docRow{kind: docRowText, x: textX, text: line})
-			}
+			// The key shares the first line's row
+			first := len(d.rows)
+			d.wrap(b.Text, textW, textX)
+			d.rows[first] = docRow{kind: docRowEntry, x: indent, key: b.Key, text: d.rows[first].text}
 		}
 	}
 
 	d.Viewport.ContentH = len(d.rows)
+}
+
+// wrap adds text's lines, wrapped to width, as text rows at column x
+func (d *DocState) wrap(text string, width, x int) {
+	for line := range wrapLines(text, width) {
+		d.rows = append(d.rows, docRow{kind: docRowText, x: x, text: line})
+	}
 }
 
 // Doc renders the visible window of a laid-out document
@@ -200,21 +200,11 @@ func (r Region) Doc(d *DocState, opts DocOpts) {
 // docSection draws a full-width rule with the label inset from the left
 func (r Region) docSection(y, x, w int, label string, opts DocOpts) {
 	if opts.Rule == LineNone {
-		r.TextStyled(x, y, label, opts.HeaderStyle)
+		r.text(x, y, label, opts.HeaderStyle)
 		return
 	}
-	ch := opts.Rule.runes()[boxH]
-	for i := range w {
-		r.Cell(x+i, y, ch, opts.RuleStyle.Fg, opts.RuleStyle.Bg, opts.RuleStyle.Attr)
+	r.run(x, y, w, opts.Rule.runes()[boxH], opts.RuleStyle)
+	if label != "" {
+		r.title(x+2, y, w-2, label, opts.HeaderStyle)
 	}
-	if label == "" {
-		return
-	}
-
-	const lead = 2
-	text := " " + label + " "
-	if RuneLen(text)+lead > w {
-		text = Truncate(text, max(w-lead, 1))
-	}
-	r.TextStyled(x+lead, y, text, opts.HeaderStyle)
 }

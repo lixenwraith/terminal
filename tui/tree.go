@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"slices"
+
 	"github.com/lixenwraith/color"
 	"github.com/lixenwraith/terminal"
 )
@@ -40,24 +42,12 @@ type TreeNode struct {
 	Check      CheckState // Optional checkbox, CheckNone to skip
 	CheckFg    color.RGB
 	Style      Style // Text styling
-	IsLast     bool  // Last sibling at this depth (for tree lines)
 	Data       any   // Application payload
 
 	Suffix      string    // Secondary text after label (e.g., "(5 files)")
 	SuffixStyle Style     // Styling for suffix, zero = dimmed version of Style
 	Badge       rune      // Icon between checkbox and label (e.g., '★'), 0 = none
 	BadgeFg     color.RGB // Badge color
-}
-
-// ancestorHasMoreSiblings checks if there are more nodes at given depth after idx
-func (r Region) ancestorHasMoreSiblings(nodes []TreeNode, idx, depth int) bool {
-	targetDepth := depth
-	for i := idx + 1; i < len(nodes); i++ {
-		if nodes[i].Depth <= targetDepth {
-			return nodes[i].Depth == targetDepth
-		}
-	}
-	return false
 }
 
 // TreeOpts configures tree rendering
@@ -83,192 +73,148 @@ func DefaultTreeOpts() TreeOpts {
 // Tree renders hierarchical tree nodes within region, returns number of rows rendered
 // Nodes must be pre-flattened (only visible/expanded nodes included)
 func (r Region) Tree(nodes []TreeNode, cursor, scroll int, opts TreeOpts) int {
-	if r.H < 1 || len(nodes) == 0 {
+	if scroll < 0 { // the rows before the first node are blank
+		r, scroll = r.Sub(0, -scroll, r.W, r.H+scroll), 0
+	}
+	if r.H < 1 || scroll >= len(nodes) {
 		return 0
 	}
-
-	indentW := opts.IndentWidth
+	indentW, iconW := opts.IndentWidth, opts.IconWidth
 	if indentW < 1 {
 		indentW = 2
 	}
-	iconW := opts.IconWidth
 	if iconW < 1 {
 		iconW = 2
 	}
-
 	lineFg := opts.LineFg
 	if lineFg == (color.RGB{}) {
 		lineFg = DefaultTheme.Border.Fg
 	}
 
-	rendered := 0
-	for y := 0; y < r.H; y++ {
-		idx := scroll + y
-		if idx >= len(nodes) {
-			break
-		}
-
-		node := nodes[idx]
-		isCursor := idx == cursor
-
+	end := scroll + min(r.H, len(nodes)-scroll)
+	var more treeMore
+	if opts.LineMode == TreeLinesSimple {
+		var buf [64]int
+		more = newTreeMore(buf[:], nodes, scroll, end)
+	}
+	// Rows are drawn last to first, so the connectors of each row follow
+	// from the nodes after it
+	for i := end - 1; i >= scroll; i-- {
+		node, y := &nodes[i], i-scroll
 		bg := opts.DefaultBg
-		if isCursor {
+		if i == cursor {
 			bg = opts.CursorBg
 		}
+		r.run(0, y, r.W, ' ', Style{Bg: bg})
 
-		for x := 0; x < r.W; x++ {
-			r.Cell(x, y, ' ', color.RGB{}, bg, terminal.AttrNone)
-		}
-
-		x := 0
-
-		if opts.LineMode == TreeLinesSimple && node.Depth > 0 {
-			x = r.renderTreeLines(y, x, node, nodes, idx, scroll, indentW, lineFg, bg)
-		} else {
-			x = node.Depth * indentW
-		}
-
-		// Icon (expand indicator or bullet)
-		icon := node.Icon
-		iconFg := node.IconFg
-		if icon == 0 {
-			if node.Expandable {
-				if node.Expanded {
-					icon = IconExpanded
-				} else {
-					icon = IconCollapsed
+		lines := Style{Fg: lineFg, Bg: bg}
+		x := node.Depth * indentW
+		if more != nil && node.Depth > 0 {
+			for d := range node.Depth - 1 {
+				if more.at(d) {
+					r.CellStyled(d*indentW, y, '│', lines)
 				}
-			} else {
-				icon = IconBullet
+			}
+			branch := '└'
+			if more.at(node.Depth) {
+				branch = '├'
+			}
+			r.CellStyled(x-indentW, y, branch, lines)
+			r.run(x-indentW+1, y, indentW-1, '─', lines)
+		}
+		more.step(node.Depth)
+
+		icon, iconFg := node.Icon, node.IconFg
+		if icon == 0 {
+			icon = IconBullet
+			if node.Expandable {
+				icon = ExpandIconRune(node.Expanded)
 			}
 		}
 		if iconFg == (color.RGB{}) {
 			iconFg = lineFg
 		}
-		if x < r.W {
-			r.Cell(x, y, icon, iconFg, bg, terminal.AttrNone)
-		}
+		r.CellStyled(x, y, icon, Style{Fg: iconFg, Bg: bg})
 		x += iconW
 
-		// Checkbox
+		// A mark with no color of its own takes the label's, color bits and all
+		fg := Style{Fg: node.Style.Fg, Bg: bg, Attr: node.Style.Attr & terminal.AttrFgColor}
 		if node.Check != CheckNone || node.CheckFg != (color.RGB{}) {
-			if x+3 <= r.W {
-				checkFg := node.CheckFg
-				if checkFg == (color.RGB{}) {
-					checkFg = node.Style.Fg
-				}
-				var ch rune
-				switch node.Check {
-				case CheckNone:
-					ch = ' '
-				case CheckPartial:
-					ch = 'o'
-				case CheckFull:
-					ch = 'x'
-				case CheckPlus:
-					ch = '+'
-				}
-				r.Cell(x, y, '[', checkFg, bg, terminal.AttrNone)
-				r.Cell(x+1, y, ch, checkFg, bg, terminal.AttrNone)
-				r.Cell(x+2, y, ']', checkFg, bg, terminal.AttrNone)
+			st := fg
+			if node.CheckFg != (color.RGB{}) {
+				st = Style{Fg: node.CheckFg, Bg: bg}
 			}
+			r.check(x, y, node.Check, st)
 			x += 4
 		}
-
-		// Badge (optional icon between checkbox and label)
 		if node.Badge != 0 {
-			if x < r.W {
-				badgeFg := node.BadgeFg
-				if badgeFg == (color.RGB{}) {
-					badgeFg = node.Style.Fg
-				}
-				r.Cell(x, y, node.Badge, badgeFg, bg, terminal.AttrNone)
+			st := fg
+			if node.BadgeFg != (color.RGB{}) {
+				st = Style{Fg: node.BadgeFg, Bg: bg}
 			}
+			r.CellStyled(x, y, node.Badge, st)
 			x += 2
 		}
 
-		// Label
-		style := node.Style
-		if style.Bg == (color.RGB{}) {
-			style.Bg = bg
-		}
-
-		// Calculate available width for label + suffix
-		availW := r.W - x - 1
-		labelLen := RuneLen(node.Label)
-		suffixLen := RuneLen(node.Suffix)
-
-		label := node.Label
-		suffix := node.Suffix
-
-		// Truncate if needed, prioritizing label over suffix
-		if labelLen+suffixLen > availW {
-			if labelLen > availW {
-				label = Truncate(label, availW)
-				suffix = ""
-			} else {
-				suffix = Truncate(suffix, availW-labelLen)
-			}
-		}
-
-		r.TextStyled(x, y, label, style)
-		x += RuneLen(label)
-
-		// Suffix
-		if suffix != "" {
-			suffixStyle := node.SuffixStyle
-			if suffixStyle.Fg == (color.RGB{}) {
-				// Default: dimmed version of label style
-				suffixStyle.Fg = color.RGB{
-					R: node.Style.Fg.R / 2,
-					G: node.Style.Fg.G / 2,
-					B: node.Style.Fg.B / 2,
+		// The label keeps its room before the suffix, a column short of the edge;
+		// with no background of its own it shows the row's
+		avail, labelW := r.W-x-1, RuneLen(node.Label)
+		x = r.textCut(x, y, avail, node.Label, node.Style)
+		if node.Suffix != "" && labelW <= avail {
+			// By default a true color at half, a palette or the terminal's own color dimmed
+			suffix := node.SuffixStyle
+			if suffix.Fg == (color.RGB{}) && suffix.Attr&terminal.AttrFgColor == 0 {
+				fg := node.Style
+				if fg.Attr&terminal.AttrFgColor == 0 {
+					suffix.Fg = color.RGB{R: fg.Fg.R / 2, G: fg.Fg.G / 2, B: fg.Fg.B / 2}
+				} else {
+					suffix.Fg, suffix.Attr = fg.Fg, suffix.Attr|fg.Attr&terminal.AttrFgColor|terminal.AttrDim
 				}
 			}
-			if suffixStyle.Bg == (color.RGB{}) {
-				suffixStyle.Bg = bg
-			}
-			r.TextStyled(x, y, suffix, suffixStyle)
+			r.textCut(x, y, avail-labelW, node.Suffix, suffix)
 		}
-
-		rendered++
 	}
-
-	return rendered
+	return end - scroll
 }
 
-// renderTreeLines draws connector lines for tree structure, returns x position after lines
-func (r Region) renderTreeLines(y, startX int, node TreeNode, nodes []TreeNode, idx, scroll, indentW int, fg color.RGB, bg color.RGB) int {
-	x := startX
+// treeMore holds, for each depth, the depth of the first node after the row
+// being drawn at or above it, -1 for none: the ancestor at depth d has a
+// later sibling where that node is at d
+type treeMore []int
 
-	for d := 0; d < node.Depth; d++ {
-		// Determine if ancestor at this depth has more siblings below
-		hasMore := r.ancestorHasMoreSiblings(nodes, idx, d)
-
-		if d == node.Depth-1 {
-			// Direct parent level - show branch
-			if node.IsLast {
-				r.Cell(x, y, '└', fg, bg, terminal.AttrNone)
-			} else {
-				r.Cell(x, y, '├', fg, bg, terminal.AttrNone)
-			}
-			// Horizontal connector
-			for i := 1; i < indentW; i++ {
-				if x+i < r.W {
-					r.Cell(x+i, y, '─', fg, bg, terminal.AttrNone)
-				}
-			}
-		} else {
-			// Ancestor level - show continuation or space
-			if hasMore {
-				r.Cell(x, y, '│', fg, bg, terminal.AttrNone)
-			}
-			// Fill rest with spaces (already cleared)
-		}
-		x += indentW
+// newTreeMore holds the nodes after row last-1 in buf where it fits,
+// scanning on only until a node at depth 0 settles every depth; no row in
+// [first, last) asks about a depth deeper than its own
+func newTreeMore(buf []int, nodes []TreeNode, first, last int) treeMore {
+	deep := 0
+	for i := first; i < last; i++ {
+		deep = max(deep, nodes[i].Depth+1)
 	}
+	m := treeMore(slices.Grow(buf[:0], deep)[:deep])
+	m.fill(-1)
+	for i, low := last, deep; i < len(nodes) && low > 0; i++ {
+		if d := nodes[i].Depth; d < low {
+			m[max(d, 0):low].fill(d)
+			low = max(d, 0)
+		}
+	}
+	return m
+}
 
-	return x
+func (m treeMore) fill(d int) {
+	for i := range m {
+		m[i] = d
+	}
+}
+
+// at reports whether the node or ancestor at depth d has a later sibling
+func (m treeMore) at(d int) bool { return m[d] == d }
+
+// step moves to the row before, past a node at depth d
+func (m treeMore) step(d int) {
+	if s := max(d, 0); s < len(m) {
+		m[s:].fill(d)
+	}
 }
 
 // --- Navigation helpers ---
@@ -337,4 +283,139 @@ func FindPrevSiblingIndex(nodes []TreeNode, idx int) int {
 		}
 	}
 	return -1
+}
+
+// TreeBuilder helps construct flattened visible node list from hierarchical data
+type TreeBuilder struct {
+	nodes     []TreeNode
+	expansion *TreeExpansion
+}
+
+// NewTreeBuilder creates a builder with expansion state
+func NewTreeBuilder(expansion *TreeExpansion) *TreeBuilder {
+	return &TreeBuilder{
+		expansion: expansion,
+	}
+}
+
+func (b *TreeBuilder) Reset() {
+	b.nodes = b.nodes[:0]
+}
+
+// Add adds a node if visible (parent expanded)
+// parentExpanded should be true for root-level nodes
+func (b *TreeBuilder) Add(node TreeNode, parentExpanded bool) {
+	if !parentExpanded {
+		return
+	}
+	node.Expanded = b.expansion.IsExpanded(node.Key)
+	b.nodes = append(b.nodes, node)
+}
+
+func (b *TreeBuilder) Nodes() []TreeNode {
+	return b.nodes
+}
+
+// TreeState manages navigation state for a tree
+type TreeState struct {
+	Cursor  int
+	Scroll  int
+	Visible int // Viewport height
+}
+
+func NewTreeState(visible int) *TreeState {
+	return &TreeState{
+		Visible: visible,
+	}
+}
+
+// MoveCursor moves the cursor by delta, clamped to the nodes
+func (t *TreeState) MoveCursor(delta, total int) {
+	t.Cursor = ClampCursor(t.Cursor+delta, total)
+	t.AdjustScroll(total)
+}
+
+// AdjustScroll scrolls the cursor into view
+func (t *TreeState) AdjustScroll(total int) {
+	if t.Visible > 0 {
+		t.Scroll = AdjustScroll(t.Cursor, t.Scroll, t.Visible, total)
+	}
+}
+
+func (t *TreeState) JumpStart() {
+	t.Cursor = 0
+	t.Scroll = 0
+}
+
+// JumpEnd moves the cursor to the last node, if any
+func (t *TreeState) JumpEnd(total int) {
+	if total > 0 {
+		t.Cursor = total - 1
+	}
+	t.AdjustScroll(total)
+}
+
+// PageUp moves the cursor up half a viewport
+func (t *TreeState) PageUp(total int) {
+	t.MoveCursor(-PageDelta(t.Visible), total)
+}
+
+// PageDown moves the cursor down half a viewport
+func (t *TreeState) PageDown(total int) {
+	t.MoveCursor(PageDelta(t.Visible), total)
+}
+
+func (t *TreeState) SetVisible(visible int) {
+	t.Visible = visible
+}
+
+// TreeExpansion manages expand/collapse state
+type TreeExpansion struct {
+	State map[string]bool
+}
+
+func NewTreeExpansion() *TreeExpansion {
+	return &TreeExpansion{
+		State: make(map[string]bool),
+	}
+}
+
+func (e *TreeExpansion) IsExpanded(key string) bool {
+	return e.State[key]
+}
+
+func (e *TreeExpansion) SetExpanded(key string, expanded bool) {
+	e.State[key] = expanded
+}
+
+func (e *TreeExpansion) Toggle(key string) bool {
+	e.State[key] = !e.State[key]
+	return e.State[key]
+}
+
+func (e *TreeExpansion) Expand(key string) {
+	e.State[key] = true
+}
+
+func (e *TreeExpansion) Collapse(key string) {
+	e.State[key] = false
+}
+
+// ExpandAll expands each of keys
+func (e *TreeExpansion) ExpandAll(keys []string) {
+	for _, k := range keys {
+		e.State[k] = true
+	}
+}
+
+// CollapseAll collapses every key, keeping it known
+func (e *TreeExpansion) CollapseAll() {
+	for k := range e.State {
+		e.State[k] = false
+	}
+}
+
+// Clear forgets every key
+func (e *TreeExpansion) Clear() {
+	e.State = make(map[string]bool)
 }

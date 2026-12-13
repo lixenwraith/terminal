@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"cmp"
+
 	"github.com/lixenwraith/color"
 	"github.com/lixenwraith/terminal"
 )
@@ -41,7 +43,7 @@ const (
 )
 
 // ToastIcons for severity levels
-var ToastIcons = map[ToastSeverity]rune{
+var ToastIcons = [...]rune{
 	ToastInfo:    'ℹ',
 	ToastSuccess: '✓',
 	ToastWarning: '⚠',
@@ -49,7 +51,7 @@ var ToastIcons = map[ToastSeverity]rune{
 }
 
 // ToastColors default colors per severity
-var ToastColors = map[ToastSeverity]struct{ Fg, Bg, Icon color.RGB }{
+var ToastColors = [...]struct{ Fg, Bg, Icon color.RGB }{
 	ToastInfo: {
 		Fg:   color.RGB{R: 200, G: 200, B: 200},
 		Bg:   color.RGB{R: 40, G: 40, B: 50},
@@ -103,159 +105,102 @@ func DefaultToastOpts(message string, severity ToastSeverity) ToastOpts {
 	}
 }
 
+// toastFrame is a toast's background bar, or its border and shadow
+type toastFrame struct {
+	fill, boxed, shadow bool
+	line                LineType
+}
+
+// toastFrames are each ToastStyle's frame
+var toastFrames = [...]toastFrame{
+	ToastStyleMinimal: {},
+	ToastStyleBar:     {fill: true},
+	ToastStyleBox:     {boxed: true, line: LineSingle},
+	ToastStyleRounded: {boxed: true, line: LineRounded},
+	ToastStyleDouble:  {boxed: true, line: LineDouble},
+	ToastStyleShadow:  {boxed: true, line: LineSingle, shadow: true},
+}
+
+// toastPlaces are where each ToastPosition puts a toast on either axis, its
+// start Left and its end Right, and whether it spans the width; a centered
+// toast keeps no margin
+var toastPlaces = [...]struct {
+	h, v Align
+	full bool
+}{
+	ToastBottom:      {v: AlignRight, full: true},
+	ToastTop:         {v: AlignLeft, full: true},
+	ToastBottomRight: {h: AlignRight, v: AlignRight},
+	ToastBottomLeft:  {h: AlignLeft, v: AlignRight},
+	ToastTopRight:    {h: AlignRight, v: AlignLeft},
+	ToastTopLeft:     {h: AlignLeft, v: AlignLeft},
+	ToastCenter:      {h: AlignCenter, v: AlignCenter},
+}
+
+// place is the offset of size aligned within outer, margin from the edge it
+// is aligned to
+func place(a Align, outer, size, margin int) int {
+	return (outer-size)*alignShift[a]/2 + margin*(1-alignShift[a])
+}
+
 // Toast renders a toast message overlay
 // Returns the region occupied by the toast for hit testing
 func (r Region) Toast(opts ToastOpts) Region {
 	if r.W < 5 || r.H < 1 || opts.Message == "" {
 		return Region{}
 	}
-
-	// Resolve colors
-	fg, bg, iconFg := opts.CustomFg, opts.CustomBg, opts.CustomIcon
-	if fg == (color.RGB{}) {
-		fg = ToastColors[opts.Severity].Fg
+	var colors struct{ Fg, Bg, Icon color.RGB }
+	if int(opts.Severity) < len(ToastColors) {
+		colors = ToastColors[opts.Severity]
 	}
-	if bg == (color.RGB{}) {
-		bg = ToastColors[opts.Severity].Bg
+	fg, bg := cmp.Or(opts.CustomFg, colors.Fg), cmp.Or(opts.CustomBg, colors.Bg)
+	iconFg := cmp.Or(opts.CustomIcon, colors.Icon)
+	frame := toastFrame{}
+	if int(opts.Style) < len(toastFrames) {
+		frame = toastFrames[opts.Style]
 	}
-	if iconFg == (color.RGB{}) {
-		iconFg = ToastColors[opts.Severity].Icon
+	pos := toastPlaces[ToastBottom]
+	if int(opts.Position) < len(toastPlaces) {
+		pos = toastPlaces[opts.Position]
 	}
+	opts.Padding = cmp.Or(opts.Padding, 1)
 
-	padding := opts.Padding
-	if padding == 0 {
-		padding = 1
+	border := 2 * boolToInt(frame.boxed)
+	w := 2*boolToInt(opts.ShowIcon) + RuneLen(opts.Message) + opts.Padding*2 + border
+	h := 1 + border
+	w = min(w, r.W)
+	if opts.MaxWidth > 0 {
+		w = min(w, opts.MaxWidth)
 	}
-
-	// Calculate content width
-	iconW := 0
-	if opts.ShowIcon {
-		iconW = 2 // icon + space
+	w = max(w, opts.MinWidth)
+	mx, my := opts.MarginX, opts.MarginY
+	if pos.full || pos.h == AlignCenter {
+		mx, my = 0, 0
 	}
-	msgLen := RuneLen(opts.Message)
-	contentW := iconW + msgLen + padding*2
-
-	// Determine toast dimensions based on style
-	borderW := 0
-	if opts.Style >= ToastStyleBox {
-		borderW = 2
+	if pos.full {
+		w = r.W
 	}
+	toast := r.Sub(max(place(pos.h, r.W, w, mx), 0), max(place(pos.v, r.H, h, my), 0), w, h)
 
-	toastW := contentW + borderW
-	toastH := 1 + borderW
-
-	// Apply width constraints
-	maxW := opts.MaxWidth
-	if maxW == 0 || maxW > r.W {
-		maxW = r.W
-	}
-	if toastW > maxW {
-		toastW = maxW
-	}
-	if opts.MinWidth > 0 && toastW < opts.MinWidth {
-		toastW = opts.MinWidth
-	}
-
-	// Calculate position
-	var toastX, toastY int
-	marginX := opts.MarginX
-	marginY := opts.MarginY
-
-	switch opts.Position {
-	case ToastBottom:
-		toastX = 0
-		toastY = r.H - toastH
-		toastW = r.W // Full width for bar positions
-	case ToastTop:
-		toastX = 0
-		toastY = 0
-		toastW = r.W
-	case ToastBottomRight:
-		toastX = r.W - toastW - marginX
-		toastY = r.H - toastH - marginY
-	case ToastBottomLeft:
-		toastX = marginX
-		toastY = r.H - toastH - marginY
-	case ToastTopRight:
-		toastX = r.W - toastW - marginX
-		toastY = marginY
-	case ToastTopLeft:
-		toastX = marginX
-		toastY = marginY
-	case ToastCenter:
-		toastX = (r.W - toastW) / 2
-		toastY = (r.H - toastH) / 2
-	}
-
-	// Clamp position
-	if toastX < 0 {
-		toastX = 0
-	}
-	if toastY < 0 {
-		toastY = 0
-	}
-
-	toastRegion := r.Sub(toastX, toastY, toastW, toastH)
-
-	// Render based on style
-	switch opts.Style {
-	case ToastStyleMinimal:
-		r.renderToastContent(toastRegion, opts, fg, bg, iconFg, 0)
-
-	case ToastStyleBar:
-		toastRegion.Fill(bg)
-		r.renderToastContent(toastRegion, opts, fg, bg, iconFg, 0)
-
-	case ToastStyleBox:
-		toastRegion.BoxFilled(LineSingle, fg, bg)
-		r.renderToastContent(toastRegion.Inset(1), opts, fg, bg, iconFg, 0)
-
-	case ToastStyleRounded:
-		toastRegion.BoxFilled(LineRounded, fg, bg)
-		r.renderToastContent(toastRegion.Inset(1), opts, fg, bg, iconFg, 0)
-
-	case ToastStyleDouble:
-		toastRegion.BoxFilled(LineDouble, fg, bg)
-		r.renderToastContent(toastRegion.Inset(1), opts, fg, bg, iconFg, 0)
-
-	case ToastStyleShadow:
-		// Shadow offset
-		shadowRegion := r.Sub(toastX+1, toastY+1, toastW, toastH)
-		shadowRegion.Fill(color.RGB{R: 10, G: 10, B: 15})
-		toastRegion.BoxFilled(LineSingle, fg, bg)
-		r.renderToastContent(toastRegion.Inset(1), opts, fg, bg, iconFg, 0)
-	}
-
-	return toastRegion
-}
-
-func (r Region) renderToastContent(content Region, opts ToastOpts, fg, bg, iconFg color.RGB, _ int) {
-	if content.W < 1 || content.H < 1 {
-		return
+	content := toast
+	switch {
+	case frame.shadow:
+		r.shadow(toast, shadowBg)
+		fallthrough
+	case frame.boxed:
+		toast.BoxFilled(frame.line, fg, bg)
+		content = toast.Inset(1)
+	case frame.fill:
+		toast.Fill(bg)
 	}
 
 	x := opts.Padding
-	y := 0
-
-	// Icon
-	if opts.ShowIcon {
-		icon := ToastIcons[opts.Severity]
-		if x < content.W {
-			content.Cell(x, y, icon, iconFg, bg, terminal.AttrBold)
-		}
-		x += 2
+	if opts.ShowIcon && int(opts.Severity) < len(ToastIcons) {
+		content.CellStyled(x, 0, ToastIcons[opts.Severity], Style{Fg: iconFg, Bg: bg, Attr: terminal.AttrBold})
 	}
-
-	// Message
-	msg := opts.Message
-	availW := content.W - x - opts.Padding
-	if availW < 1 {
-		return
-	}
-	if RuneLen(msg) > availW {
-		msg = Truncate(msg, availW)
-	}
-	content.Text(x, y, msg, fg, bg, terminal.AttrNone)
+	x += 2 * boolToInt(opts.ShowIcon)
+	content.textCut(x, 0, content.W-x-opts.Padding, opts.Message, Style{Fg: fg, Bg: bg})
+	return toast
 }
 
 // ToastState manages toast lifecycle

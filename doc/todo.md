@@ -73,6 +73,30 @@ cells takes 0.83 and 5.5 ms (14 % and all cells changed) through `draw` and 0.51
 and 3.5 ms through `blend`. Closes with every size on `blend` and `draw`
 deleted, which speeds the X11 window and Android's raster as well.
 
+## `tui` draws glyphs its `Glyphs` do not hold
+
+- Priority: P2
+- Affected files: `tui/theme.go` (`Glyphs`), `tui/render.go` (`textCut`),
+  `tui/scrollbar.go`, `tui/editor.go`, `tui/list.go`, `tui/tree.go`
+
+`GlyphsCP437` and `GlyphsASCII` cover the form controls alone: a cut's '…', a
+scrollbar's blocks, the editor's arrows, a checkbox and a tree's icons are
+drawn as Unicode whatever the theme, so logwisp rewrites every cell of every
+frame for a text console. Closes with each of those glyphs in `Glyphs` and the
+widgets drawing from it.
+
+## `tui` widgets styled by raw colors draw no color tier
+
+- Priority: P2
+- Affected files: `tui/editor.go`, `tui/textfield.go`, `tui/form.go`,
+  `tui/dialog.go`, `tui/modal.go`, `tui/pane.go`, `tui/list.go`, `tui/tree.go`
+
+`EditorStyle`, `TextFieldStyle`, `FormStyle`, `ConfirmStyle` and the colors of
+`ModalOpts`, `PaneOpts`, `ListOpts` and `TreeOpts` are `color.RGB`, which carries
+no color bits: those widgets cannot draw in `Theme16` or `MonoTheme`, and a
+second styling mechanism runs beside `Theme`. Closes with their roles as
+`Style`, defaulted from a `Theme`.
+
 ## The X11 window has no paste
 
 - Priority: P2
