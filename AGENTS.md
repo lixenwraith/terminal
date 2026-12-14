@@ -18,9 +18,12 @@ sustained 60fps full-screen redraws in cell-based applications.
 
 - The module imports the standard library, `lixenwraith/color`, `golang.org/x/sys`
   and `golang.org/x/term` alone. A change color needs lands in that module, under
-  its own rules, and terminal takes its tag. The one exception is `window/`, a
+  its own rules, and terminal takes its tag. One exception is `window/`, a
   module of its own, which adds `ebitengine/purego`, requires the root at its own
   version and is tagged `window/vX.Y.Z` with every release, on the root's commit.
+- The other is `termbench/`, a command in a module of its own that sets the root
+  against `gdamore/tcell` and Bubble Tea: every release moves its `go.mod` and
+  `go.sum` to the root as it moves `window/`'s, and it takes no tag.
 
 ## Commits and PRs
 
@@ -47,5 +50,9 @@ are the only check.
   -gcflags=github.com/ebitengine/purego/internal/fakecgo=-std ./...`. Until the
   root version its `go.mod` names is tagged, each runs under a `go.work` outside
   the tree that uses both modules and replaces that version with the checkout.
+- `termbench/` is outside `./...` too, and no browser builds it. A change to it,
+  or to the root package, runs in `termbench/`: `go build -o /dev/null .`, alone
+  and with `GOOS=freebsd GOARCH=amd64` and `GOOS=windows GOARCH=amd64`, under
+  such a `go.work` until the root version its `go.mod` names is tagged.
 - A change to code a fuzz target reads runs that target a minute
   (`go test -run '^$' -fuzz '^FuzzChangedCells$' -fuzztime=1m`).

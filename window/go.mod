@@ -5,7 +5,7 @@ go 1.27.4
 require (
 	github.com/ebitengine/purego v0.11.3
 	github.com/lixenwraith/color v0.1.9
-	github.com/lixenwraith/terminal v0.12.0
+	github.com/lixenwraith/terminal v0.12.1
 	golang.org/x/sys v0.51.0
 )
 
