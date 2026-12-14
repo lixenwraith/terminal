@@ -7,7 +7,7 @@ require (
 	github.com/charmbracelet/colorprofile v0.4.3
 	github.com/gdamore/tcell/v2 v2.13.10
 	github.com/lixenwraith/color v0.1.9
-	github.com/lixenwraith/terminal v0.12.1
+	github.com/lixenwraith/terminal v0.12.2
 	golang.org/x/sys v0.51.0
 	golang.org/x/term v0.49.0
 )
