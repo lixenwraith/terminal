@@ -68,8 +68,8 @@ draws a rune as itself, and the rune drawn instead, a space or U+FFFD, is
 
 Hack has no braille patterns (U+2800 to U+28FF), so `atlas.Hack()` has none: on
 a `Raster` and in a `Texture`, a window's and an Android view's, the spinner of
-`tui`'s Unicode glyphs is a blank cell. A page is not affected: its fallback
-fonts draw them. Closes with the tool drawing the 256 patterns in each strike,
+`tui`'s Unicode glyphs is a blank cell, and so is every cell of a
+`canvas.Braille`. A page is not affected: its fallback fonts draw them. Closes with the tool drawing the 256 patterns in each strike,
 dots on a grid of two by four, as it draws block elements.
 
 ## The raster has two painters
