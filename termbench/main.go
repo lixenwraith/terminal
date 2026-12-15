@@ -1,4 +1,4 @@
-// Command termbench compares the terminal module with tcell v2 and Bubble Tea v2
+// Command termbench compares the terminal module with tcell v3 and Bubble Tea v2
 // on what a game pays per frame: encoding headless, the loop's cost in a live
 // terminal, and the raw input a console delivers. Its files split by platform,
 // so run the package, not main.go: `go run . encode`; with no command it prints
@@ -38,7 +38,7 @@ examples:
   go run . encode -scenes sparse,plasma -sizes 200x60 -modes tc -runs 3
   go run . encode -libs terminal -procs 4               the terminal module alone, writer on its own core
   go run . encode -capture frames.bin -libs terminal,tcell   frames dumped from the game
-  go run . encode -libs terminal,tcell -runs 3          without Bubble Tea, whose rows take frames x runs / 120 seconds
+  go run . encode -libs terminal,tcell -runs 3          back to back alone: a paced row takes frames x runs / 120 seconds
   go run . live -lib terminal -scene sparse -fps 60 -dur 15s
   go run . live -lib tcell -scene plasma -mode 256 -fps 0    as fast as the loop goes
   go run . live -lib bubbletea -scene sparse            the call hands the frame over; the program draws it
@@ -286,8 +286,8 @@ func runEncode(args []string) error {
 	scenes := fs.String("scenes", strings.Join(sceneNames, ","), "scenes to run")
 	sizes := fs.String("sizes", "120x40,240x66", "WxH sizes")
 	modes := fs.String("modes", "tc,256", "color modes: tc, 256")
-	libs := fs.String("libs", "terminal,tcell,bubbletea",
-		"terminal, tcell (app diffs, Puts changed cells), tcell-full (Puts every cell), bubbletea (the frame as a view)")
+	libs := fs.String("libs", "terminal,tcell,terminal-paced,bubbletea",
+		"terminal, tcell (app diffs, Puts changed cells), tcell-full (Puts every cell), bubbletea (the frame as a view, on its own clock); -paced puts a library on that clock, as tcell-paced")
 	frames := fs.Int("frames", 600, "frames a run")
 	runs := fs.Int("runs", 7, "runs; the median is reported")
 	procs := fs.Int("procs", 1, "GOMAXPROCS: 1 counts the terminal module's writer goroutine in the frame")
@@ -319,10 +319,12 @@ func runEncode(args []string) error {
 	}
 
 	fmt.Printf("%s %s/%s GOMAXPROCS=%d, %d frames x %d runs, median\n", runtime.Version(), runtime.GOOS, runtime.GOARCH, *procs, *frames, *runs)
-	if slices.Contains(strings.Split(*libs, ","), "bubbletea") {
-		fmt.Printf("bubbletea draws on its own clock, %d frames a second at most: its us/frame and min are CPU time\n", teaFPS)
+	if slices.ContainsFunc(strings.Split(*libs, ","), func(l string) bool { _, p := pacing(l); return p }) {
+		fmt.Printf("bubbletea and -paced rows draw a frame every 1/%d s, their us/frame and min are process CPU: waking alone costs %.1f us of it here\n",
+			teaFPS, wakeCost(*frames)/1e3)
+		fmt.Println("x term is against the terminal row on the same clock")
 	}
-	fmt.Printf("%-8s %-7s %-4s %-10s %10s %10s %10s %9s %9s %11s %7s\n",
+	fmt.Printf("%-8s %-7s %-4s %-16s %10s %10s %10s %9s %9s %11s %7s\n",
 		"scene", "size", "mode", "lib", "us/frame", "min", "caller", "B/frame", "allocs/f", "allocB/f", "x term")
 	for _, s := range sc {
 		for _, m := range strings.Split(*modes, ",") {
@@ -330,20 +332,26 @@ func runEncode(args []string) error {
 			if err != nil {
 				return err
 			}
-			var ref float64
+			// The terminal row each clock's rows are compared with
+			var ref [2]float64
 			for _, l := range strings.Split(*libs, ",") {
 				r, err := encode(l, s, mode, *frames, *runs)
 				if err != nil {
 					return err
 				}
-				if l == "terminal" {
-					ref = r.nsFrame
+				base, paced := pacing(l)
+				k := 0
+				if paced {
+					k = 1
+				}
+				if base == "terminal" {
+					ref[k] = r.nsFrame
 				}
 				ratio := "-"
-				if ref > 0 {
-					ratio = fmt.Sprintf("%.2f", r.nsFrame/ref)
+				if ref[k] > 0 {
+					ratio = fmt.Sprintf("%.2f", r.nsFrame/ref[k])
 				}
-				fmt.Printf("%-8s %-7s %-4s %-10s %10.1f %10.1f %10.1f %9.0f %9.1f %11.0f %7s\n",
+				fmt.Printf("%-8s %-7s %-4s %-16s %10.1f %10.1f %10.1f %9.0f %9.1f %11.0f %7s\n",
 					s.name, fmt.Sprintf("%dx%d", s.w, s.h), m, l, r.nsFrame/1e3, r.minNs/1e3, r.nsCaller/1e3,
 					r.bytesFrame, r.allocsFrm, r.allocBytes, ratio)
 			}
@@ -352,16 +360,40 @@ func runEncode(args []string) error {
 	return nil
 }
 
+// pacing splits a lib into the library and whether its frames come on Bubble
+// Tea's clock: Bubble Tea's own always do
+func pacing(lib string) (string, bool) {
+	base, paced := strings.CutSuffix(lib, "-paced")
+	return base, paced || base == "bubbletea"
+}
+
+// wakeCost is the CPU a paced frame costs with nothing to draw
+func wakeCost(frames int) float64 {
+	tick := time.NewTicker(time.Second / teaFPS)
+	defer tick.Stop()
+	c0 := cpuTime()
+	for range frames {
+		<-tick.C
+	}
+	return float64((cpuTime() - c0).Nanoseconds()) / float64(frames)
+}
+
 // encode runs frames of s through lib against a sink that counts and drops bytes
 func encode(lib string, s *scene, mode terminal.ColorMode, frames, runs int) (encodeResult, error) {
-	sink, err := newSink(lib, s.w, s.h, mode)
+	base, paced := pacing(lib)
+	sink, err := newSink(base, s, mode)
 	if err != nil {
 		return encodeResult{}, err
 	}
 	defer sink.close()
-	// Bubble Tea draws on its own clock, so a frame's wall time is the clock's:
-	// its time is the CPU the process used, which idle waiting leaves out
-	_, paced := sink.(*teaSink)
+	// A paced frame's wall time is the clock's, so its time is the CPU the process
+	// used, which idle waiting leaves out. Back to back a library runs warm; paced
+	// it wakes cold for every frame, and only like clocks compare
+	var tick *time.Ticker
+	if paced && base != "bubbletea" {
+		tick = time.NewTicker(time.Second / teaFPS)
+		defer tick.Stop()
+	}
 
 	// One index runs through warm-up and every run, so frame k always follows k-1
 	// and whether it changed a cell is known before timing starts
@@ -372,10 +404,13 @@ func encode(lib string, s *scene, mode terminal.ColorMode, frames, runs int) (en
 	}
 	k := 0
 	next := func() time.Duration {
+		if tick != nil {
+			<-tick.C
+		}
 		i := k % nf
 		c := changed[i] || k == 0
 		k++
-		return sink.frame(s.frames[i], c)
+		return sink.frame(i, c)
 	}
 	for range min(60, nf) {
 		next()
@@ -475,7 +510,7 @@ func runLive(args []string) error {
 	}
 	st := liveStats{}
 	frame := make([]terminal.Cell, w*h)
-	start := time.Now()
+	start, c0 := time.Now(), cpuTime()
 	next := start
 	for f := 0; time.Since(start) < *dur; f++ {
 		for ev, ok := scr.event(); ok; ev, ok = scr.event() {
@@ -512,12 +547,16 @@ func runLive(args []string) error {
 			}
 		}
 	}
-	el := time.Since(start)
+	el, cpu := time.Since(start), cpuTime()-c0
 	scr.fini()
 
 	fmt.Printf("%s %s/%s lib=%s scene=%s mode=%s size=%dx%d target=%dfps ran %v\n",
 		runtime.Version(), runtime.GOOS, runtime.GOARCH, *lib, *kind, *m, w, h, *fps, el.Round(time.Millisecond))
 	fmt.Println(st.report(el))
+	if n := len(st.lat); n > 0 {
+		// the frame call ends where a library hands the frame to its own goroutine
+		fmt.Printf("process CPU %.0f us/frame, the figure to compare across libraries\n", float64(cpu.Microseconds())/float64(n))
+	}
 	fmt.Printf("events: keys %d, mouse %d, resizes %d; last: %s\n", st.keys, st.mouse, st.resizes, st.last)
 	if modes != "" {
 		fmt.Println(modes)

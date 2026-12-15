@@ -119,6 +119,23 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   Xvfb only where `/tmp/.X11-unix/XN` does not exist. `pkill -f name` also kills
   the shell whose command line names it: `pkill -x`.
 
+## termbench
+
+- Bubble Tea's renderer never draws sooner than 1/120 s after its last draw, so
+  no flag runs it back to back, and its process CPU holds a cold wake a frame.
+  Set against a back to back wall time it read 31 to 79 times the module at
+  120x40 truecolor; on one clock it is 2.5 to 15, a bare tick's CPU included.
+- A sink's prebuilt frames hold no pointers: tcell frames of `{string, Style}` a
+  cell are scanned on every collection tcell's own garbage starts, and at 240x66
+  ran up to 12 % slower than converting in the loop, where indexes into the
+  scene's distinct cells run 3 to 18 % faster. `GOGC=off` tells the two apart.
+- That the libraries draw one screen is checked by teeing each null writer into
+  an emulator (`charm.land/cvt`) and comparing its grid with the scene's cells.
+  Bubble Tea with no tty input takes its output for a cooked tty and moves down
+  with a bare NL: map NL to CR NL first, or its rows land shifted.
+- Tried for tcell and no faster: runs of one style through `PutStrStyled` (text
+  6 % faster, idle 5 % slower, and a run with a rune past ASCII allocates).
+
 ## Tests
 
 - A test over a host is deterministic with an unbuffered `Events` channel: a

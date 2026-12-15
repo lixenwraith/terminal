@@ -5,9 +5,9 @@ go 1.27.4
 require (
 	charm.land/bubbletea/v2 v2.3.0
 	github.com/charmbracelet/colorprofile v0.4.3
-	github.com/gdamore/tcell/v2 v2.13.10
+	github.com/gdamore/tcell/v3 v3.6.0
 	github.com/lixenwraith/color v0.1.9
-	github.com/lixenwraith/terminal v0.12.2
+	github.com/lixenwraith/terminal v0.12.3
 	golang.org/x/sys v0.51.0
 	golang.org/x/term v0.49.0
 )
