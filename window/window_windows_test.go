@@ -123,6 +123,49 @@ func TestAKeyMessageReportsWhatATerminalReports(t *testing.T) {
 	}
 }
 
+// TestFocusLeavingAndComingBackIsPosted: the window posts a focus event as focus
+// leaves it and as it comes back, and none as a loop of the system's takes its
+// keys, which leaves it in focus
+func TestFocusLeavingAndComingBackIsPosted(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if err := load(); err != nil {
+		t.Skip(err)
+	}
+	cfg := Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 10}
+	w := newWindow(cfg)
+	if err := w.open(cfg); err != nil {
+		t.Skip(err)
+	}
+	defer w.release()
+	posted := func() (focus []terminal.Event) {
+		for {
+			select {
+			case ev := <-w.events:
+				if ev.Type == terminal.EventFocus {
+					focus = append(focus, ev)
+				}
+			default:
+				return focus
+			}
+		}
+	}
+	posted() // what opening the window posted
+	for _, c := range []struct {
+		name    string
+		message uint32
+		want    []terminal.Event
+	}{
+		{"focus leaves", wmKillFocus, []terminal.Event{{Type: terminal.EventFocus}}},
+		{"focus comes back", wmSetFocus, []terminal.Event{{Type: terminal.EventFocus, Focused: true}}},
+		{"the system's menu loop", wmEnterMenuLoop, nil},
+	} {
+		if w.handle(c.message, 0, 0); !slices.Equal(posted(), c.want) {
+			t.Errorf("%s: posted other than %+v", c.name, c.want)
+		}
+	}
+}
+
 // TestOnlyAWholeMultipleOfTheStrikeIsStretched: where a cell is a whole number of
 // its strike's each way the raster draws at the strike's size, for GDI to stretch
 // to blocks; any other cell it draws at the cell's own size, shown as it is

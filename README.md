@@ -394,7 +394,8 @@ division approximation; `SoftLight` uses init-time LUTs replacing `math.Sqrt`.
 - `EventKeyReport` — the outcome of a `SetKeyReport` ask: `Report` and `Source`
 - `EventFocus` — `Focused`: the screen gained or lost focus. Enable via
   `SetFocusMode(true)`, whatever the keys report; a terminal without focus
-  reports sends none, and nothing says which holds before the first.
+  reports sends none, of the hosts only a window does, and nothing says which
+  holds before the first.
 - `EventError`, `EventClosed`
 
 A standalone ESC press is told from an escape sequence by input pausing 10 ms after it.

@@ -38,6 +38,7 @@ const (
 	xButtonPress     = 4
 	xButtonRelease   = 5
 	xMotionNotify    = 6
+	xFocusIn         = 9
 	xFocusOut        = 10
 	xExpose          = 12
 	xMapNotify       = 19
@@ -271,11 +272,15 @@ func (w *Window) handle(ev *xEvent) bool {
 			w.modified(heldButton(state), modifiers(state&^mask))
 		}
 		w.keys.Up(uint32(ev.int32At(84)))
-	case xFocusOut:
+	case xFocusIn, xFocusOut:
 		// Focus gone to a child, or the pointer's part in a change to the pointer
 		// root, leaves the keys here; any other change takes their releases away
 		if detail := ev.int32At(44); detail != notifyInferior && detail != notifyPointer {
-			w.keys.Lost()
+			in := ev.int32At(0) == xFocusIn
+			if !in {
+				w.keys.Lost()
+			}
+			return w.post(terminal.Event{Type: terminal.EventFocus, Focused: in})
 		}
 	case xButtonPress, xButtonRelease, xMotionNotify:
 		if ev.int32At(0) == xButtonPress {
