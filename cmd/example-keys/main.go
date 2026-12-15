@@ -30,6 +30,7 @@ func main() {
 	defer term.Fini()
 
 	v := &viewer{term: term}
+	term.SetFocusMode(true)
 	v.ask(true)
 	for {
 		v.draw()

@@ -107,6 +107,19 @@ Shift-Insert; on X11 both reach the program as keys. Closes with the CLIPBOARD
 selection read as UTF8_STRING (`XConvertSelection`, `SelectionNotify`, INCR for
 a large one) on the same chords.
 
+## No host posts a focus event
+
+- Priority: P2
+- Affected files: `window/window_x11.go`, `window/window_windows.go`,
+  `page_js.go`, `web/page.js`, `android/input.go`
+
+`SetFocusMode` passes on a host's `EventFocus`, and no host posts one: each
+ends its holds as focus leaves and says nothing of it, so a program in a
+window, a page or a phone's view never learns that it lost focus.
+
+Closes with each host posting `EventFocus` where it ends its holds, and where
+focus comes back.
+
 ## A host draws no cursor
 
 - Priority: P2

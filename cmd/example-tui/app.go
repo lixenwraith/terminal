@@ -131,6 +131,7 @@ type appState struct {
 	width     int
 	height    int
 	frame     int
+	unfocused bool // the screen lost focus; false until a terminal that reports focus says so
 	quit      bool
 	execShell bool
 
@@ -657,6 +658,9 @@ func (a *appState) handleEvent(ev terminal.Event) {
 		return
 	case terminal.EventMouse:
 		a.handleMouse(ev)
+		return
+	case terminal.EventFocus:
+		a.unfocused = !ev.Focused
 		return
 	}
 	if ev.Type != terminal.EventKey {

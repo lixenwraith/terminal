@@ -109,6 +109,11 @@ type Terminal interface {
 	// one EventPaste rather than as keys, so its newlines don't press Enter
 	SetPasteMode(on bool) error
 
+	// SetFocusMode turns focus reports on or off: on, an EventFocus arrives as
+	// the screen gains or loses focus, where the terminal or the host can
+	// tell; until the first, nothing says which holds
+	SetFocusMode(on bool) error
+
 	// SetKeyReport asks for keys at level report and returns at once: releases
 	// come through the first source in allow the terminal has, the console before
 	// the protocol, and KeyReportPresses gives the source up. An EventKeyReport
@@ -154,7 +159,9 @@ type termImpl struct {
 	finalized   bool
 	mouseMode   MouseMode
 	paste       bool
+	focus       bool // SetFocusMode asked for focus reports
 	keyProto    bool // the key protocol's flags are pushed
+	protoFocus  bool // the key protocol reads focus reports, to end its holds
 	consoleRaw  bool // the console's keyboard is raw: mouse reports wait
 
 	// Output reaches the terminal on writeLoop's goroutine, so a terminal that
@@ -292,7 +299,7 @@ func (t *termImpl) Suspend() error {
 		return errors.New("terminal: no suspend while the console's keyboard is raw")
 	}
 	t.releaseLocked()
-	mode, proto, o := t.mouseMode, t.keyProto, t.output
+	mode, proto, focus, o := t.mouseMode, t.keyProto, t.focus || t.protoFocus, t.output
 	if mode != MouseModeNone {
 		t.setMouseModeLocked(MouseModeNone)
 	}
@@ -301,6 +308,8 @@ func (t *termImpl) Suspend() error {
 	}
 	if proto {
 		o.buf = append(o.buf, csiKeyPop...)
+	}
+	if focus {
 		o.buf = append(o.buf, csiFocusOff...)
 	}
 	o.buf = append(o.buf, csiCursorShow...)
@@ -325,6 +334,8 @@ func (t *termImpl) Suspend() error {
 	}
 	if proto {
 		o.buf = append(o.buf, csiKeyPush...)
+	}
+	if focus {
 		o.buf = append(o.buf, csiFocusOn...)
 	}
 	if mode != MouseModeNone {
@@ -366,10 +377,10 @@ func (t *termImpl) Fini() {
 	// Key reports as the terminal had them, before the screen they were pushed on goes
 	if t.keyProto {
 		o.buf = append(o.buf, csiKeyPop...)
-		o.buf = append(o.buf, csiFocusOff...)
 		t.keyProto = false
 		keyProtoPushed.Store(false)
 	}
+	t.setFocusLocked(false, false)
 	t.mu.Unlock()
 
 	// Stop handlers; the reader may be waiting on mu to write, and finds Fini begun
@@ -669,14 +680,43 @@ func (t *termImpl) SetPasteMode(on bool) error {
 	return nil
 }
 
+// SetFocusMode turns focus reports on or off
+func (t *termImpl) SetFocusMode(on bool) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	if !t.initialized || t.finalized || t.focus == on {
+		return nil
+	}
+	t.input.focusMode.Store(on)
+	t.releaseLocked()
+	t.setFocusLocked(on, t.protoFocus)
+	t.sendLocked()
+	return nil
+}
+
+// setFocusLocked notes who wants focus reports, the application or the key
+// protocol, and has the terminal send them while either does
+func (t *termImpl) setFocusLocked(app, proto bool) {
+	was := t.focus || t.protoFocus
+	t.focus, t.protoFocus = app, proto
+	switch now := app || proto; {
+	case now && !was:
+		t.output.buf = append(t.output.buf, csiFocusOn...)
+	case was && !now:
+		t.output.buf = append(t.output.buf, csiFocusOff...)
+	}
+}
+
 // keyProtoPushed is whether a Terminal has the key protocol's flags pushed, for
 // EmergencyReset to pop
 var keyProtoPushed atomic.Bool
 
 // keyWrite queues seq, the input reader's request, for the terminal unless Fini
 // has begun; pushed is whether the protocol's flags are pushed once it is
-// written, which Fini and EmergencyReset undo
-func (t *termImpl) keyWrite(seq []byte, pushed bool) bool {
+// written, which Fini and EmergencyReset undo, and focus whether the protocol
+// reads focus reports from then
+func (t *termImpl) keyWrite(seq []byte, pushed, focus bool) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if !t.initialized || t.finalized {
@@ -684,6 +724,7 @@ func (t *termImpl) keyWrite(seq []byte, pushed bool) bool {
 	}
 	t.releaseLocked()
 	t.output.buf = append(t.output.buf, seq...)
+	t.setFocusLocked(t.focus, focus)
 	t.sendLocked()
 	// A terminal that takes a request for its own (an old st restores the
 	// cursor on CSI ? u) has moved it as far as the next frame knows
@@ -802,9 +843,9 @@ func EmergencyReset(w io.Writer) {
 	w.Write(csiMouseClickOff)
 	w.Write(csiMouseSGROff)
 	w.Write(csiPasteOff)
+	w.Write(csiFocusOff)
 	if keyProtoPushed.Load() {
 		w.Write(csiKeyPop)
-		w.Write(csiFocusOff)
 	}
 
 	w.Write(csiCursorShow)

@@ -32,6 +32,26 @@ func (h *fakeHost) Flush(cells []Cell, width, height int) {
 
 func (h *fakeHost) SetPointerMode(enabled, motion bool) { h.enabled, h.motion = enabled, motion }
 
+// A host posts its focus events whenever it can tell, as it posts its keys;
+// they reach an application that asked with SetFocusMode, and no other
+func TestAHostsFocusReachesWhoeverAsked(t *testing.T) {
+	h := &fakeHost{events: make(chan Event)}
+	term := NewWithHost(h)
+	term.Init()
+	defer term.Fini()
+	gone := Event{Type: EventFocus}
+	h.events <- gone
+	h.events <- key('a') // gone is dropped now
+	term.SetFocusMode(true)
+	h.events <- gone
+	h.events <- key('b')
+	for _, want := range []Event{key('a'), gone, key('b')} {
+		if ev := term.PollEvent(); ev != want {
+			t.Fatalf("got %+v, want %+v", ev, want)
+		}
+	}
+}
+
 // TestATerminalOverAHostIsItsScreenAndItsEvents: PollEvent hands on what the host
 // reports, a synthetic event first; a resize waits in ResizeChan for either reader,
 // the newest alone; a mouse mode is the host's pointer mode and Clear a frame of

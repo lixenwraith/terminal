@@ -156,7 +156,7 @@ func (r *inputReader) request(x protoExchange, pushed bool, seqs ...[]byte) {
 	for _, s := range seqs {
 		seq = append(seq, s...)
 	}
-	if r.write == nil || !r.write(seq, pushed) {
+	if r.write == nil || !r.write(seq, pushed, r.focus) {
 		r.protoHas, r.decoding = -1, false
 		return
 	}
@@ -190,7 +190,7 @@ func (r *inputReader) exchangeDone(answered bool) {
 			// repeat starts their hold
 			r.holds = KeyHolds{}
 			r.source, r.report, r.focus = KeySourceProtocol, KeyReportReleases, true
-			r.write(csiFocusOn, true)
+			r.write(nil, true, true)
 		} else {
 			r.protoHas = -1
 			r.request(exchangePop, false, csiKeyPop, csiDA1)
@@ -208,7 +208,7 @@ func (r *inputReader) leave() {
 	r.source, r.report, r.focus = 0, KeyReportPresses, false
 	switch source {
 	case KeySourceProtocol:
-		r.request(exchangePop, false, csiKeyPop, csiFocusOff, csiDA1)
+		r.request(exchangePop, false, csiKeyPop, csiDA1)
 	case KeySourceConsole:
 		r.keysCooked()
 	}

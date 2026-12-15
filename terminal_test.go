@@ -326,7 +326,7 @@ func TestAReaderWaitsOnlyForWhatIsPending(t *testing.T) {
 	s := newStepBackend()
 	r := newInputReader(s)
 	r.pasteMode.Store(true)
-	r.sources, r.write = KeySourceProtocol, func([]byte, bool) bool { return true }
+	r.sources, r.write = KeySourceProtocol, func([]byte, bool, bool) bool { return true }
 	r.start()
 	next := func(what string, ok func(time.Duration) bool) {
 		t.Helper()

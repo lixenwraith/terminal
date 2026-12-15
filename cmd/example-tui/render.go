@@ -76,8 +76,12 @@ var palettes = []palette{
 
 func (a *appState) pal() palette { return palettes[a.themeIdx] }
 
-// pulse returns border color breathing toward the accent (10 fps clock).
+// pulse returns border color breathing toward the accent (10 fps clock), at
+// rest while the screen has no focus
 func (a *appState) pulse(base, accent color.RGB) color.RGB {
+	if a.unfocused {
+		return base
+	}
 	t := 0.35 + 0.35*math.Sin(float64(a.frame)*0.35)
 	return base.Lerp(accent, t)
 }

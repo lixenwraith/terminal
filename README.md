@@ -181,8 +181,9 @@ resizes as `Event`s on a channel, and takes a pointer mode and a key report ask.
 `NewWithHost(h)` makes one a Terminal, so a program written to the interface runs
 on it as it is. `SetMouseMode` becomes the pointer mode and `Clear` a frame of
 blanks; the cursor calls do nothing, a paste is one `EventPaste` whatever the
-paste mode, `Fini` calls the host's `Close` if it has one, and `Suspend` its
-`Suspend`, which a window answers by minimizing.
+paste mode, a focus event of the host's is passed on once `SetFocusMode` asked,
+`Fini` calls the host's `Close` if it has one, and `Suspend` its `Suspend`, which
+a window answers by minimizing.
 
 `HostKeys` is the key report every host shares: presses until a program asks for
 releases (`Ask`), then each key's press, repeats and release paired by the host's
@@ -391,7 +392,9 @@ division approximation; `SoftLight` uses init-time LUTs replacing `math.Sqrt`.
   included. Enable via `SetPasteMode(true)` (bracketed paste); off, a paste
   arrives as keys, its newlines pressing Enter.
 - `EventKeyReport` — the outcome of a `SetKeyReport` ask: `Report` and `Source`
-- `EventFocus` — `Focused`, while releases come through the terminal's protocol
+- `EventFocus` — `Focused`: the screen gained or lost focus. Enable via
+  `SetFocusMode(true)`, whatever the keys report; a terminal without focus
+  reports sends none, and nothing says which holds before the first.
 - `EventError`, `EventClosed`
 
 A standalone ESC press is told from an escape sequence by input pausing 10 ms after it.
