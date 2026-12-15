@@ -28,6 +28,7 @@ const (
 	AttrBg256     Attr = 1 << 7 // Bg.R is 256-color palette index
 	AttrFgDefault Attr = 1 << 8 // Fg is the terminal's own (SGR 39); Fg is ignored
 	AttrBgDefault Attr = 1 << 9 // Bg is the terminal's own (SGR 49); Bg is ignored
+	// Bits 14 and 15 are tui's, marks on a Style that no cell holds
 )
 
 // AttrStyle masks only the style bits (excludes color mode flags)

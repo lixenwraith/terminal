@@ -5,10 +5,11 @@ import "github.com/lixenwraith/terminal"
 // Radio draws options as radio buttons in a row at (x, y): the chosen one
 // with the On glyph in the accent style, the rest with Off, muted ("○ raw
 // ● txt  ○ json"); chosen -1 marks none. Where the row does not fit, it shows
-// the options around the chosen one, a muted '…' where others are hidden.
+// the options around the chosen one, a muted cut mark where others are hidden.
 // It returns the columns it drew.
 func (r Region) Radio(x, y int, options []string, chosen int, th Theme) int {
-	width := func(lo, hi int) int { // the window [lo, hi), its '…' marks included
+	th = th.Full()
+	width := func(lo, hi int) int { // the window [lo, hi), its cut marks included
 		w := -2
 		for _, o := range options[lo:hi] {
 			w += RuneLen(o) + 4
@@ -31,7 +32,7 @@ func (r Region) Radio(x, y int, options []string, chosen int, th Theme) int {
 	}
 	start := x
 	if lo > 0 {
-		r.CellStyled(x, y, '…', th.Muted)
+		r.CellStyled(x, y, th.Glyphs.Cut, th.Muted)
 		x += 2
 	}
 	for i := lo; i < hi; i++ {
@@ -39,11 +40,11 @@ func (r Region) Radio(x, y int, options []string, chosen int, th Theme) int {
 		if i == chosen {
 			mark, style = th.Glyphs.On, th.Accent
 		}
-		r.glyphText(x, y, r.W-x, mark, options[i], style)
+		r.glyphText(x, y, r.W-x, mark, options[i], style, th.Glyphs.Cut)
 		x += RuneLen(options[i]) + 4
 	}
 	if hi < len(options) {
-		r.CellStyled(x, y, '…', th.Muted)
+		r.CellStyled(x, y, th.Glyphs.Cut, th.Muted)
 		x += 3
 	}
 	return max(0, min(x-2, r.W)-start)
@@ -51,20 +52,20 @@ func (r Region) Radio(x, y int, options []string, chosen int, th Theme) int {
 
 // glyphText draws g, a space and s from column x of row y within w columns,
 // cut as Truncate would cut the three
-func (r Region) glyphText(x, y, w int, g rune, s string, st Style) {
+func (r Region) glyphText(x, y, w int, g rune, s string, st Style, cut rune) {
 	if w < 3 && w < 2+RuneLen(s) {
 		if w == 2 {
 			r.CellStyled(x, y, g, st)
 			x++
 		}
 		if w > 0 {
-			r.CellStyled(x, y, '…', st)
+			r.CellStyled(x, y, cut, st)
 		}
 		return
 	}
 	r.CellStyled(x, y, g, st)
 	r.CellStyled(x+1, y, ' ', st)
-	r.textCut(x+2, y, w-2, s, st)
+	r.textCut(x+2, y, w-2, s, st, cut)
 }
 
 // StepChoice moves a choice among n options on Left or Right (h, l),
@@ -82,6 +83,7 @@ func StepChoice(key terminal.Key, r rune, chosen, n int) (int, bool) {
 // Toggle draws a switch at (x, y): the On glyph and "on" in the accent
 // style, or the Off glyph and "off" muted, and returns the columns it drew
 func (r Region) Toggle(x, y int, on bool, th Theme) int {
+	th = th.Full()
 	mark, label, style := th.Glyphs.Off, " off", th.Muted
 	if on {
 		mark, label, style = th.Glyphs.On, " on", th.Accent

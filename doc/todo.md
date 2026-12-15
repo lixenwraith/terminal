@@ -61,6 +61,17 @@ texture drawing the rune `Flush` would: `OneColumn` says only whether a cell
 draws a rune as itself, and the rune drawn instead, a space or U+FFFD, is
 `oneColumn`'s, unexported.
 
+## The face holds no braille
+
+- Priority: P2
+- Affected files: `tool/font-atlas/font-atlas.py`, `atlas/`
+
+Hack has no braille patterns (U+2800 to U+28FF), so `atlas.Hack()` has none: on
+a `Raster` and in a `Texture`, a window's and an Android view's, the spinner of
+`tui`'s Unicode glyphs is a blank cell. A page is not affected: its fallback
+fonts draw them. Closes with the tool drawing the 256 patterns in each strike,
+dots on a grid of two by four, as it draws block elements.
+
 ## The raster has two painters
 
 - Priority: P2
@@ -73,29 +84,19 @@ cells takes 0.83 and 5.5 ms (14 % and all cells changed) through `draw` and 0.51
 and 3.5 ms through `blend`. Closes with every size on `blend` and `draw`
 deleted, which speeds the X11 window and Android's raster as well.
 
-## `tui` draws glyphs its `Glyphs` do not hold
+## `tui`'s primitives cut with '…' in every theme
 
-- Priority: P2
-- Affected files: `tui/theme.go` (`Glyphs`), `tui/render.go` (`textCut`),
-  `tui/scrollbar.go`, `tui/editor.go`, `tui/list.go`, `tui/tree.go`
+- Priority: P3
+- Affected files: `tui/render.go` (`TextFit`, `Number`), `tui/border.go`
+  (`Divider`), `tui/keyvalue.go`, `tui/text.go`, `tui/sparkline.go`,
+  `tui/progress_overlay.go`
 
-`GlyphsCP437` and `GlyphsASCII` cover the form controls alone: a cut's '…', a
-scrollbar's blocks, the editor's arrows, a checkbox and a tree's icons are
-drawn as Unicode whatever the theme, so logwisp rewrites every cell of every
-frame for a text console. Closes with each of those glyphs in `Glyphs` and the
-widgets drawing from it.
-
-## `tui` widgets styled by raw colors draw no color tier
-
-- Priority: P2
-- Affected files: `tui/editor.go`, `tui/textfield.go`, `tui/form.go`,
-  `tui/dialog.go`, `tui/modal.go`, `tui/pane.go`, `tui/list.go`, `tui/tree.go`
-
-`EditorStyle`, `TextFieldStyle`, `FormStyle`, `ConfirmStyle` and the colors of
-`ModalOpts`, `PaneOpts`, `ListOpts` and `TreeOpts` are `color.RGB`, which carries
-no color bits: those widgets cannot draw in `Theme16` or `MonoTheme`, and a
-second styling mechanism runs beside `Theme`. Closes with their roles as
-`Style`, defaulted from a `Theme`.
+A widget cuts with its theme's `Glyphs.Cut`. `TextFit`, `Number`, `Divider`,
+`KeyValueColumn` and the `Truncate` functions take a `Style` and no theme, so
+they cut with '…'; a sparkline's eighth blocks, and an overlay's spinner and
+bar where the app names a set, are Unicode in every theme. An app on a text
+console rewrites those cells still. Closes with the cut and the blocks reaching
+each of them from a `Glyphs`.
 
 ## The X11 window has no paste
 

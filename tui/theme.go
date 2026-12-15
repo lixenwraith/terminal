@@ -1,56 +1,116 @@
 package tui
 
 import (
+	"iter"
+
 	"github.com/lixenwraith/color"
 	"github.com/lixenwraith/terminal"
 )
 
-// Theme styles the widgets that take one. Each role is a Style whose Attr may
-// carry color bits (a palette index, the terminal's own color), so one theme
-// per color tier, mono included, draws every widget alike. A role with a zero
-// Bg and no Bg bits draws on whatever is beneath it.
+// Theme styles every widget. Each role is a Style whose Attr may carry color
+// bits, so one theme per color tier, mono included, draws every widget alike.
+// An ink is a foreground drawn on whatever is beneath it; a surface is a
+// background and, with a foreground of its own, its body text. The zero Theme
+// is DefaultTheme, and a role left unset draws as the role it is nearest to.
 type Theme struct {
 	Text     Style // values and body text; its Bg is the panel's
-	Muted    Style // labels, hints, placeholders and defaults, help lines
-	Accent   Style // marks: focus, the chosen option, a required field
-	Selected Style // the cursor row of a list
-	Input    Style // the background of the field being edited
-	Cursor   Style // the text cursor
-	Error    Style // errors
-	Border   Style // boxes and rules
-	Glyphs   Glyphs
+	Muted    Style // ink: labels, hints, placeholders and defaults, help lines
+	Accent   Style // ink: titles and marks: focus, the chosen option, a required field
+	Disabled Style // ink: what cannot be used now; unset, Muted
+	Error    Style // ink: errors, and a destructive choice
+	Success  Style // ink: what went well; unset, Accent
+	Warning  Style // ink: what needs care; unset, Accent
+	Border   Style // ink: boxes, rules, separators and tree lines
+	Focus    Style // ink: the border of the pane or field in focus; unset, Accent
+	Thumb    Style // ink: a scroll bar's thumb; unset, Border
+	Track    Style // ink: a scroll bar's track, a progress bar's rest; unset, Border dimmed
+
+	Selected Style // surface: the cursor row of a list
+	Idle     Style // surface: that row while its list is out of focus; unset, Selected
+	Input    Style // surface: a field's text, the line being edited
+	Raised   Style // surface: modals, dialogs, toasts and overlays; unset, Text
+	Bar      Style // surface: status and menu bars; unset, Selected
+
+	Cursor      Style // the text cursor
+	Button      Style // a button; unset, Input
+	ButtonFocus Style // the button in focus; unset, Cursor
+	Shadow      Style // the cells a floating box shades, which keep their runes; unset, Muted
+
+	Glyphs Glyphs
 }
 
 // Glyphs are the marks widgets draw; a selection always changes a glyph, so
 // it reads without color. A text console's font takes GlyphsCP437, a
-// terminal outside UTF-8 GlyphsASCII.
+// terminal outside UTF-8 GlyphsASCII. The zero Glyphs is GlyphsUnicode; a set
+// of one's own starts from a copy of one of these.
 type Glyphs struct {
-	Focus    rune     // beside the focused control
-	Pointer  rune     // the cursor row of a list
-	Folded   rune     // a closed group
-	Unfolded rune     // an open group
-	On, Off  rune     // a toggle
-	Required rune     // after a required field's label
-	Line     LineType // frames, rules and wires
+	Focus    rune // beside the focused control
+	Pointer  rune // the cursor row of a list, the button in focus
+	Folded   rune // a closed group or tree node
+	Unfolded rune // an open one
+	Leaf     rune // a tree node that holds none
+	On, Off  rune // a toggle
+	Required rune // after a required field's label
+	Cut      rune // where text is cut short
+
+	Left, Right, Up, Down rune // text out of view on that side
+	Thumb, Track          rune // a scroll bar
+	Fill, Rest            rune // a progress bar's done part and what is left
+
+	Info, Success, Warning, Failure rune // a toast's severity
+
+	Spinner SpinnerStyle // a spinner asked for no style of its own
+	Line    LineType     // frames, rules and wires
+	Dialog  LineType     // confirm and alert dialogs; LineNone, Line
 }
 
 var (
-	GlyphsUnicode = Glyphs{Focus: '▌', Pointer: '▸', Folded: '▸', Unfolded: '▾', On: '●', Off: '○', Required: '*'}
-	GlyphsCP437   = Glyphs{Focus: '▌', Pointer: '►', Folded: '►', Unfolded: '▼', On: '•', Off: '○', Required: '*'}
-	GlyphsASCII   = Glyphs{Focus: '>', Pointer: '>', Folded: '+', Unfolded: '-', On: '*', Off: '-', Required: '*', Line: LineASCII}
+	GlyphsUnicode = Glyphs{
+		Focus: '▌', Pointer: '▸', Folded: '▸', Unfolded: '▾', Leaf: '•', On: '●', Off: '○', Required: '*', Cut: '…',
+		Left: '◀', Right: '▶', Up: '▲', Down: '▼', Thumb: '█', Track: '░', Fill: '█', Rest: '░',
+		Info: 'ℹ', Success: '✓', Warning: '⚠', Failure: '✗',
+		Spinner: SpinnerBraille, Line: LineSingle, Dialog: LineDouble,
+	}
+	GlyphsCP437 = Glyphs{
+		Focus: '▌', Pointer: '►', Folded: '►', Unfolded: '▼', Leaf: '•', On: '•', Off: '○', Required: '*', Cut: '»',
+		Left: '◄', Right: '►', Up: '▲', Down: '▼', Thumb: '█', Track: '░', Fill: '█', Rest: '░',
+		Info: 'i', Success: '√', Warning: '!', Failure: 'x',
+		Spinner: SpinnerLine, Line: LineSingle, Dialog: LineDouble,
+	}
+	GlyphsASCII = Glyphs{
+		Focus: '>', Pointer: '>', Folded: '+', Unfolded: '-', Leaf: '*', On: '*', Off: '-', Required: '*', Cut: '~',
+		Left: '<', Right: '>', Up: '^', Down: 'v', Thumb: '#', Track: ':', Fill: '#', Rest: '-',
+		Info: 'i', Success: '+', Warning: '!', Failure: 'x',
+		Spinner: SpinnerLine, Line: LineASCII, Dialog: LineASCII,
+	}
 )
 
 // DefaultTheme is a dark theme for true color and 256-color terminals
 var DefaultTheme = Theme{
-	Text:     Style{Fg: color.RGB{R: 200, G: 200, B: 200}, Bg: color.RGB{R: 20, G: 20, B: 30}},
-	Muted:    Style{Fg: color.RGB{R: 120, G: 125, B: 140}},
-	Accent:   Style{Fg: color.RGB{R: 80, G: 160, B: 220}, Attr: terminal.AttrBold},
-	Selected: Style{Bg: color.RGB{R: 40, G: 45, B: 65}},
-	Input:    Style{Bg: color.RGB{R: 30, G: 30, B: 50}},
-	Cursor:   Style{Fg: color.RGB{R: 20, G: 20, B: 30}, Bg: color.RGB{R: 200, G: 200, B: 200}},
-	Error:    Style{Fg: color.RGB{R: 255, G: 80, B: 80}},
-	Border:   Style{Fg: color.RGB{R: 60, G: 80, B: 100}},
-	Glyphs:   GlyphsUnicode,
+	Text:     Style{Fg: color.LightGray, Bg: color.Obsidian},
+	Muted:    Style{Fg: color.Gray},
+	Accent:   Style{Fg: color.CeruleanBlue, Attr: terminal.AttrBold},
+	Disabled: Style{Fg: color.IronGray},
+	Error:    Style{Fg: color.Coral},
+	Success:  Style{Fg: color.EmeraldGreen},
+	Warning:  Style{Fg: color.PaleGold},
+	Border:   Style{Fg: color.SlateGray},
+	Focus:    Style{Fg: color.CeruleanBlue},
+	Thumb:    Style{Fg: color.CoolSilver},
+	Track:    Style{Fg: color.SlateGray},
+
+	Selected: Style{Bg: color.BlueCharcoal},
+	Idle:     Style{Bg: color.DarkSlate},
+	Input:    Style{Bg: color.DarkSlate},
+	Raised:   Style{Fg: color.LightGray, Bg: color.Gunmetal},
+	Bar:      Style{Fg: color.LightGray, Bg: color.DarkSlate},
+
+	Cursor:      Style{Fg: color.Obsidian, Bg: color.LightGray},
+	Button:      Style{Fg: color.Silver, Bg: color.BlueCharcoal},
+	ButtonFocus: Style{Fg: color.White, Bg: color.NavyBlue},
+	Shadow:      Style{Fg: color.DimGray, Bg: color.Charcoal},
+
+	Glyphs: GlyphsUnicode,
 }
 
 // MonoTheme draws with attributes alone in the terminal's own colors: the
@@ -59,30 +119,106 @@ var MonoTheme = Theme{
 	Text:     Style{Attr: own | terminal.AttrBgDefault},
 	Muted:    Style{Attr: own | terminal.AttrDim},
 	Accent:   Style{Attr: own | terminal.AttrBold},
-	Selected: Style{Attr: own | terminal.AttrReverse},
-	Input:    Style{Attr: own | terminal.AttrUnderline},
-	Cursor:   Style{Attr: own | terminal.AttrReverse},
+	Disabled: Style{Attr: own | terminal.AttrDim},
 	Error:    Style{Attr: own | terminal.AttrBold | terminal.AttrUnderline},
+	Success:  Style{Attr: own | terminal.AttrBold},
+	Warning:  Style{Attr: own | terminal.AttrBold},
 	Border:   Style{Attr: own},
-	Glyphs:   GlyphsUnicode,
+	Focus:    Style{Attr: own | terminal.AttrBold},
+	Thumb:    Style{Attr: own},
+	Track:    Style{Attr: own | terminal.AttrDim},
+
+	Selected: Style{Attr: own | terminal.AttrReverse},
+	Idle:     Style{Attr: own | terminal.AttrReverse | terminal.AttrDim},
+	Input:    Style{Attr: own | terminal.AttrUnderline},
+	Raised:   Style{Attr: own | terminal.AttrBgDefault},
+	Bar:      Style{Attr: own | terminal.AttrReverse},
+
+	Cursor:      Style{Attr: own | terminal.AttrReverse},
+	Button:      Style{Attr: own},
+	ButtonFocus: Style{Attr: own | terminal.AttrReverse},
+	Shadow:      Style{Attr: own | terminal.AttrDim},
+
+	Glyphs: GlyphsUnicode,
 }
 
 // Theme16 uses the ANSI 16 colors alone, in the terminal's own shades, on
 // its own background: the theme for ColorMode16, a text console's
 var Theme16 = Theme{
 	Text:     Style{Attr: own | terminal.AttrBgDefault},
-	Muted:    ansi(color.ANSIBrightBlack, 0),
-	Accent:   ansi(color.ANSICyan, terminal.AttrBold),
-	Selected: Style{Attr: own | terminal.AttrReverse},
-	Input:    Style{Attr: own | terminal.AttrUnderline},
-	Cursor:   Style{Attr: own | terminal.AttrReverse},
-	Error:    ansi(color.ANSIRed, terminal.AttrBold),
+	Muted:    ANSI(color.ANSIBrightBlack, 0),
+	Accent:   ANSI(color.ANSICyan, terminal.AttrBold),
+	Disabled: ANSI(color.ANSIBrightBlack, 0),
+	Error:    ANSI(color.ANSIRed, terminal.AttrBold),
+	Success:  ANSI(color.ANSIGreen, terminal.AttrBold),
+	Warning:  ANSI(color.ANSIYellow, terminal.AttrBold),
 	Border:   Style{Attr: own},
-	Glyphs:   GlyphsUnicode,
+	Focus:    ANSI(color.ANSICyan, 0),
+	Thumb:    Style{Attr: own},
+	Track:    ANSI(color.ANSIBrightBlack, 0),
+
+	Selected: Style{Attr: own | terminal.AttrReverse},
+	Idle:     Style{Attr: own | terminal.AttrReverse | terminal.AttrDim},
+	Input:    Style{Attr: own | terminal.AttrUnderline},
+	Raised:   Style{Attr: own | terminal.AttrBgDefault},
+	Bar:      Style{Attr: own | terminal.AttrReverse},
+
+	Cursor:      Style{Attr: own | terminal.AttrReverse},
+	Button:      Style{Attr: own},
+	ButtonFocus: Style{Attr: own | terminal.AttrReverse},
+	Shadow:      ANSI(color.ANSIBrightBlack, 0).OnANSI(color.ANSIBlack),
+
+	Glyphs: GlyphsUnicode,
 }
 
-// themes are each color mode's theme
-var themes = [...]*Theme{
+// own is the terminal's own foreground
+const own = terminal.AttrFgDefault
+
+// Full is th with all it leaves unset: DefaultTheme for the zero Theme, each
+// unset role the role it is nearest to, the zero Glyphs GlyphsUnicode. A
+// widget draws from it, and so does an app that draws in a theme's roles.
+func (th Theme) Full() Theme {
+	if th == (Theme{}) {
+		th = DefaultTheme
+	}
+	th.Disabled = th.Disabled.or(th.Muted)
+	th.Success = th.Success.or(th.Accent)
+	th.Warning = th.Warning.or(th.Accent)
+	th.Focus = th.Focus.or(th.Accent.colors())
+	th.Thumb = th.Thumb.or(th.Border)
+	th.Track = th.Track.or(th.Border.dim())
+	th.Idle = th.Idle.or(th.Selected)
+	th.Raised = th.Raised.or(th.Text)
+	th.Bar = th.Bar.or(th.Selected)
+	th.Button = th.Button.or(th.Input)
+	th.ButtonFocus = th.ButtonFocus.or(th.Cursor)
+	th.Shadow = th.Shadow.or(th.Muted)
+	if th.Glyphs == (Glyphs{}) {
+		th.Glyphs = GlyphsUnicode
+	}
+	return th
+}
+
+// on is the body text on surface: the surface's own foreground where it
+// names one, else Text's; on no surface, Text as an ink
+func (th *Theme) on(surface Style) Style {
+	switch {
+	case surface.IsZero():
+		return th.Text.ink()
+	case surface.hasFg():
+		return surface
+	}
+	return th.Text.On(surface)
+}
+
+// themes are the themes by name, in the order added
+var themes = []struct {
+	name string
+	th   *Theme
+}{{"default", &DefaultTheme}, {"16", &Theme16}, {"mono", &MonoTheme}}
+
+// tiers are each color mode's theme
+var tiers = [...]*Theme{
 	terminal.ColorMode256:       &DefaultTheme,
 	terminal.ColorModeTrueColor: &DefaultTheme,
 	terminal.ColorMode16:        &Theme16,
@@ -92,16 +228,45 @@ var themes = [...]*Theme{
 // ThemeFor returns the theme for a color mode: DefaultTheme with 256 colors
 // or more, Theme16 with 16, MonoTheme with none
 func ThemeFor(mode terminal.ColorMode) Theme {
-	if int(mode) < len(themes) {
-		return *themes[mode]
+	if int(mode) < len(tiers) {
+		return *tiers[mode]
 	}
 	return DefaultTheme
 }
 
-// own is the terminal's own foreground
-const own = terminal.AttrFgDefault
+// Themes ranges over the named themes in the order added: "default", "16"
+// and "mono", then AddTheme's
+func Themes() iter.Seq2[string, Theme] {
+	return func(yield func(string, Theme) bool) {
+		for _, t := range themes {
+			if !yield(t.name, *t.th) {
+				return
+			}
+		}
+	}
+}
 
-// ansi is a foreground of the ANSI 16, in the terminal's shade of it
-func ansi(i uint8, attr terminal.Attr) Style {
-	return Style{Fg: color.RGB{R: i}, Attr: terminal.AttrFg256 | attr}
+// ThemeNamed returns the theme added under name
+func ThemeNamed(name string) (Theme, bool) {
+	for _, t := range themes {
+		if t.name == name {
+			return *t.th, true
+		}
+	}
+	return Theme{}, false
+}
+
+// AddTheme adds th under name, in place of one of that name. The names are
+// the package's own: add before a goroutine draws by them.
+func AddTheme(name string, th Theme) {
+	for i := range themes {
+		if themes[i].name == name {
+			themes[i].th = &th
+			return
+		}
+	}
+	themes = append(themes, struct {
+		name string
+		th   *Theme
+	}{name, &th})
 }

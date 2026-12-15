@@ -1,32 +1,31 @@
 package tui
 
-import (
-	"cmp"
-
-	"github.com/lixenwraith/color"
-	"github.com/lixenwraith/terminal"
-)
+import "cmp"
 
 // BarSection represents one segment of a status bar
 type BarSection struct {
 	Label      string
 	Value      string
-	LabelStyle Style
-	ValueStyle Style
+	LabelStyle Style  // Unset, the theme's Muted
+	ValueStyle Style  // Unset, the bar's text
 	Spans      []Span // Where set, the value in place of Value, each span in its own style
 	Priority   int    // Higher = survives truncation
 }
 
-// width is the cells the section takes: its label, and its spans or its value
-func (s BarSection) width() int {
-	if len(s.Spans) == 0 {
-		return RuneLen(s.Label) + RuneLen(s.Value)
+// width is the cells the section takes: its label, gap cells where a value
+// follows it, and its spans or its value
+func (s BarSection) width(gap int) int {
+	w := RuneLen(s.Value)
+	if len(s.Spans) > 0 {
+		w = 0
+		for _, sp := range s.Spans {
+			w += RuneLen(sp.Text)
+		}
 	}
-	w := RuneLen(s.Label)
-	for _, sp := range s.Spans {
-		w += RuneLen(sp.Text)
+	if s.Label == "" || w == 0 {
+		gap = 0
 	}
-	return w
+	return RuneLen(s.Label) + gap + w
 }
 
 // BarAlign specifies status bar alignment mode
@@ -41,38 +40,31 @@ const (
 
 // BarOpts configures status bar rendering
 type BarOpts struct {
-	Separator string // Between sections, default " │ "
-	SepStyle  Style  // Separator styling
-	Bg        color.RGB
+	Separator string // Between sections; "", the theme's upright line between two spaces
+	SepStyle  Style  // Unset, the theme's Border
 	Align     BarAlign
 	Padding   int // Left/right padding, default 1
+	LabelGap  int // Cells between a section's label and its value
+	Theme     Theme
 }
 
-// DefaultBarOpts returns sensible defaults
-func DefaultBarOpts() BarOpts {
-	return BarOpts{
-		Separator: " │ ",
-		SepStyle:  Style{Fg: color.RGB{R: 80, G: 80, B: 100}},
-		Padding:   1,
-		Align:     BarAlignRight,
-	}
-}
-
-// StatusBar renders horizontal status bar on row y
+// StatusBar renders a horizontal status bar on row y, on its theme's Bar
 func (r Region) StatusBar(y int, sections []BarSection, opts BarOpts) {
 	if y < 0 || y >= r.H || len(sections) == 0 {
 		return
 	}
-	opts.Separator = cmp.Or(opts.Separator, " │ ")
+	th := opts.Theme.Full()
 	opts.Padding = cmp.Or(opts.Padding, 1)
-	r.run(0, y, r.W, ' ', Style{Bg: opts.Bg})
+	body := th.on(th.Bar)
+	onBar := func(s, def Style) Style { return s.or(def).ink().On(th.Bar) }
+	r.run(0, y, r.W, ' ', body)
 
 	// Sections drop, the lowest priority first, until the rest fit
 	dropped := make([]bool, len(sections))
-	sepW := RuneLen(opts.Separator)
+	sepW := sepWidth(opts.Separator)
 	total := -sepW
 	for _, sec := range sections {
-		total += sec.width() + sepW
+		total += sec.width(opts.LabelGap) + sepW
 	}
 	availW := r.W - opts.Padding*2
 	kept := len(sections)
@@ -84,7 +76,7 @@ func (r Region) StatusBar(y int, sections []BarSection, opts BarOpts) {
 			}
 		}
 		dropped[low] = true
-		total -= sections[low].width() + sepW
+		total -= sections[low].width(opts.LabelGap) + sepW
 	}
 
 	x, gap := 0, sepW
@@ -112,40 +104,30 @@ func (r Region) StatusBar(y int, sections []BarSection, opts BarOpts) {
 		}
 		if !first {
 			if opts.Align != BarAlignDistribute {
-				bar.text(x, 0, opts.Separator, onBar(opts.SepStyle))
+				bar.separator(x, 0, opts.Separator, th.Glyphs.Line, onBar(opts.SepStyle, th.Border))
 			}
 			x += gap
 		}
 		first = false
-		x = bar.text(x, 0, sec.Label, onBar(sec.LabelStyle))
+		if at := bar.text(x, 0, sec.Label, onBar(sec.LabelStyle, th.Muted)); at > x {
+			x = at + sec.width(opts.LabelGap) - sec.width(0)
+		}
 		if len(sec.Spans) == 0 {
-			x = bar.text(x, 0, sec.Value, onBar(sec.ValueStyle))
+			x = bar.text(x, 0, sec.Value, onBar(sec.ValueStyle, body))
 			continue
 		}
 		for _, sp := range sec.Spans {
-			x = bar.text(x, 0, sp.Text, onBar(sp.Style))
+			x = bar.text(x, 0, sp.Text, onBar(sp.Style, body))
 		}
 	}
 }
 
-// onBar is s drawn on the bar's background, whatever its own
-func onBar(s Style) Style {
-	return Style{Fg: s.Fg, Attr: s.Attr &^ terminal.AttrBgColor}
-}
-
-// QuickStatusBar renders simple label:value pairs right-aligned
-func (r Region) QuickStatusBar(y int, pairs [][2]string, labelFg, valueFg, bg color.RGB) {
+// QuickStatusBar renders simple label and value pairs right-aligned, a
+// cell between each label and its value
+func (r Region) QuickStatusBar(y int, pairs [][2]string, th Theme) {
 	sections := make([]BarSection, len(pairs))
 	for i, p := range pairs {
-		sections[i] = BarSection{
-			Label:      p[0],
-			Value:      p[1],
-			LabelStyle: Style{Fg: labelFg},
-			ValueStyle: Style{Fg: valueFg},
-		}
+		sections[i] = BarSection{Label: p[0], Value: p[1]}
 	}
-	r.StatusBar(y, sections, BarOpts{
-		Bg:    bg,
-		Align: BarAlignRight,
-	})
+	r.StatusBar(y, sections, BarOpts{LabelGap: 1, Theme: th})
 }

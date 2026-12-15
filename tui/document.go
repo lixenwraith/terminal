@@ -1,5 +1,7 @@
 package tui
 
+import "github.com/lixenwraith/terminal"
+
 // DocKind classifies a document block
 type DocKind uint8
 
@@ -20,20 +22,21 @@ type DocBlock struct {
 // DocOpts configures document layout and rendering
 // Layout-affecting fields must not change between Layout and Doc
 type DocOpts struct {
-	HeaderStyle Style
-	KeyStyle    Style
-	TextStyle   Style
-	RuleStyle   Style
+	HeaderStyle Style    // Unset, the theme's Text in bold
+	KeyStyle    Style    // Unset, the theme's Accent
+	TextStyle   Style    // Unset, the theme's Text on what is beneath
+	RuleStyle   Style    // Unset, the theme's Border
 	Rule        LineType // Header rule; LineNone draws the header alone
-	KeyWidth    int      // Fixed key column, 0 = measured from the entries
-	KeyMaxW     int      // Cap for the measured key column, 0 = 40% of width
-	MinTextW    int      // Text column narrower than this stacks every entry
-	Gap         int      // Columns between key and text, minimum 1
-	Indent      int      // Left indent of section content
-	StackIndent int      // Indent of a stacked description
-	SectionGap  int      // Blank rows before a section header
-	MaxWidth    int      // Document width cap, 0 = region width
-	Center      bool     // Center the document when the cap applies
+	Theme       Theme
+	KeyWidth    int  // Fixed key column, 0 = measured from the entries
+	KeyMaxW     int  // Cap for the measured key column, 0 = 40% of width
+	MinTextW    int  // Text column narrower than this stacks every entry
+	Gap         int  // Columns between key and text, minimum 1
+	Indent      int  // Left indent of section content
+	StackIndent int  // Indent of a stacked description
+	SectionGap  int  // Blank rows before a section header
+	MaxWidth    int  // Document width cap, 0 = region width
+	Center      bool // Center the document when the cap applies
 }
 
 // Row kinds in the flattened document
@@ -174,6 +177,11 @@ func (r Region) Doc(d *DocState, opts DocOpts) {
 		return
 	}
 	d.Viewport.SetDimensions(len(d.rows), r.H)
+	th := opts.Theme.Full()
+	opts.TextStyle = opts.TextStyle.or(th.Text.ink())
+	opts.HeaderStyle = opts.HeaderStyle.or(Style{Fg: opts.TextStyle.Fg, Attr: opts.TextStyle.Attr | terminal.AttrBold})
+	opts.KeyStyle = opts.KeyStyle.or(th.Accent)
+	opts.RuleStyle = opts.RuleStyle.or(th.Border)
 
 	for y := range r.H {
 		i := d.Viewport.Offset + y
@@ -185,7 +193,7 @@ func (r Region) Doc(d *DocState, opts DocOpts) {
 
 		switch row.kind {
 		case docRowSection:
-			r.docSection(y, d.xOff, d.width, row.text, opts)
+			r.docSection(y, d.xOff, d.width, row.text, opts, th.Glyphs.Cut)
 		case docRowKey:
 			r.TextStyled(x, y, row.key, opts.KeyStyle)
 		case docRowEntry:
@@ -198,13 +206,13 @@ func (r Region) Doc(d *DocState, opts DocOpts) {
 }
 
 // docSection draws a full-width rule with the label inset from the left
-func (r Region) docSection(y, x, w int, label string, opts DocOpts) {
+func (r Region) docSection(y, x, w int, label string, opts DocOpts, cut rune) {
 	if opts.Rule == LineNone {
 		r.text(x, y, label, opts.HeaderStyle)
 		return
 	}
 	r.run(x, y, w, opts.Rule.runes()[boxH], opts.RuleStyle)
 	if label != "" {
-		r.title(x+2, y, w-2, label, opts.HeaderStyle)
+		r.title(x+2, y, w-2, label, opts.HeaderStyle, cut)
 	}
 }

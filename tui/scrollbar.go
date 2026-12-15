@@ -1,45 +1,35 @@
 package tui
 
-import (
-	"cmp"
-
-	"github.com/lixenwraith/color"
-	"github.com/lixenwraith/terminal"
-)
+import "cmp"
 
 // ScrollBarOpts configures scrollbar rendering
 type ScrollBarOpts struct {
-	ThumbFg  color.RGB
-	TrackFg  color.RGB
-	Bg       color.RGB // Zero inherits the existing cell background
-	Thumb    rune      // 0 = '█'
-	Track    rune      // 0 = '░'
-	HideIdle bool      // Draw nothing when content fits the viewport
+	Thumb    rune // 0, the theme's
+	Track    rune // 0, the theme's
+	HideIdle bool // Draw nothing when content fits the viewport
+	Theme    Theme
 }
 
-// ScrollBar draws a vertical scrollbar track with thumb in a single color
-func (r Region) ScrollBar(x int, offset, visible, total int, fg color.RGB) {
-	r.ScrollBarStyled(x, offset, visible, total, ScrollBarOpts{ThumbFg: fg, TrackFg: fg})
-}
-
-// ScrollBarStyled draws a vertical scrollbar at column x with explicit styling
-func (r Region) ScrollBarStyled(x int, offset, visible, total int, opts ScrollBarOpts) {
+// ScrollBar draws a vertical scrollbar at column x, its thumb in the theme's
+// Thumb on a track in its Track; ScrollDrag moves it by the mouse
+func (r Region) ScrollBar(x int, offset, visible, total int, opts ScrollBarOpts) {
 	if x < 0 || x >= r.W || r.H < 1 {
 		return
 	}
-	thumb, track := cmp.Or(opts.Thumb, '█'), cmp.Or(opts.Track, '░')
+	th := opts.Theme.Full()
+	thumb, track := cmp.Or(opts.Thumb, th.Glyphs.Thumb), cmp.Or(opts.Track, th.Glyphs.Track)
 	top, h := ScrollThumb(r.H, offset, visible, total)
 	if h == 0 {
 		if opts.HideIdle {
 			return
 		}
-		track = '│'
+		track = th.Glyphs.Line.runes()[boxV]
 	}
 	for y := range r.H {
 		if y >= top && y < top+h {
-			r.CellStyled(x, y, thumb, Style{Fg: opts.ThumbFg, Bg: opts.Bg})
+			r.CellStyled(x, y, thumb, th.Thumb)
 		} else {
-			r.CellStyled(x, y, track, Style{Fg: opts.TrackFg, Bg: opts.Bg, Attr: terminal.AttrDim})
+			r.CellStyled(x, y, track, th.Track)
 		}
 	}
 }
@@ -107,8 +97,8 @@ func scrollOffsetAt(top, trackH, h, visible, total int) int {
 }
 
 // ScrollIndicator draws compact indicator text (Top/Bot/XX%)
-func (r Region) ScrollIndicator(y int, offset, visible, total int, fg color.RGB) {
-	st := Style{Fg: fg, Attr: terminal.AttrDim}
+func (r Region) ScrollIndicator(y int, offset, visible, total int, th Theme) {
+	st := th.Full().Muted
 	switch {
 	case total <= visible || offset <= 0:
 		r.text(r.W-3, y, "Top", st)

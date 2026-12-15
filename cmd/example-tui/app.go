@@ -122,10 +122,6 @@ const (
 	prHexSearch
 )
 
-type rect struct{ x, y, w, h int }
-
-func (r rect) contains(x, y int) bool { return x >= r.x && x < r.x+r.w && y >= r.y && y < r.y+r.h }
-
 type appState struct {
 	term      terminal.Terminal
 	width     int
@@ -153,15 +149,20 @@ type appState struct {
 	pendingG bool
 	clip     []string
 
-	geom struct{ list, parent rect } // last-rendered hit-test rects
+	geom struct{ list, parent tui.Region } // where each was drawn last, for hit tests
 }
 
 func newApp(t terminal.Terminal, cwd string) *appState {
 	w, h := t.Size()
-	return &appState{
+	a := &appState{
 		term: t, width: w, height: h,
 		br: browser{cwd: cwd, marks: map[string]bool{}},
 	}
+	// A terminal short of 256 colors starts in the theme of its tier
+	if mode := t.ColorMode(); mode == terminal.ColorMode16 || mode == terminal.ColorModeNone {
+		a.themeIdx = max(slices.IndexFunc(palettes, func(p palette) bool { return p.th == tui.ThemeFor(mode) }), 0)
+	}
+	return a
 }
 
 // --- filesystem ------------------------------------------------------------
@@ -950,8 +951,8 @@ func (a *appState) handleMouse(ev terminal.Event) {
 		if a.view != viewBrowse || a.overlay != ovNone {
 			return
 		}
-		if a.geom.list.contains(ev.MouseX, ev.MouseY) {
-			idx := a.br.scroll + (ev.MouseY - a.geom.list.y)
+		if a.geom.list.Contains(ev.MouseX, ev.MouseY) {
+			idx := a.br.scroll + (ev.MouseY - a.geom.list.Y)
 			if idx >= 0 && idx < len(a.br.view) {
 				if a.br.cursor == idx {
 					a.opEnter() // click on cursor row = open
@@ -959,13 +960,13 @@ func (a *appState) handleMouse(ev terminal.Event) {
 					a.br.cursor = idx
 				}
 			}
-		} else if a.geom.parent.contains(ev.MouseX, ev.MouseY) {
+		} else if a.geom.parent.Contains(ev.MouseX, ev.MouseY) {
 			a.opParent()
 		}
 	}
 }
 
-func (a *appState) listVisible() int { return a.geom.list.h }
+func (a *appState) listVisible() int { return a.geom.list.H }
 
 // --- misc helpers -----------------------------------------------------------
 

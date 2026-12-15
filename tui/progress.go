@@ -1,10 +1,12 @@
 package tui
 
-import "github.com/lixenwraith/color"
+import "cmp"
 
-// Progress draws horizontal progress bar (0.0-1.0)
-func (r Region) Progress(x, y, w int, pct float64, fg, bg color.RGB) {
-	r.bar(x, y, w, pct, barRunes[BarStyleBlock], Style{Fg: fg, Bg: bg}, Style{Fg: fg, Bg: bg})
+// Progress draws a horizontal progress bar (0.0-1.0) in whole cells, the
+// done part in the theme's Accent color and the rest in its Track
+func (r Region) Progress(x, y, w int, pct float64, th Theme) {
+	th = th.Full()
+	r.bar(x, y, w, pct, [3]rune{th.Glyphs.Fill, 0, th.Glyphs.Rest}, th.Accent.colors(), th.Track)
 }
 
 // unit is f within [0, 1], a NaN 0
@@ -16,8 +18,9 @@ func unit(f float64) float64 {
 }
 
 // bar draws a bar w wide from column x of row y filled to pct (0.0-1.0) in
-// set's runes: full cells in fill, a partial one where half a cell or more
-// is left over, and the rest empty
+// set's runes: full cells in fill and the rest empty. Where half a cell or
+// more is left over it draws one cell more: the set's head, or with none a
+// full one, as a half block beside a shaded track shows a gap.
 func (r Region) bar(x, y, w int, pct float64, set [3]rune, fill, empty Style) {
 	if w <= 0 {
 		return
@@ -28,7 +31,7 @@ func (r Region) bar(x, y, w int, pct float64, set [3]rune, fill, empty Style) {
 	}
 	r.run(x, y, full, set[0], fill)
 	if full < w && float64(w)*unit(pct)-float64(full) >= 0.5 {
-		r.CellStyled(x+full, y, set[1], fill)
+		r.CellStyled(x+full, y, cmp.Or(set[1], set[0]), fill)
 		full++
 	}
 	r.run(x+full, y, w-full, set[2], empty)
@@ -40,36 +43,38 @@ func (r Region) percent(x, y, w, pct int, st Style) {
 	r.CellStyled(x+w-1, y, '%', st)
 }
 
-// ProgressV draws vertical progress bar (fills bottom-up)
-func (r Region) ProgressV(x, y, h int, pct float64, fg, bg color.RGB) {
+// ProgressV draws a vertical progress bar, filled from the bottom up
+func (r Region) ProgressV(x, y, h int, pct float64, th Theme) {
 	if h <= 0 {
 		return
 	}
-	set, st := barRunes[BarStyleBlock], Style{Fg: fg, Bg: bg}
+	th = th.Full()
 	full := h
 	if f := float64(h) * unit(pct); f < float64(h) {
 		full = int(f)
 	}
 	for i := max(-y, 0); i < h && y+i < r.H; i++ { // the rows in the region alone
-		ch := set[2]
+		ch, st := th.Glyphs.Rest, th.Track
 		if h-1-i < full {
-			ch = set[0]
+			ch, st = th.Glyphs.Fill, th.Accent.colors()
 		}
 		r.CellStyled(x, y+i, ch, st)
 	}
 }
 
-// Spinner draws spinner character based on frame counter
-func (r Region) Spinner(x, y int, frame int, fg color.RGB) {
-	r.CellStyled(x, y, SpinnerBraille.frame(frame), Style{Fg: fg})
+// Spinner draws the theme's spinner at its frame
+func (r Region) Spinner(x, y int, frame int, th Theme) {
+	th = th.Full()
+	r.CellStyled(x, y, th.Glyphs.Spinner.frame(frame), th.Accent.colors())
 }
 
 // Gauge draws labeled gauge with percentage, as "[████░░░░]  75%", the
 // percent left out where the width leaves the bar under a cell
-func (r Region) Gauge(x, y, w int, value, total int, fg, bg color.RGB) {
+func (r Region) Gauge(x, y, w int, value, total int, th Theme) {
 	if w < 3 {
 		return
 	}
+	th = th.Full()
 	var pct float64
 	if total > 0 {
 		pct = unit(float64(value) / float64(total))
@@ -78,11 +83,10 @@ func (r Region) Gauge(x, y, w int, value, total int, fg, bg color.RGB) {
 	if barW < 1 {
 		barW = w - 2
 	}
-	st := Style{Fg: fg, Bg: bg}
-	r.CellStyled(x, y, '[', st)
-	r.Progress(x+1, y, barW, pct, fg, bg)
-	r.CellStyled(x+1+barW, y, ']', st)
+	r.CellStyled(x, y, '[', th.Muted)
+	r.Progress(x+1, y, barW, pct, th)
+	r.CellStyled(x+1+barW, y, ']', th.Muted)
 	if barW == w-7 {
-		r.percent(x+2+barW, y, 5, int(pct*100), st)
+		r.percent(x+2+barW, y, 5, int(pct*100), th.Text.ink())
 	}
 }

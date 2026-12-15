@@ -67,11 +67,10 @@ func (r Region) at(x, y int) *terminal.Cell {
 	return &r.Cells[i]
 }
 
-// Cell sets a single cell with bounds checking.
-// A zero-value bg (color.RGB{}) with no Bg color bits in attr is
-// transparent: the existing cell's background is preserved, bits and all.
-// Establish a base background first (Fill, or pre-initialized cell buffer).
-// For a literal black background use CellOpaque or Fill(color.RGB{}).
+// Cell sets a single cell with bounds checking. A zero bg with no Bg color
+// bits in attr is none: the cell keeps its background, bits and all, so a
+// base comes first (Fill, or a buffer set beforehand). Black as a background
+// is CellOpaque's, Fill's, or a Style made Opaque.
 func (r Region) Cell(x, y int, ch rune, fg, bg color.RGB, attr terminal.Attr) {
 	if c := r.at(x, y); c != nil {
 		Style{Fg: fg, Bg: bg, Attr: attr}.put(c, ch)
@@ -90,13 +89,14 @@ func (r Region) CellOpaque(x, y int, ch rune, fg, bg color.RGB, attr terminal.At
 // Opaque by definition: Fill establishes the base layer, so bg is written
 // verbatim (including zero/black) rather than treated as transparent.
 func (r Region) Fill(bg color.RGB) {
-	r.FillStyle(Style{Bg: bg})
+	r.fill(' ', Style{Bg: bg}, true)
 }
 
-// FillStyle fills the region with spaces in s, opaque as Fill is; a theme's
-// Text fills the panel its widgets draw on
+// FillStyle fills the region with spaces in s, a style with no background
+// keeping each cell's: a theme's Text fills the panel its widgets draw on,
+// its Bar a row of that panel
 func (r Region) FillStyle(s Style) {
-	r.fill(' ', s, true)
+	r.rect(' ', s)
 }
 
 // fill writes ch in s over the region: opaque, a row is written once and
@@ -112,13 +112,19 @@ func (r Region) fill(ch rune, s Style, opaque bool) {
 			}
 		case first == nil:
 			for i := range cells {
-				cells[i] = terminal.Cell{Rune: ch, Fg: s.Fg, Bg: s.Bg, Attrs: s.Attr}
+				cells[i] = terminal.Cell{Rune: ch, Fg: s.Fg, Bg: s.Bg, Attrs: s.Attr &^ marks}
 			}
 			first = cells
 		default:
 			copy(cells, first)
 		}
 	}
+}
+
+// Contains reports whether the buffer's cell (x, y) is in the region, as a
+// mouse event's is in the region a widget drew
+func (r Region) Contains(x, y int) bool {
+	return x >= r.X && x < r.X+r.W && y >= r.Y && y < r.Y+r.H
 }
 
 // Bounds returns absolute position and dimensions

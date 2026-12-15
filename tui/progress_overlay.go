@@ -35,7 +35,8 @@ const (
 type SpinnerStyle uint8
 
 const (
-	SpinnerBraille SpinnerStyle = iota // ⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏
+	SpinnerTheme   SpinnerStyle = iota // the theme's Glyphs.Spinner; there, SpinnerBraille
+	SpinnerBraille                     // ⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏
 	SpinnerDots                        // ⣾⣽⣻⢿⡿⣟⣯⣷
 	SpinnerLine                        // |/-\
 	SpinnerBlock                       // ▖▘▝▗
@@ -47,6 +48,7 @@ const (
 
 // spinnerRunes are each SpinnerStyle's frames
 var spinnerRunes = [...][]rune{
+	SpinnerTheme:   []rune("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"),
 	SpinnerBraille: []rune("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"),
 	SpinnerDots:    []rune("⣾⣽⣻⢿⡿⣟⣯⣷"),
 	SpinnerLine:    []rune(`|/-\`),
@@ -75,7 +77,8 @@ func (s SpinnerStyle) frame(n int) rune {
 type BarStyle uint8
 
 const (
-	BarStyleBlock   BarStyle = iota // █░
+	BarStyleTheme   BarStyle = iota // the theme's Fill and Rest
+	BarStyleBlock                   // █░
 	BarStyleShade                   // ▓▒░
 	BarStyleArrow                   // =>-
 	BarStyleDot                     // ●○
@@ -85,16 +88,17 @@ const (
 	BarStyleThick                   // ▰▱
 )
 
-// barRunes are each BarStyle's filled, partial and empty runes
+// barRunes are each BarStyle's filled, head and empty runes, the head 0
+// where the bar ends on a filled cell; BarStyleTheme's are its theme's
 var barRunes = [...][3]rune{
-	BarStyleBlock:   {'█', '▌', '░'},
+	BarStyleBlock:   {'█', 0, '░'},
 	BarStyleShade:   {'▓', '▒', '░'},
 	BarStyleArrow:   {'=', '>', '-'},
 	BarStyleDot:     {'●', '◐', '○'},
-	BarStyleBracket: {'#', '#', ' '},
-	BarStylePipe:    {'=', '=', ' '},
+	BarStyleBracket: {'#', 0, ' '},
+	BarStylePipe:    {'=', 0, ' '},
 	BarStyleThin:    {'━', '╸', '╺'},
-	BarStyleThick:   {'▰', '▰', '▱'},
+	BarStyleThick:   {'▰', 0, '▱'},
 }
 
 // ProgressOverlayOpts configures progress overlay
@@ -112,29 +116,18 @@ type ProgressOverlayOpts struct {
 	Width        int     // Overlay width, 0 = auto
 	Cancelable   bool    // Show cancel hint
 	CancelKey    string  // e.g., "Esc"
-	Fg           color.RGB
-	Bg           color.RGB
-	BarFg        color.RGB
-	BarBg        color.RGB
-	AccentFg     color.RGB // Spinner/highlight color
+	Theme        Theme
 }
 
 // DefaultProgressOpts returns sensible defaults
 func DefaultProgressOpts(title, message string, ptype ProgressType) ProgressOverlayOpts {
 	return ProgressOverlayOpts{
-		Title:        title,
-		Message:      message,
-		Type:         ptype,
-		Style:        ProgressStyleBox,
-		SpinnerStyle: SpinnerBraille,
-		BarStyle:     BarStyleBlock,
-		ShowPercent:  true,
-		Width:        40,
-		Fg:           color.RGB{R: 220, G: 220, B: 220},
-		Bg:           color.RGB{R: 30, G: 30, B: 40},
-		BarFg:        color.RGB{R: 80, G: 160, B: 255},
-		BarBg:        color.RGB{R: 50, G: 50, B: 60},
-		AccentFg:     color.RGB{R: 100, G: 200, B: 255},
+		Title:       title,
+		Message:     message,
+		Type:        ptype,
+		Style:       ProgressStyleBox,
+		ShowPercent: true,
+		Width:       40,
 	}
 }
 
@@ -148,34 +141,36 @@ var progressTypes = [...]struct{ spins, percent bool }{
 	ProgressDots:          {spins: true},
 }
 
-// progressFrames are each ProgressStyle's frame, and the colors and bar it
-// puts in place of the opts'
+// progressFrames are each ProgressStyle's frame: its line, the theme's where
+// themed; its shadow; its border in the accent; its bar in BarStyleBlock
 var progressFrames = [...]struct {
-	line          LineType
-	shadow        bool
-	accent, barFg color.RGB // where set
-	block         bool      // the bar drawn in BarStyleBlock
+	line                          LineType
+	themed, shadow, bright, block bool
 }{
-	ProgressStyleMinimal: {line: LineNone},
-	ProgressStyleBox:     {line: LineSingle},
+	ProgressStyleMinimal: {},
+	ProgressStyleBox:     {themed: true},
 	ProgressStyleDouble:  {line: LineDouble},
 	ProgressStyleRounded: {line: LineRounded},
-	ProgressStyleShadow:  {line: LineSingle, shadow: true},
-	ProgressStyleNeon:    {line: LineDouble, accent: color.RGB{G: 255, B: 200}, barFg: color.RGB{R: 255, B: 255}},
+	ProgressStyleShadow:  {themed: true, shadow: true},
+	ProgressStyleNeon:    {line: LineDouble, bright: true},
 	ProgressStyleRetro:   {line: LineHeavy, block: true},
 }
 
-// ProgressOverlay renders centered progress overlay
+// ProgressOverlay renders a centered progress overlay on its theme's
+// Raised, its title, spinner and bar in the theme's Accent
 func (r Region) ProgressOverlay(opts ProgressOverlayOpts) Region {
 	if r.W < 10 || r.H < 5 {
 		return Region{}
 	}
+	th := opts.Theme.Full()
+	opts.Theme = th
 	frame := progressFrames[ProgressStyleBox]
 	if int(opts.Style) < len(progressFrames) {
 		frame = progressFrames[opts.Style]
 	}
-	opts.AccentFg = cmp.Or(frame.accent, opts.AccentFg)
-	opts.BarFg = cmp.Or(frame.barFg, opts.BarFg)
+	if frame.themed {
+		frame.line = th.Glyphs.Line
+	}
 	if frame.block {
 		opts.BarStyle = BarStyleBlock
 	}
@@ -191,25 +186,33 @@ func (r Region) ProgressOverlay(opts ProgressOverlayOpts) Region {
 	rows := 1 + boolToInt(!kind.spins && opts.Message != "") + boolToInt(opts.Cancelable)
 	overlay := Center(r, w, min(2+rows, r.H-2))
 	if frame.shadow {
-		r.shadow(overlay, shadowBg)
+		r.shadow(overlay, th.Shadow)
 	}
-	overlay.BoxFilled(frame.line, opts.Fg, opts.Bg)
+	text, accent, border := th.on(th.Raised), th.Accent.On(th.Raised), th.Border.On(th.Raised)
+	if frame.bright {
+		border = accent
+	}
+	overlay.FillStyle(text)
+	overlay.BoxStyle(frame.line, border)
 	if opts.Title != "" {
-		overlay.title((w-min(RuneLen(opts.Title)+2, w-4))/2, 0, w-4, opts.Title, Style{Fg: opts.AccentFg, Bg: opts.Bg, Attr: terminal.AttrBold})
+		overlay.title((w-min(RuneLen(opts.Title)+2, w-4))/2, 0, w-4, opts.Title, accent, th.Glyphs.Cut)
 	}
 
 	content := overlay.Inset(1)
-	text := Style{Fg: opts.Fg, Bg: opts.Bg}
 	y := 0
 	if kind.spins {
 		if content.W > 2 {
-			content.CellStyled(0, y, opts.SpinnerStyle.frame(opts.Frame), Style{Fg: opts.AccentFg, Bg: opts.Bg, Attr: terminal.AttrBold})
+			spin := opts.SpinnerStyle
+			if spin == SpinnerTheme {
+				spin = th.Glyphs.Spinner
+			}
+			content.CellStyled(0, y, spin.frame(opts.Frame), accent)
 		}
-		content.textCut(2, y, content.W-2, opts.Message, text)
+		content.textCut(2, y, content.W-2, opts.Message, text, th.Glyphs.Cut)
 		y++
 	} else {
 		if opts.Message != "" {
-			content.textCut((content.W-min(RuneLen(opts.Message), content.W))/2, y, content.W, opts.Message, text)
+			content.textCut((content.W-min(RuneLen(opts.Message), content.W))/2, y, content.W, opts.Message, text, th.Glyphs.Cut)
 			y++
 		}
 		if y < content.H {
@@ -220,28 +223,30 @@ func (r Region) ProgressOverlay(opts ProgressOverlayOpts) Region {
 
 	if opts.Cancelable && y < content.H {
 		hint := cmp.Or(opts.CancelKey, "Esc") + " to cancel"
-		content.TextCenter(y, hint, color.RGB{R: 120, G: 120, B: 130}, opts.Bg, terminal.AttrDim)
+		content.text((content.W-RuneLen(hint))/2, y, hint, th.Muted.On(th.Raised))
 	}
 	return overlay
 }
 
 // progressBar draws the bar of a determinate, indeterminate or pulse
-// overlay across the region's row, its percent and its ETA after it
+// overlay across the region's row, its percent and its ETA after it;
+// opts.Theme is full
 func (r Region) progressBar(opts ProgressOverlayOpts) {
 	if r.W < 3 || r.H < 1 {
 		return
 	}
+	th := &opts.Theme
 	barW := r.W - 5*boolToInt(opts.ShowPercent)
 	if opts.ShowETA != "" {
 		barW -= RuneLen(opts.ShowETA) + 1
 	}
 	barW = max(barW, 3)
 
-	set := barRunes[BarStyleBlock]
-	if int(opts.BarStyle) < len(barRunes) {
+	set := [3]rune{th.Glyphs.Fill, 0, th.Glyphs.Rest}
+	if opts.BarStyle != BarStyleTheme && int(opts.BarStyle) < len(barRunes) {
 		set = barRunes[opts.BarStyle]
 	}
-	fill, empty := Style{Fg: opts.BarFg, Bg: opts.Bg}, Style{Fg: opts.BarBg, Bg: opts.Bg}
+	fill, empty := th.Accent.colors().On(th.Raised), th.Track.On(th.Raised)
 	pct := unit(opts.Progress)
 	switch opts.Type {
 	case ProgressDeterminate:
@@ -255,18 +260,25 @@ func (r Region) progressBar(opts ProgressOverlayOpts) {
 		r.run(0, 0, barW, set[2], empty)
 		r.run(pos, 0, min(max(barW/4, 2), barW-pos), set[0], fill)
 	case ProgressPulse:
-		// The filled cells brighten to full and dim to half over 20 frames
+		// The filled cells brighten to full and dim to half over 20 frames: a
+		// true color by its shade, a palette's or the terminal's own by Dim
 		phase := (opts.Frame%20 + 20) % 20
-		fill.Fg = color.Scale(opts.BarFg, 1-float64(max(phase-10, 10-phase))/20)
+		level := 1 - float64(max(phase-10, 10-phase))/20
+		switch {
+		case fill.Attr&terminal.AttrFgColor == 0:
+			fill.Fg = color.Scale(fill.Fg, level)
+		case level < 0.75:
+			fill.Attr |= terminal.AttrDim
+		}
 		full := int(float64(barW) * pct)
 		r.run(0, 0, full, set[0], fill)
 		r.run(full, 0, barW-full, set[2], empty)
 	}
 	if opts.ShowPercent {
-		r.percent(barW, 0, 5, int(pct*100), Style{Fg: opts.Fg, Bg: opts.Bg})
+		r.percent(barW, 0, 5, int(pct*100), th.on(th.Raised))
 	}
 	if opts.ShowETA != "" {
-		r.Text(r.W-RuneLen(opts.ShowETA), 0, opts.ShowETA, color.RGB{R: 150, G: 150, B: 160}, opts.Bg, terminal.AttrDim)
+		r.text(r.W-RuneLen(opts.ShowETA), 0, opts.ShowETA, th.Muted.On(th.Raised))
 	}
 }
 

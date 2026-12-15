@@ -303,8 +303,8 @@ colors:
 `38;5;N` after mapping; `ColorMode16` emits `30-37`/`90-97` and
 `40-47`/`100-107`, an RGB or palette color mapped to the nearest ANSI index;
 `ColorModeNone` emits attributes only, so a highlight drawn as a background
-color alone (a list's `CursorBg`) does not show; the `tui` form controls
-mark every selection with a glyph.
+color alone does not show: `tui.ThemeFor` gives the theme of a mode, and its
+theme of this one marks a selection in reverse video or with a glyph.
 
 `DetectColorMode()` reports what the terminal can show from the environment
 (`COLORTERM`, `TERM`): 16 colors on a text console (`TERM` of `linux`,

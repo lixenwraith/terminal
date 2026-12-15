@@ -1,26 +1,6 @@
 package tui
 
-import (
-	"slices"
-
-	"github.com/lixenwraith/color"
-	"github.com/lixenwraith/terminal"
-)
-
-// ExpandIcon chars
-const (
-	IconExpanded  = '▼'
-	IconCollapsed = '▶'
-	IconBullet    = '•'
-)
-
-// ExpandIconRune returns appropriate expand/collapse indicator
-func ExpandIconRune(expanded bool) rune {
-	if expanded {
-		return IconExpanded
-	}
-	return IconCollapsed
-}
+import "slices"
 
 // TreeLineMode specifies connector line rendering
 type TreeLineMode uint8
@@ -32,46 +12,36 @@ const (
 
 // TreeNode represents a node in a hierarchical tree
 type TreeNode struct {
-	Key        string // Unique identifier for expansion state
-	Label      string // Display text
-	Icon       rune   // Custom icon, 0 = auto (▶/▼ for expandable, • for leaf)
-	IconFg     color.RGB
+	Key        string     // Unique identifier for expansion state
+	Label      string     // Display text
+	Icon       rune       // 0, the theme's Folded, Unfolded or Leaf
+	IconStyle  Style      // Unset, the theme's Muted
 	Expandable bool       // Has children
 	Expanded   bool       // Currently expanded
 	Depth      int        // Nesting level (0 = root)
-	Check      CheckState // Optional checkbox, CheckNone to skip
-	CheckFg    color.RGB
-	Style      Style // Text styling
-	Data       any   // Application payload
+	Check      CheckState // CheckHidden draws no box
+	CheckStyle Style      // Unset, the label's color
+	Style      Style      // The label's; unset, the theme's Text
+	Data       any        // Application payload
 
-	Suffix      string    // Secondary text after label (e.g., "(5 files)")
-	SuffixStyle Style     // Styling for suffix, zero = dimmed version of Style
-	Badge       rune      // Icon between checkbox and label (e.g., '★'), 0 = none
-	BadgeFg     color.RGB // Badge color
+	Suffix      string // Secondary text a column after the label (e.g., "(5 files)")
+	SuffixStyle Style  // Unset, the theme's Muted
+	Badge       rune   // Icon between checkbox and label (e.g., '★'), 0 = none
+	BadgeStyle  Style  // Unset, the label's color
 }
 
 // TreeOpts configures tree rendering
 type TreeOpts struct {
-	CursorBg    color.RGB
-	DefaultBg   color.RGB
 	IndentWidth int // Cells per depth, default 2
 	IconWidth   int // Width for icon column, default 2
 	LineMode    TreeLineMode
-	LineFg      color.RGB
+	Idle        bool // The tree is out of focus: its cursor row is the theme's Idle
+	Theme       Theme
 }
 
-// DefaultTreeOpts returns sensible defaults
-func DefaultTreeOpts() TreeOpts {
-	return TreeOpts{
-		IndentWidth: 2,
-		IconWidth:   2,
-		LineMode:    TreeLinesNone,
-		LineFg:      color.RGB{R: 80, G: 80, B: 100},
-	}
-}
-
-// Tree renders hierarchical tree nodes within region, returns number of rows rendered
-// Nodes must be pre-flattened (only visible/expanded nodes included)
+// Tree renders hierarchical tree nodes within region, the cursor's row on
+// the theme's Selected, and returns the number of rows rendered. Nodes must
+// be pre-flattened (only visible/expanded nodes included).
 func (r Region) Tree(nodes []TreeNode, cursor, scroll int, opts TreeOpts) int {
 	if scroll < 0 { // the rows before the first node are blank
 		r, scroll = r.Sub(0, -scroll, r.W, r.H+scroll), 0
@@ -79,6 +49,7 @@ func (r Region) Tree(nodes []TreeNode, cursor, scroll int, opts TreeOpts) int {
 	if r.H < 1 || scroll >= len(nodes) {
 		return 0
 	}
+	th := opts.Theme.Full()
 	indentW, iconW := opts.IndentWidth, opts.IconWidth
 	if indentW < 1 {
 		indentW = 2
@@ -86,10 +57,7 @@ func (r Region) Tree(nodes []TreeNode, cursor, scroll int, opts TreeOpts) int {
 	if iconW < 1 {
 		iconW = 2
 	}
-	lineFg := opts.LineFg
-	if lineFg == (color.RGB{}) {
-		lineFg = DefaultTheme.Border.Fg
-	}
+	line := th.Glyphs.Line.runes()
 
 	end := scroll + min(r.H, len(nodes)-scroll)
 	var more treeMore
@@ -101,77 +69,56 @@ func (r Region) Tree(nodes []TreeNode, cursor, scroll int, opts TreeOpts) int {
 	// from the nodes after it
 	for i := end - 1; i >= scroll; i-- {
 		node, y := &nodes[i], i-scroll
-		bg := opts.DefaultBg
-		if i == cursor {
-			bg = opts.CursorBg
-		}
-		r.run(0, y, r.W, ' ', Style{Bg: bg})
+		surface := th.row(Style{}, i == cursor, opts.Idle)
+		text := th.on(surface)
+		r.run(0, y, r.W, ' ', text)
 
-		lines := Style{Fg: lineFg, Bg: bg}
+		lines := th.Border.On(surface)
 		x := node.Depth * indentW
 		if more != nil && node.Depth > 0 {
 			for d := range node.Depth - 1 {
 				if more.at(d) {
-					r.CellStyled(d*indentW, y, '│', lines)
+					r.CellStyled(d*indentW, y, line[boxV], lines)
 				}
 			}
-			branch := '└'
+			branch := line[boxBL]
 			if more.at(node.Depth) {
-				branch = '├'
+				branch = line[boxV|boxBL]
 			}
 			r.CellStyled(x-indentW, y, branch, lines)
-			r.run(x-indentW+1, y, indentW-1, '─', lines)
+			r.run(x-indentW+1, y, indentW-1, line[boxH], lines)
 		}
 		more.step(node.Depth)
 
-		icon, iconFg := node.Icon, node.IconFg
-		if icon == 0 {
-			icon = IconBullet
-			if node.Expandable {
-				icon = ExpandIconRune(node.Expanded)
-			}
+		icon := node.Icon
+		switch {
+		case icon != 0:
+		case !node.Expandable:
+			icon = th.Glyphs.Leaf
+		case node.Expanded:
+			icon = th.Glyphs.Unfolded
+		default:
+			icon = th.Glyphs.Folded
 		}
-		if iconFg == (color.RGB{}) {
-			iconFg = lineFg
-		}
-		r.CellStyled(x, y, icon, Style{Fg: iconFg, Bg: bg})
+		r.CellStyled(x, y, icon, node.IconStyle.or(th.Muted).over(surface))
 		x += iconW
 
-		// A mark with no color of its own takes the label's, color bits and all
-		fg := Style{Fg: node.Style.Fg, Bg: bg, Attr: node.Style.Attr & terminal.AttrFgColor}
-		if node.Check != CheckNone || node.CheckFg != (color.RGB{}) {
-			st := fg
-			if node.CheckFg != (color.RGB{}) {
-				st = Style{Fg: node.CheckFg, Bg: bg}
-			}
-			r.check(x, y, node.Check, st)
+		// A mark with no style of its own takes the label's color
+		label := node.Style.or(text).over(surface)
+		if node.Check != CheckHidden {
+			r.check(x, y, node.Check, node.CheckStyle.or(label.colors()).over(surface))
 			x += 4
 		}
 		if node.Badge != 0 {
-			st := fg
-			if node.BadgeFg != (color.RGB{}) {
-				st = Style{Fg: node.BadgeFg, Bg: bg}
-			}
-			r.CellStyled(x, y, node.Badge, st)
+			r.CellStyled(x, y, node.Badge, node.BadgeStyle.or(label.colors()).over(surface))
 			x += 2
 		}
 
-		// The label keeps its room before the suffix, a column short of the edge;
-		// with no background of its own it shows the row's
+		// The label keeps its room before the suffix, a column short of the edge
 		avail, labelW := r.W-x-1, RuneLen(node.Label)
-		x = r.textCut(x, y, avail, node.Label, node.Style)
-		if node.Suffix != "" && labelW <= avail {
-			// By default a true color at half, a palette or the terminal's own color dimmed
-			suffix := node.SuffixStyle
-			if suffix.Fg == (color.RGB{}) && suffix.Attr&terminal.AttrFgColor == 0 {
-				fg := node.Style
-				if fg.Attr&terminal.AttrFgColor == 0 {
-					suffix.Fg = color.RGB{R: fg.Fg.R / 2, G: fg.Fg.G / 2, B: fg.Fg.B / 2}
-				} else {
-					suffix.Fg, suffix.Attr = fg.Fg, suffix.Attr|fg.Attr&terminal.AttrFgColor|terminal.AttrDim
-				}
-			}
-			r.textCut(x, y, avail-labelW, node.Suffix, suffix)
+		x = r.textCut(x, y, avail, node.Label, label, th.Glyphs.Cut)
+		if node.Suffix != "" && labelW < avail {
+			r.textCut(x+1, y, avail-labelW-1, node.Suffix, node.SuffixStyle.or(th.Muted).over(surface), th.Glyphs.Cut)
 		}
 	}
 	return end - scroll

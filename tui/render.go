@@ -39,7 +39,7 @@ func (r Region) run(x, y, n int, ch rune, s Style) {
 // rect draws ch in s over the whole region, a transparent s keeping each
 // cell's background
 func (r Region) rect(ch rune, s Style) {
-	r.fill(ch, s, s.Bg != (color.RGB{}) || s.Attr&terminal.AttrBgColor != 0)
+	r.fill(ch, s, s.hasBg())
 }
 
 // text draws s from column x of row y, cut at the region's edge, and returns
@@ -60,9 +60,9 @@ func (r Region) text(x, y int, s string, st Style) int {
 }
 
 // textCut draws s from column x of row y within w columns, its last rune
-// shown '…' where s is longer, as Truncate cuts it, and returns the column
-// after what it drew
-func (r Region) textCut(x, y, w int, s string, st Style) int {
+// shown as cut where s is longer, as Truncate cuts it with '…', and returns
+// the column after what it drew
+func (r Region) textCut(x, y, w int, s string, st Style, cut rune) int {
 	end := past(x, w)
 	cells, at := r.span(y, x, end)
 	for k, ch := range s {
@@ -71,7 +71,7 @@ func (r Region) textCut(x, y, w int, s string, st Style) int {
 		}
 		if x == end-1 {
 			if _, n := utf8.DecodeRuneInString(s[k:]); k+n < len(s) {
-				ch = '…'
+				ch = cut
 			}
 		}
 		if i := x - at; i >= 0 && i < len(cells) {
@@ -135,8 +135,13 @@ var alignShift = [...]int{AlignLeft: 0, AlignRight: 2, AlignCenter: 1}
 // shorter, and where it is longer cut with '…' as Truncate cuts it, without
 // building a string; it returns the column after what it drew
 func (r Region) TextFit(x, y, w int, s string, a Align, style Style) int {
+	return r.textFit(x, y, w, s, a, style, '…')
+}
+
+// textFit is TextFit with the cut's rune, a theme's for its widgets
+func (r Region) textFit(x, y, w int, s string, a Align, style Style, cut rune) int {
 	if a == AlignLeft {
-		return r.textCut(x, y, w, s, style)
+		return r.textCut(x, y, w, s, style, cut)
 	}
 	n := 0 // s's width, counted no further than w
 	for range s {
@@ -148,7 +153,7 @@ func (r Region) TextFit(x, y, w int, s string, a Align, style Style) int {
 	if spare := w - n; int(a) < len(alignShift) {
 		x += spare/2*alignShift[a] + spare%2*alignShift[a]/2 // spare*shift/2, as wide as w can be
 	}
-	return r.textCut(x, y, n, s, style)
+	return r.textCut(x, y, n, s, style, cut)
 }
 
 // Spans renders spans one after another from x, each in its own style, cut at

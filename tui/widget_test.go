@@ -2,11 +2,13 @@ package tui
 
 import (
 	"fmt"
+	"reflect"
 	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/lixenwraith/color"
 	"github.com/lixenwraith/terminal"
@@ -547,7 +549,7 @@ func TestLabelsKeepTheirRunesTogether(t *testing.T) {
 	}{
 		{"pane", 1, func(r Region) { r.Pane(PaneOpts{Title: s}) }},
 		{"modal", 2, func(r Region) { r.Modal(ModalOpts{Title: s, Hint: s}) }},
-		{"divider", 1, func(r Region) { r.Divider(0, s, LineSingle, color.RGB{}) }},
+		{"divider", 1, func(r Region) { r.Divider(0, s, LineSingle, Style{}) }},
 		{"tabs", 2, func(r Region) { r.TabBar(0, []string{s, s}, 0, DefaultTabBarOpts()) }},
 		{"table", 2, func(r Region) { r.Table([]string{s}, [][]string{{s}}, TableOpts{}) }},
 		{"form", 1, func(r Region) { r.Form(NewFormState(s), FormOpts{}) }},
@@ -576,7 +578,7 @@ func TestSpansDrawEachInItsOwnStyle(t *testing.T) {
 	r := canvas(6, 1, DefaultTheme)
 	red, blue, bg := color.RGB{R: 200}, color.RGB{B: 200}, color.RGB{G: 50}
 	spans := []Span{{Text: "ab", Style: Style{Fg: red}}, {Text: "cdefg", Style: Style{Fg: blue, Attr: terminal.AttrBold}}}
-	r.List([]ListItem{{Spans: spans, Bg: bg}}, -1, 0, ListOpts{IconWidth: 1})
+	r.List([]ListItem{{Spans: spans, RowStyle: Style{Bg: bg}}}, -1, 0, ListOpts{IconWidth: 1})
 	if got := row(r, 0); got != " abcde" {
 		t.Fatalf("row %q", got)
 	}
@@ -637,7 +639,7 @@ func TestModalHintGivesWayToTitle(t *testing.T) {
 func TestBoxFilledFillsUnderItsBorder(t *testing.T) {
 	r := canvas(6, 3, DefaultTheme)
 	bg := color.RGB{R: 1, G: 2, B: 3}
-	r.BoxFilled(LineSingle, color.RGB{R: 9}, bg)
+	r.BoxFilled(LineSingle, Style{Fg: color.RGB{R: 9}, Bg: bg})
 	for i, c := range r.Cells {
 		if c.Bg != bg {
 			t.Fatalf("cell %d on %v", i, c.Bg)
@@ -649,29 +651,30 @@ func TestBoxFilledFillsUnderItsBorder(t *testing.T) {
 // tell, though only the rows above them are drawn
 func TestTreeEndsABranchAtItsLastSibling(t *testing.T) {
 	nodes := []TreeNode{{Label: "a"}, {Label: "b", Depth: 1}, {Label: "c", Depth: 2}, {Label: "d", Depth: 1}, {Label: "e"}}
-	opts := DefaultTreeOpts()
-	opts.LineMode = TreeLinesSimple
 	r := canvas(12, 3, MonoTheme)
-	r.Tree(nodes, -1, 0, opts)
+	r.Tree(nodes, -1, 0, TreeOpts{LineMode: TreeLinesSimple, Theme: MonoTheme})
 	if got := [3]string{row(r, 0), row(r, 1), row(r, 2)}; got != [3]string{"• a", "├─• b", "│ └─• c"} {
 		t.Fatalf("%q", got)
 	}
 }
 
-// A separator dimmed beside a palette color stays a palette color
-func TestTableSeparatorKeepsItsColorKind(t *testing.T) {
-	r := canvas(9, 2, Theme16)
-	r.Table([]string{"a", "b"}, [][]string{{"1", "2"}}, TableOpts{RowStyle: Theme16.Muted, ColSeparator: '|', RowSeparator: LineNone})
-	if c := r.Cells[r.W+1]; c.Rune != '|' || c.Fg != Theme16.Muted.Fg || c.Attrs&terminal.AttrFg256 == 0 {
-		t.Fatalf("separator %q %v %x", c.Rune, c.Fg, c.Attrs)
+// A table's column separator is in its theme's Border, color kind and all
+func TestTableSeparatorIsItsThemesBorder(t *testing.T) {
+	for _, th := range []Theme{DefaultTheme, Theme16} {
+		r := canvas(9, 2, th)
+		r.Table([]string{"a", "b"}, [][]string{{"1", "2"}}, TableOpts{ColSeparator: '|', Theme: th})
+		if c, b := r.Cells[r.W+1], th.Border; c.Rune != '|' || c.Fg != b.Fg || c.Attrs&terminal.AttrFgColor != b.Attr&terminal.AttrFgColor {
+			t.Errorf("separator %q %v %x, border %+v", c.Rune, c.Fg, c.Attrs, b)
+		}
 	}
 }
 
 // A status bar's sections are drawn on its background, whatever their own
 func TestStatusBarSectionsDrawOnItsBackground(t *testing.T) {
 	r := canvas(20, 1, MonoTheme)
-	bg := color.RGB{R: 1, G: 2, B: 3}
-	r.StatusBar(0, []BarSection{{Label: "k ", Value: "v", LabelStyle: MonoTheme.Text, ValueStyle: MonoTheme.Muted}}, BarOpts{Bg: bg, Align: BarAlignLeft})
+	bg, th := color.RGB{R: 1, G: 2, B: 3}, MonoTheme
+	th.Bar = Style{Bg: bg}
+	r.StatusBar(0, []BarSection{{Label: "k ", Value: "v", LabelStyle: MonoTheme.Text, ValueStyle: MonoTheme.Muted}}, BarOpts{Align: BarAlignLeft, Theme: th})
 	for x, c := range r.Cells {
 		if c.Bg != bg || c.Attrs&terminal.AttrBgColor != 0 {
 			t.Fatalf("column %d on %v %x", x, c.Bg, c.Attrs)
@@ -728,8 +731,382 @@ func TestFieldClipsAtTheBufferEdge(t *testing.T) {
 	for _, c := range cells {
 		got.WriteRune(c.Rune)
 	}
-	if got.String() != "defgh   " || cells[2].Bg != DefaultTextFieldStyle().CursorBg {
+	if got.String() != "defgh   " || cells[2].Bg != DefaultTheme.Cursor.Bg {
 		t.Fatalf("%q, cursor on %q", got.String(), cells[2].Rune)
+	}
+}
+
+// widgets draws each themed widget in th, every state of it that takes a
+// role of its own, with no glyph or line but the theme's
+func widgets(th Theme) map[string]func(Region) {
+	options := NewOptionListState([]Option{{Name: "file", Hint: "rotating files", Key: 'f'}, {Name: "tcp", Key: 't'}})
+	field := NewTextFieldState("a value longer than its box is wide, so it scrolls")
+	field.Cursor = 40
+	editor := NewEditorState("one\ntwo, a line longer than the editor is wide by a good few columns\nthree")
+	editor.CursorLine, editor.CursorCol = 1, 60
+	form := NewFormState("name", "port")
+	doc, blocks := NewDocState(), []DocBlock{{Kind: DocSection, Text: "Keys"}, {Kind: DocEntry, Key: "q", Text: "quit"}, {Kind: DocPara, Text: "prose"}}
+	items := []ListItem{{Icon: '*', Check: CheckFull, Text: "a row longer than the list is wide, so its end is cut"}, {Text: "b"}}
+	nodes := []TreeNode{{Label: "a", Expandable: true, Expanded: true, Suffix: "(2)"}, {Label: "b", Depth: 1, Check: CheckPartial, Badge: '!'}, {Label: "c", Depth: 1, Expandable: true}}
+	sections := []BarSection{{Label: "mode", Value: "NORMAL"}, {Label: "pos", Spans: []Span{{Text: "1"}, {Text: ":4"}}}}
+	draws := map[string]func(Region){
+		"pane": func(r Region) { r.Pane(PaneOpts{Title: "pane", Theme: th}) },
+		"pane in focus": func(r Region) {
+			r.Pane(PaneOpts{Title: "a title longer than the pane is wide, so it is cut", Focused: true, Theme: th})
+		},
+		"titled":       func(r Region) { r.TitledPane("titled", false, th) },
+		"titled focus": func(r Region) { r.TitledPane("titled", true, th) },
+		"frame":        func(r Region) { r.Frame("frame", th) },
+		"rule":         func(r Region) { r.Rule(0, "rule", "hint", th) },
+		"modal":        func(r Region) { r.Modal(ModalOpts{Title: "modal", Hint: "esc", Theme: th}) },
+		"list":         func(r Region) { r.List(items, 0, 0, ListOpts{Theme: th}) },
+		"list idle":    func(r Region) { r.List(items, 1, 0, ListOpts{Idle: true, Theme: th}) },
+		"checkbox":     func(r Region) { r.Checkbox(0, 0, CheckPlus, th) },
+		"tree":         func(r Region) { r.Tree(nodes, 1, 0, TreeOpts{LineMode: TreeLinesSimple, Theme: th}) },
+		"tree idle":    func(r Region) { r.Tree(nodes, 2, 0, TreeOpts{Idle: true, Theme: th}) },
+		"table": func(r Region) {
+			r.Table([]string{"a", "b"}, [][]string{{"1", "a cell longer than its column"}, {"2", ""}}, TableOpts{Theme: th})
+		},
+		"status bar":  func(r Region) { r.StatusBar(0, sections, BarOpts{Theme: th}) },
+		"quick bar":   func(r Region) { r.QuickStatusBar(0, [][2]string{{"Ln", "12"}, {"Col", "4"}}, th) },
+		"tabs":        func(r Region) { r.TabBar(0, []string{"one", "two"}, 1, TabBarOpts{Padding: 1, Theme: th}) },
+		"text field":  func(r Region) { r.TextField(field, TextFieldOpts{Prefix: "> ", Focused: true, Theme: th}) },
+		"empty field": func(r Region) { r.TextField(NewTextFieldState(""), TextFieldOpts{Placeholder: "type", Theme: th}) },
+		"editor":      func(r Region) { r.Editor(editor, EditorOpts{LineNumbers: true, Focused: true, Theme: th}) },
+		"form":        func(r Region) { r.Form(form, FormOpts{Theme: th}) },
+		"field": func(r Region) {
+			r.Field(0, 8, Field{Label: "port", Required: true, Help: "help", Error: "bad"}, true, th)
+		},
+		"text input":    func(r Region) { r.TextInput(field, "type", true, th) },
+		"group":         func(r Region) { r.Group(0, "tls", "off", false, true, th) },
+		"radio":         func(r Region) { r.Radio(0, 0, []string{"raw", "txt"}, 1, th) },
+		"toggle":        func(r Region) { r.Toggle(0, 0, true, th) },
+		"option list":   func(r Region) { r.OptionList(options, th) },
+		"button":        func(r Region) { r.Button(0, 0, "OK", ButtonOpts{Theme: th}) },
+		"button focus":  func(r Region) { r.Button(0, 0, "OK", ButtonOpts{Focused: true, Theme: th}) },
+		"button off":    func(r Region) { r.Button(0, 0, "OK", ButtonOpts{Disabled: true, Theme: th}) },
+		"button danger": func(r Region) { r.Button(0, 0, "Delete", ButtonOpts{Focused: true, Danger: true, Theme: th}) },
+		"confirm": func(r Region) {
+			r.ConfirmDialog(NewConfirmState(true), ConfirmOpts{Title: "Delete", Message: "Sure?", Theme: th})
+		},
+		"confirm danger": func(r Region) {
+			r.ConfirmDialog(NewConfirmState(true), ConfirmOpts{Title: "Delete", Message: "Sure?", Destructive: true, Theme: th})
+		},
+		"alert":       func(r Region) { r.AlertDialog(AlertOpts{Title: "Note", Message: "Done", Theme: th}) },
+		"scroll bar":  func(r Region) { r.ScrollBar(0, 2, 4, 16, ScrollBarOpts{Theme: th}) },
+		"scroll idle": func(r Region) { r.ScrollBar(0, 0, 4, 4, ScrollBarOpts{Theme: th}) },
+		"scroll mark": func(r Region) { r.ScrollIndicator(0, 2, 4, 16, th) },
+		"progress":    func(r Region) { r.Progress(0, 0, 20, 0.33, th) },
+		"progress up": func(r Region) { r.ProgressV(0, 0, 6, 0.5, th) },
+		"spinner":     func(r Region) { r.Spinner(0, 0, 3, th) },
+		"gauge":       func(r Region) { r.Gauge(0, 0, 20, 3, 4, th) },
+		"sparkline":   func(r Region) { r.Sparkline(0, 0, 8, []float64{1, 2, 3}, SparklineOpts{Theme: th}) },
+		"doc": func(r Region) {
+			opts := DocOpts{Theme: th}
+			doc.Layout(blocks, r.W, opts)
+			r.Doc(doc, opts)
+		},
+	}
+	for s := range ToastSeverity(4) {
+		for _, style := range []ToastStyle{ToastStyleBar, ToastStyleShadow} {
+			draws[fmt.Sprint("toast ", s, style)] = func(r Region) {
+				o := DefaultToastOpts("saved", s)
+				o.Style, o.Position, o.Theme = style, ToastCenter, th
+				r.Toast(o)
+			}
+		}
+	}
+	for _, typ := range []ProgressType{ProgressSpinner, ProgressDeterminate, ProgressIndeterminate, ProgressPulse} {
+		for _, style := range []ProgressStyle{ProgressStyleBox, ProgressStyleShadow} {
+			draws[fmt.Sprint("overlay ", typ, style)] = func(r Region) {
+				o := DefaultProgressOpts("Indexing", "scanning", typ)
+				o.Style, o.Progress, o.Frame, o.ShowETA, o.Cancelable, o.Theme = style, 0.4, 10, "3s", true, th
+				r.ProgressOverlay(o)
+			}
+		}
+	}
+	return draws
+}
+
+// A theme reaches every widget: under a theme of its own colors no cell
+// takes a color the theme does not name, under Theme16 none but the ANSI 16
+// and the terminal's own, and under MonoTheme the terminal's own alone
+func TestEveryWidgetDrawsItsThemesColors(t *testing.T) {
+	mine, fgs, bgs := DefaultTheme, map[color.RGB]bool{}, map[color.RGB]bool{}
+	roles := reflect.ValueOf(&mine).Elem()
+	for i := range roles.NumField() {
+		s, ok := roles.Field(i).Addr().Interface().(*Style)
+		if !ok {
+			continue
+		}
+		if s.Fg != (color.RGB{}) {
+			s.Fg = color.RGB{R: uint8(100 + i), G: 1}
+			fgs[s.Fg] = true
+		}
+		if s.Bg != (color.RGB{}) {
+			s.Bg = color.RGB{R: uint8(100 + i), G: 2}
+			bgs[s.Bg] = true
+		}
+	}
+	palette := func(c color.RGB, attr, index, own terminal.Attr) bool {
+		return attr&own != 0 || attr&index != 0 && c.R < 16
+	}
+	for name, c := range map[string]struct {
+		th Theme
+		ok func(terminal.Cell) bool
+	}{
+		"own colors": {mine, func(c terminal.Cell) bool {
+			return c.Attrs&(terminal.AttrFgColor|terminal.AttrBgColor) == 0 && bgs[c.Bg] && (fgs[c.Fg] || c.Rune == ' ' && c.Attrs&terminal.AttrReverse == 0)
+		}},
+		"16 colors": {Theme16, func(c terminal.Cell) bool {
+			return palette(c.Fg, c.Attrs, terminal.AttrFg256, terminal.AttrFgDefault) && palette(c.Bg, c.Attrs, terminal.AttrBg256, terminal.AttrBgDefault)
+		}},
+		"mono": {MonoTheme, func(c terminal.Cell) bool {
+			return c.Attrs&(terminal.AttrFgColor|terminal.AttrBgColor) == terminal.AttrFgDefault|terminal.AttrBgDefault
+		}},
+	} {
+		for widget, draw := range widgets(c.th) {
+			r := canvas(40, 8, c.th)
+			draw(r)
+			for i, cell := range r.Cells {
+				if !c.ok(cell) || cell.Attrs&marks != 0 {
+					t.Errorf("%s, %s: cell %d,%d %q fg %v bg %v attrs %x", name, widget, i%r.W, i/r.W, cell.Rune, cell.Fg, cell.Bg, cell.Attrs)
+					break
+				}
+			}
+		}
+	}
+}
+
+// A theme's glyphs reach every widget: with GlyphsASCII none draws a rune
+// outside ASCII, a sparkline's blocks aside
+func TestEveryWidgetDrawsItsThemesGlyphs(t *testing.T) {
+	th := MonoTheme
+	th.Glyphs = GlyphsASCII
+	for widget, draw := range widgets(th) {
+		if widget == "sparkline" {
+			continue
+		}
+		r := canvas(40, 8, th)
+		draw(r)
+		for y := range r.H {
+			if i := strings.IndexFunc(row(r, y), func(ch rune) bool { return ch > unicode.MaxASCII }); i >= 0 {
+				t.Errorf("%s: row %d %q", widget, y, row(r, y))
+			}
+		}
+	}
+}
+
+// A background is none, a color or the terminal's own, in a cell and in a
+// fill alike: none keeps the cell's, Opaque draws a zero Bg black, and
+// Transparent is set, so no role stands in for it
+func TestABackgroundIsNoneAColorOrTheTerminalsOwn(t *testing.T) {
+	under, red := color.RGB{R: 7, G: 8, B: 9}, Style{Fg: color.RGB{R: 200}}
+	for name, c := range map[string]struct {
+		s    Style
+		bg   color.RGB
+		attr terminal.Attr
+	}{
+		"none":        {red, under, 0},
+		"black":       {red.Opaque(), color.RGB{}, 0},
+		"transparent": {Style{Bg: under}.Transparent(), under, 0},
+		"own":         {Style{Attr: terminal.AttrBgDefault}, color.RGB{}, terminal.AttrBgDefault},
+	} {
+		r := canvas(2, 1, Theme{Text: Style{Bg: under}})
+		r.CellStyled(0, 0, 'x', c.s)
+		r.Sub(1, 0, 1, 1).FillStyle(c.s)
+		for _, got := range r.Cells {
+			if got.Bg != c.bg || got.Attrs != c.attr {
+				t.Errorf("%s: %q on %v with %x", name, got.Rune, got.Bg, got.Attrs)
+			}
+		}
+	}
+	base := canvas(1, 1, Theme{Text: Style{Bg: under}})
+	if base.Fill(color.RGB{}); base.Cells[0].Bg != (color.RGB{}) {
+		t.Error("Fill writes its color as it reads, black among them")
+	}
+	if (Style{}).or(red) != red || (Style{}).Transparent().or(red) == red || (Style{}).Opaque().or(red) == red {
+		t.Error("an unset style takes the role, a transparent or a black one does not")
+	}
+}
+
+// The zero LineType is none: a pane, always framed, draws its theme's line
+// for it, and a text field, framed when asked, draws no border
+func TestTheZeroLineIsNone(t *testing.T) {
+	th := MonoTheme
+	th.Glyphs.Line = LineDouble
+	r := canvas(8, 3, th)
+	r.Pane(PaneOpts{Theme: th})
+	if got := row(r, 0); LineType(0) != LineNone || got != "╔══════╗" {
+		t.Errorf("pane %q", got)
+	}
+	f := canvas(8, 1, th)
+	if f.TextField(NewTextFieldState("ab"), TextFieldOpts{Theme: th}); row(f, 0) != "ab" {
+		t.Errorf("field %q", row(f, 0))
+	}
+}
+
+// A role left unset draws as the role nearest it, and the zero Theme is
+// DefaultTheme
+func TestAnUnsetRoleIsItsNearest(t *testing.T) {
+	if (Theme{}).Full() != DefaultTheme {
+		t.Error("the zero theme")
+	}
+	th := Theme{Text: Style{Fg: color.RGB{R: 1}}, Muted: Style{Fg: color.RGB{R: 2}}, Accent: Style{Fg: color.RGB{R: 3}, Attr: terminal.AttrBold},
+		Border: Style{Fg: color.RGB{R: 4}}, Selected: Style{Bg: color.RGB{R: 5}}, Input: Style{Bg: color.RGB{R: 6}}, Cursor: Style{Bg: color.RGB{R: 7}}}
+	f := th.Full()
+	for role, c := range map[string][2]Style{
+		"Disabled": {f.Disabled, th.Muted}, "Success": {f.Success, th.Accent}, "Warning": {f.Warning, th.Accent},
+		"Focus": {f.Focus, Style{Fg: th.Accent.Fg}}, "Thumb": {f.Thumb, th.Border}, "Track": {f.Track, Style{Fg: th.Border.Fg, Attr: terminal.AttrDim}},
+		"Idle": {f.Idle, th.Selected}, "Raised": {f.Raised, th.Text}, "Bar": {f.Bar, th.Selected},
+		"Button": {f.Button, th.Input}, "ButtonFocus": {f.ButtonFocus, th.Cursor}, "Shadow": {f.Shadow, th.Muted},
+	} {
+		if c[0] != c[1] {
+			t.Errorf("%s %+v, want %+v", role, c[0], c[1])
+		}
+	}
+	if f.Glyphs != GlyphsUnicode || f.Error != (Style{}) {
+		t.Errorf("glyphs %+v, error %+v", f.Glyphs, f.Error)
+	}
+}
+
+// Themes are found by name in the order added, and one added under a name
+// in use takes its place
+func TestThemesAreFoundByName(t *testing.T) {
+	saved := slices.Clone(themes)
+	t.Cleanup(func() { themes = saved })
+	mine := MonoTheme
+	mine.Glyphs = GlyphsASCII
+	AddTheme("mine", mine)
+	AddTheme("mono", mine)
+	var names []string
+	for name := range Themes() {
+		names = append(names, name)
+	}
+	if !slices.Equal(names, []string{"default", "16", "mono", "mine"}) {
+		t.Errorf("names %q", names)
+	}
+	if th, ok := ThemeNamed("mono"); !ok || th != mine {
+		t.Error("mono is not the one added")
+	}
+	if _, ok := ThemeNamed("none"); ok {
+		t.Error("a name not added")
+	}
+}
+
+// A progress bar is drawn in whole cells, a half block beside a shaded track
+// showing a gap: half a cell or more is a full one
+func TestProgressDrawsWholeCells(t *testing.T) {
+	for i := range 101 {
+		r := canvas(10, 1, MonoTheme)
+		r.Progress(0, 0, 10, float64(i)/100, MonoTheme)
+		if got, want := row(r, 0), strings.Repeat("█", (i+5)/10)+strings.Repeat("░", 10-(i+5)/10); got != want {
+			t.Fatalf("%d%%: %q, want %q", i, got, want)
+		}
+	}
+}
+
+// A scroll bar draws its theme's thumb and track, each in its role with no
+// attribute added; with nothing to scroll, the theme's upright line, or
+// nothing where it hides idle
+func TestScrollBarDrawsItsThemesThumbAndTrack(t *testing.T) {
+	th := DefaultTheme
+	th.Glyphs = GlyphsASCII
+	col := func(total int, hide bool) (string, Region) {
+		r := canvas(1, 4, th)
+		r.ScrollBar(0, 0, 4, total, ScrollBarOpts{HideIdle: hide, Theme: th})
+		var b strings.Builder
+		for y := range r.H {
+			b.WriteRune(r.Cells[y].Rune)
+		}
+		return b.String(), r
+	}
+	got, r := col(8, false)
+	if thumb, track := r.Cells[0], r.Cells[3]; got != "##::" || thumb.Fg != th.Thumb.Fg || track.Fg != th.Track.Fg || track.Attrs != th.Track.Attr {
+		t.Errorf("%q, thumb %+v, track %+v", got, thumb, track)
+	}
+	if idle, _ := col(4, false); idle != "||||" {
+		t.Errorf("idle %q", idle)
+	}
+	if hidden, _ := col(4, true); hidden != "    " {
+		t.Errorf("hidden %q", hidden)
+	}
+}
+
+// A pane in focus draws its border in the theme's Focus, and a titled pane
+// its title row as a selected one, which shows in every color tier
+func TestAPaneInFocusTakesTheFocusInk(t *testing.T) {
+	th := DefaultTheme
+	for focused, want := range map[bool]Style{false: th.Border, true: th.Focus} {
+		r := canvas(8, 3, th)
+		r.Pane(PaneOpts{Focused: focused, Theme: th})
+		if c := r.Cells[0]; c.Fg != want.Fg {
+			t.Errorf("focus %v: border %v, want %v", focused, c.Fg, want.Fg)
+		}
+		r.TitledPane("t", focused, th)
+		if c, bar := r.Cells[0], map[bool]color.RGB{false: th.Text.Bg, true: th.Selected.Bg}[focused]; c.Bg != bar {
+			t.Errorf("focus %v: title row on %v, want %v", focused, c.Bg, bar)
+		}
+	}
+}
+
+// A list's cursor row is on its theme's Selected, on its Idle while the
+// list is out of focus, and an item with no check draws no box
+func TestAListOutOfFocusShowsItsCursorIdle(t *testing.T) {
+	th := DefaultTheme
+	items := []ListItem{{Text: "a"}, {Check: CheckNone, Text: "b"}}
+	for idle, want := range map[bool]Style{false: th.Selected, true: th.Idle} {
+		r := canvas(8, 2, th)
+		r.List(items, 0, 0, ListOpts{IconWidth: 1, Idle: idle, Theme: th})
+		if got := [2]string{row(r, 0), row(r, 1)}; got != [2]string{" a", " [ ] b"} || r.Cells[0].Bg != want.Bg || r.Cells[r.W].Bg != th.Text.Bg {
+			t.Errorf("idle %v: %q, cursor row on %v", idle, got, r.Cells[0].Bg)
+		}
+	}
+}
+
+// A button in focus holds the theme's pointer, so the choice reads with no
+// color, and the region it returns holds the cells a press lands on
+func TestAButtonInFocusShowsThePointer(t *testing.T) {
+	r := canvas(12, 2, MonoTheme)
+	off := r.Button(1, 1, "OK", ButtonOpts{Theme: MonoTheme})
+	on := r.Button(6, 1, "No", ButtonOpts{Focused: true, Theme: MonoTheme})
+	if got := row(r, 1); got != "  OK  ▸No" {
+		t.Errorf("%q", got)
+	}
+	if !on.Contains(6, 1) || !on.Contains(9, 1) || on.Contains(10, 1) || on.Contains(6, 0) || !off.Contains(4, 1) || off.Contains(5, 1) {
+		t.Errorf("on %+v, off %+v", on, off)
+	}
+}
+
+// A tree sets a node's suffix a column after its label, and a quick status
+// bar a label a cell from its value
+func TestALabelStandsApartFromWhatFollowsIt(t *testing.T) {
+	r := canvas(16, 1, MonoTheme)
+	r.Tree([]TreeNode{{Label: "src", Suffix: "(3)"}}, -1, 0, TreeOpts{Theme: MonoTheme})
+	if got := row(r, 0); got != "• src (3)" {
+		t.Errorf("tree %q", got)
+	}
+	bar := canvas(16, 1, MonoTheme)
+	bar.QuickStatusBar(0, [][2]string{{"Ln", "12"}, {"Col", "4"}}, MonoTheme)
+	if got := row(bar, 0); got != "  Ln 12 │ Col 4" {
+		t.Errorf("bar %q", got)
+	}
+}
+
+// A shadow shades the cells its box casts on in the theme's Shadow, each
+// keeping its rune
+func TestAShadowKeepsTheRunesItShades(t *testing.T) {
+	th := DefaultTheme
+	r := canvas(6, 3, th)
+	r.text(0, 2, "abcdef", th.Text)
+	r.shadow(r.Sub(0, 0, 4, 2), th.Shadow)
+	if got := row(r, 2); got != "abcdef" {
+		t.Fatalf("%q", got)
+	}
+	for x, want := range map[int]Style{0: th.Text, 1: th.Shadow, 4: th.Shadow, 5: th.Text} {
+		if c := r.Cells[2*r.W+x]; c.Fg != want.Fg || c.Bg != want.Bg {
+			t.Errorf("column %d %v on %v, want %+v", x, c.Fg, c.Bg, want)
+		}
 	}
 }
 
@@ -743,7 +1120,7 @@ func BenchmarkDraw(b *testing.B) {
 	values := make([]float64, 120)
 	var opts []Option
 	for i := range items {
-		items[i] = ListItem{Icon: '▸', Check: CheckState(i % 4), CheckFg: color.RGB{R: 9}, Text: "item number " + strconv.Itoa(i) + " with a fairly long name that is cut"}
+		items[i] = ListItem{Icon: '▸', Check: CheckState(i % 5), CheckStyle: Style{Fg: color.RGB{R: 9}}, Text: "item number " + strconv.Itoa(i) + " with a fairly long name that is cut"}
 	}
 	for i := range nodes {
 		nodes[i] = TreeNode{Key: strconv.Itoa(i), Label: "node " + strconv.Itoa(i), Depth: i % 6, Expandable: i%6 < 5, Expanded: true, Suffix: " (3 files)", Style: Style{Fg: color.RGB{R: 200, G: 200, B: 200}}}
@@ -796,16 +1173,14 @@ func BenchmarkDraw(b *testing.B) {
 				r.Text(0, y, "a line of text that runs across most of the screen width, as a log line does in a viewer", th.Text.Fg, color.RGB{}, terminal.AttrNone)
 			}
 		}},
-		{"list", func(r Region) { r.List(items, 20, 10, ListOpts{CursorBg: color.RGB{R: 40}}) }},
-		{"table", func(r Region) { r.Table([]string{"#", "name", "value", "state"}, rows, DefaultTableOpts()) }},
+		{"list", func(r Region) { r.List(items, 20, 10, ListOpts{Theme: th}) }},
+		{"table", func(r Region) { r.Table([]string{"#", "name", "value", "state"}, rows, TableOpts{Theme: th}) }},
 		{"tree", func(r Region) {
-			o := DefaultTreeOpts()
-			o.LineMode = TreeLinesSimple
-			r.Tree(nodes, 30, 20, o)
+			r.Tree(nodes, 30, 20, TreeOpts{LineMode: TreeLinesSimple, Theme: th})
 		}},
 		{"statusbar", func(r Region) {
 			for y := range r.H {
-				r.Sub(0, y, 60+y, 1).StatusBar(0, sections, DefaultBarOpts())
+				r.Sub(0, y, 60+y, 1).StatusBar(0, sections, BarOpts{Theme: th})
 			}
 		}},
 		{"textfield", func(r Region) {
@@ -822,7 +1197,7 @@ func BenchmarkDraw(b *testing.B) {
 			}
 		}},
 		{"modal", func(r Region) {
-			c := Center(r, 60, 20).Modal(ModalOpts{Title: "A modal dialog", Hint: "esc", Border: LineDouble, Bg: color.RGB{R: 20}})
+			c := Center(r, 60, 20).Modal(ModalOpts{Title: "A modal dialog", Hint: "esc", Border: LineDouble, Theme: th})
 			c.TextBlock(0, 0, "Body text of the dialog, which is wrapped into the content region of the modal frame over a few lines of output.", th.Text.Fg, color.RGB{}, 0)
 		}},
 		{"confirm", func(r Region) {
@@ -872,5 +1247,19 @@ func BenchmarkDraw(b *testing.B) {
 				d.draw(root)
 			}
 		})
+	}
+}
+
+// A separator left unset is the theme's upright line between two blanks, in
+// a tab bar and a status bar alike
+func TestAnUnsetSeparatorIsTheThemesLineBetweenBlanks(t *testing.T) {
+	th := MonoTheme
+	th.Glyphs.Line = LineDouble
+	r := canvas(8, 2, th)
+	r.rect('·', th.Text)
+	r.TabBar(0, []string{"a", "b"}, 0, TabBarOpts{Theme: th})
+	r.StatusBar(1, []BarSection{{Value: "a"}, {Value: "b"}}, BarOpts{Align: BarAlignLeft, Theme: th})
+	if tabs, bar := row(r, 0), row(r, 1); tabs != "a ║ b···" || bar != " a ║ b" {
+		t.Errorf("tabs %q, bar %q", tabs, bar)
 	}
 }

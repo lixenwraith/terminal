@@ -1,32 +1,25 @@
 package tui
 
-import (
-	"github.com/lixenwraith/color"
-	"github.com/lixenwraith/terminal"
-)
-
 // ModalOpts configures modal overlay rendering
 type ModalOpts struct {
-	Title    string
-	Hint     string // Right-aligned on the top edge, giving way to the title
-	Border   LineType
-	BorderFg color.RGB
-	TitleFg  color.RGB
-	HintFg   color.RGB
-	Bg       color.RGB
+	Title  string
+	Hint   string   // Right-aligned on the top edge, giving way to the title
+	Border LineType // LineNone, the theme's
+	Theme  Theme
 }
 
-// Modal fills region with background, draws border with title/hint, returns content region
+// Modal fills the region in its theme's Raised and draws its border with the
+// title and the hint on it, and returns the region inside
 func (r Region) Modal(opts ModalOpts) Region {
 	if r.W < 5 || r.H < 3 {
 		return r.Sub(1, 1, 0, 0)
 	}
-
-	r.Fill(opts.Bg)
-	r.Box(opts.Border, opts.BorderFg)
+	th := opts.Theme.Full()
+	r.FillStyle(th.on(th.Raised))
+	r.BoxStyle(opts.Border.or(th.Glyphs.Line), th.Border.On(th.Raised))
 	end := 1 // the column after the title
 	if opts.Title != "" {
-		end = r.title((r.W-min(RuneLen(opts.Title)+2, r.W-4))/2, 0, r.W-4, opts.Title, Style{Fg: opts.TitleFg, Bg: opts.Bg, Attr: terminal.AttrBold})
+		end = r.title((r.W-min(RuneLen(opts.Title)+2, r.W-4))/2, 0, r.W-4, opts.Title, th.Accent.On(th.Raised), th.Glyphs.Cut)
 	}
 	// The hint, padded as the title is, ends a line's cell short of the right
 	// corner in at most a third of the width; the title keeps its room, and
@@ -35,7 +28,7 @@ func (r Region) Modal(opts ModalOpts) Region {
 		// Some of its text shows, or the whole of a one-rune hint
 		if w := min(n, r.W/3, r.W-5-end); w >= min(n, 2) {
 			w += 2
-			r.title(r.W-2-w, 0, w, opts.Hint, Style{Fg: opts.HintFg, Bg: opts.Bg})
+			r.title(r.W-2-w, 0, w, opts.Hint, th.Muted.On(th.Raised), th.Glyphs.Cut)
 		}
 	}
 	return r.Inset(1)

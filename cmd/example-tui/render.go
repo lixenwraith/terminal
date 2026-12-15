@@ -14,77 +14,104 @@ import (
 
 // --- palettes ---------------------------------------------------------------
 
-// colors are one palette's roles
-type colors struct {
-	Bg, Fg, FocusBg, CursorBg                color.RGB
-	Selected, Unselected, Partial, Error     color.RGB
-	Warning, Border, HeaderBg, HeaderFg      color.RGB
-	StatusFg, HintFg, InputBg, DirFg, FileFg color.RGB
-	SymbolFg                                 color.RGB
-}
-
+// palette is a theme and the styles of fv's own that no role of it holds
 type palette struct {
-	name                                  string
-	th                                    colors
-	accent, accent2                       color.RGB
-	hexNull, hexPrint, hexSpace, hexCtrl  color.RGB
-	hexHigh, matchBg, matchCurBg, markDim color.RGB
+	name                                string
+	th                                  tui.Theme
+	badge, badge2                       tui.Style // the browser's and the hex view's marks, the byte cursor
+	second                              tui.Style // a value that stands out
+	dir, link, exec                     tui.Style // entries by kind
+	hexNull, hexSpace, hexCtrl, hexHigh tui.Style // bytes by kind; a printable one is the theme's Text
+	match, matchCur                     tui.Style // surfaces: a search match, the one the cursor is on
 }
 
-var palettes = []palette{
-	{ // Tokyo Night
+// scheme is a color scheme as its author lists it
+type scheme struct {
+	name                                string
+	bg, fg, raised, cursor, input, bar  color.RGB
+	muted, border, accent, second       color.RGB
+	ok, warn, err, link                 color.RGB
+	hexNull, hexSpace, hexCtrl, hexHigh color.RGB
+	match, matchCur                     color.RGB
+}
+
+func rgb(r, g, b uint8) color.RGB { return color.RGB{R: r, G: g, B: b} }
+
+var schemes = []scheme{
+	{
 		name: "tokyonight",
-		th: colors{
-			Bg: color.RGB{26, 27, 38}, Fg: color.RGB{192, 202, 245},
-			FocusBg: color.RGB{35, 36, 48}, CursorBg: color.RGB{45, 50, 80},
-			Selected: color.RGB{158, 206, 106}, Unselected: color.RGB{86, 95, 137},
-			Partial: color.RGB{125, 207, 255}, Error: color.RGB{247, 118, 142},
-			Warning: color.RGB{224, 175, 104}, Border: color.RGB{59, 66, 97},
-			HeaderBg: color.RGB{22, 22, 30}, HeaderFg: color.RGB{192, 202, 245},
-			StatusFg: color.RGB{140, 152, 200}, HintFg: color.RGB{86, 95, 137},
-			InputBg: color.RGB{31, 32, 46}, DirFg: color.RGB{122, 162, 247},
-			FileFg: color.RGB{192, 202, 245}, SymbolFg: color.RGB{125, 207, 255},
-		},
-		accent: color.RGB{122, 162, 247}, accent2: color.RGB{187, 154, 247},
-		hexNull: color.RGB{65, 72, 104}, hexPrint: color.RGB{192, 202, 245},
-		hexSpace: color.RGB{125, 207, 255}, hexCtrl: color.RGB{187, 154, 247},
-		hexHigh: color.RGB{255, 158, 100},
-		matchBg: color.RGB{40, 70, 45}, matchCurBg: color.RGB{60, 110, 60},
-		markDim: color.RGB{86, 95, 137},
+		bg:   rgb(26, 27, 38), fg: rgb(192, 202, 245), raised: rgb(35, 36, 48), cursor: rgb(45, 50, 80), input: rgb(31, 32, 46), bar: rgb(22, 22, 30),
+		muted: rgb(86, 95, 137), border: rgb(59, 66, 97), accent: rgb(122, 162, 247), second: rgb(187, 154, 247),
+		ok: rgb(158, 206, 106), warn: rgb(224, 175, 104), err: rgb(247, 118, 142), link: rgb(125, 207, 255),
+		hexNull: rgb(65, 72, 104), hexSpace: rgb(125, 207, 255), hexCtrl: rgb(187, 154, 247), hexHigh: rgb(255, 158, 100),
+		match: rgb(40, 70, 45), matchCur: rgb(60, 110, 60),
 	},
-	{ // One Dark
+	{
 		name: "onedark",
-		th: colors{
-			Bg: color.RGB{40, 44, 52}, Fg: color.RGB{171, 178, 191},
-			FocusBg: color.RGB{47, 52, 63}, CursorBg: color.RGB{62, 68, 81},
-			Selected: color.RGB{152, 195, 121}, Unselected: color.RGB{92, 99, 112},
-			Partial: color.RGB{86, 182, 194}, Error: color.RGB{224, 108, 117},
-			Warning: color.RGB{229, 192, 123}, Border: color.RGB{76, 82, 99},
-			HeaderBg: color.RGB{33, 37, 43}, HeaderFg: color.RGB{171, 178, 191},
-			StatusFg: color.RGB{130, 140, 155}, HintFg: color.RGB{92, 99, 112},
-			InputBg: color.RGB{33, 37, 43}, DirFg: color.RGB{97, 175, 239},
-			FileFg: color.RGB{171, 178, 191}, SymbolFg: color.RGB{86, 182, 194},
-		},
-		accent: color.RGB{97, 175, 239}, accent2: color.RGB{198, 120, 221},
-		hexNull: color.RGB{73, 80, 94}, hexPrint: color.RGB{171, 178, 191},
-		hexSpace: color.RGB{86, 182, 194}, hexCtrl: color.RGB{198, 120, 221},
-		hexHigh: color.RGB{209, 154, 102},
-		matchBg: color.RGB{45, 70, 45}, matchCurBg: color.RGB{70, 110, 60},
-		markDim: color.RGB{92, 99, 112},
+		bg:   rgb(40, 44, 52), fg: rgb(171, 178, 191), raised: rgb(47, 52, 63), cursor: rgb(62, 68, 81), input: rgb(33, 37, 43), bar: rgb(33, 37, 43),
+		muted: rgb(92, 99, 112), border: rgb(76, 82, 99), accent: rgb(97, 175, 239), second: rgb(198, 120, 221),
+		ok: rgb(152, 195, 121), warn: rgb(229, 192, 123), err: rgb(224, 108, 117), link: rgb(86, 182, 194),
+		hexNull: rgb(73, 80, 94), hexSpace: rgb(86, 182, 194), hexCtrl: rgb(198, 120, 221), hexHigh: rgb(209, 154, 102),
+		match: rgb(45, 70, 45), matchCur: rgb(70, 110, 60),
 	},
 }
+
+// palettes are the schemes, then tui's own themes, which draw fv on a
+// terminal of any color tier
+var palettes = func() (ps []palette) {
+	for _, c := range schemes {
+		ink := func(fg color.RGB) tui.Style { return tui.Style{Fg: fg} }
+		ps = append(ps, palette{
+			name: c.name,
+			th: tui.Theme{
+				Text: tui.Style{Fg: c.fg, Bg: c.bg}, Muted: ink(c.muted), Accent: tui.Style{Fg: c.accent, Attr: terminal.AttrBold},
+				Error: ink(c.err), Success: ink(c.ok), Warning: ink(c.warn), Border: ink(c.border), Focus: ink(c.accent),
+				Selected: tui.Style{Bg: c.cursor}, Idle: tui.Style{Bg: c.raised}, Input: tui.Style{Bg: c.input},
+				Raised: tui.Style{Fg: c.fg, Bg: c.raised}, Bar: tui.Style{Fg: c.fg, Bg: c.bar},
+				Cursor: tui.Style{Fg: c.bg, Bg: c.fg}, Button: tui.Style{Fg: c.fg, Bg: c.cursor}, ButtonFocus: tui.Style{Fg: c.bg, Bg: c.accent},
+			}.Full(),
+			badge:  tui.Style{Fg: c.bg, Bg: c.accent, Attr: terminal.AttrBold},
+			badge2: tui.Style{Fg: c.bg, Bg: c.second, Attr: terminal.AttrBold},
+			second: ink(c.second), dir: tui.Style{Fg: c.accent, Attr: terminal.AttrBold}, link: ink(c.link), exec: ink(c.ok),
+			hexNull: ink(c.hexNull), hexSpace: ink(c.hexSpace), hexCtrl: ink(c.hexCtrl), hexHigh: ink(c.hexHigh),
+			match: tui.Style{Bg: c.match}, matchCur: tui.Style{Bg: c.matchCur},
+		})
+	}
+	for name, th := range tui.Themes() {
+		ps = append(ps, palette{
+			name: name, th: th, badge: th.ButtonFocus, badge2: th.Button,
+			second: th.Warning, dir: th.Accent, link: th.Warning, exec: th.Success,
+			hexNull: th.Muted, hexSpace: th.Accent, hexCtrl: th.Warning, hexHigh: th.Error,
+			match: th.Idle, matchCur: th.Selected,
+		})
+	}
+	return ps
+}()
 
 func (a *appState) pal() palette { return palettes[a.themeIdx] }
 
-// pulse returns border color breathing toward the accent (10 fps clock), at
-// rest while the screen has no focus
-func (a *appState) pulse(base, accent color.RGB) color.RGB {
-	if a.unfocused {
-		return base
+// pulse is the list border's ink, breathing from the theme's Border toward
+// its Focus on the 10 fps clock. A palette's or the terminal's own color has
+// no shade between, so it rests in Focus; out of focus the border is Border.
+func (a *appState) pulse(th tui.Theme) tui.Style {
+	switch {
+	case a.unfocused:
+		return th.Border
+	case (th.Border.Attr|th.Focus.Attr)&terminal.AttrFgColor != 0:
+		return th.Focus
 	}
 	t := 0.35 + 0.35*math.Sin(float64(a.frame)*0.35)
-	return base.Lerp(accent, t)
+	return tui.Style{Fg: th.Border.Fg.Lerp(th.Focus.Fg, t)}
 }
+
+// with is s with attr added
+func with(s tui.Style, attr terminal.Attr) tui.Style {
+	s.Attr |= attr
+	return s
+}
+
+// faint is the ink of what only orients: offsets, line numbers, empty notes
+func (p palette) faint() tui.Style { return with(p.th.Muted, terminal.AttrDim) }
 
 // --- top-level frame --------------------------------------------------------
 
@@ -95,14 +122,11 @@ func (a *appState) render() {
 	}
 	p := a.pal()
 	cells := make([]terminal.Cell, w*h)
-	for i := range cells {
-		cells[i] = terminal.Cell{Rune: ' ', Fg: p.th.Fg, Bg: p.th.Bg}
-	}
 	root := tui.NewRegion(cells, w, 0, 0, w, h)
+	root.FillStyle(p.th.Text)
 
 	if w < 60 || h < 12 {
-		root.Fill(p.th.Bg)
-		root.TextCenter(h/2, "terminal too small (need ≥60x12) — q quits", p.th.Warning, p.th.Bg, terminal.AttrBold)
+		root.TextFit(0, h/2, w, "terminal too small (need ≥60x12) — q quits", tui.AlignCenter, with(p.th.Warning, terminal.AttrBold))
 		a.term.Flush(cells, w, h)
 		return
 	}
@@ -130,14 +154,16 @@ func (a *appState) render() {
 	case ovConfirm:
 		root.ConfirmDialog(a.confirm, tui.ConfirmOpts{
 			Title: "Confirm", Message: a.confirmMsg,
-			YesLabel: "Delete", NoLabel: "Keep", Destructive: true,
+			YesLabel: "Delete", NoLabel: "Keep", Destructive: true, Theme: p.th,
 		})
 	case ovHelp:
 		a.renderHelp(root)
 	}
 
 	if a.toast.Visible {
-		root.Toast(a.toast.Opts)
+		opts := a.toast.Opts
+		opts.Theme = p.th
+		root.Toast(opts)
 	}
 	a.term.Flush(cells, w, h)
 }
@@ -146,13 +172,6 @@ func (a *appState) render() {
 
 func (a *appState) renderHeader(r tui.Region) {
 	p := a.pal()
-	r.Fill(p.th.HeaderBg)
-	r.Text(1, 0, " fv ", p.th.Bg, p.accent, terminal.AttrBold)
-	r.Spinner(6, 0, a.frame, p.accent2)
-	path := tailTruncate(a.br.cwd, r.W-40)
-	r.Text(8, 0, path, p.th.HeaderFg, color.RGB{}, terminal.AttrBold)
-
-	marks := len(a.br.marks)
 	hidden := "off"
 	if a.br.showHidden {
 		hidden = "on"
@@ -161,14 +180,17 @@ func (a *appState) renderHeader(r tui.Region) {
 	if n := len(a.br.view); n > 0 {
 		pos = fmt.Sprintf("%d/%d", a.br.cursor+1, n)
 	}
-	hint := tui.Style{Fg: p.th.HintFg}
 	r.StatusBar(0, []tui.BarSection{
-		{Label: "theme ", Value: p.name, LabelStyle: hint, ValueStyle: tui.Style{Fg: p.accent2}, Priority: 0},
-		{Label: "sort ", Value: a.br.sortBy.String(), LabelStyle: hint, ValueStyle: tui.Style{Fg: p.th.StatusFg}, Priority: 1},
-		{Label: "dot ", Value: hidden, LabelStyle: hint, ValueStyle: tui.Style{Fg: p.th.StatusFg}, Priority: 1},
-		{Label: "sel ", Value: fmt.Sprintf("%d", marks), LabelStyle: hint, ValueStyle: tui.Style{Fg: p.th.Selected}, Priority: 2},
-		{Label: "", Value: pos, ValueStyle: tui.Style{Fg: p.th.HeaderFg, Attr: terminal.AttrBold}, Priority: 3},
-	}, tui.BarOpts{Bg: p.th.HeaderBg, Align: tui.BarAlignRight})
+		{Label: "theme", Value: p.name, ValueStyle: p.second, Priority: 0},
+		{Label: "sort", Value: a.br.sortBy.String(), Priority: 1},
+		{Label: "dot", Value: hidden, Priority: 1},
+		{Label: "sel", Value: fmt.Sprintf("%d", len(a.br.marks)), ValueStyle: p.exec, Priority: 2},
+		{Value: pos, ValueStyle: with(p.th.Bar, terminal.AttrBold), Priority: 3},
+	}, tui.BarOpts{LabelGap: 1, Theme: p.th})
+	// Over the bar, which fills its row
+	r.TextStyled(1, 0, " fv ", p.badge)
+	r.Spinner(6, 0, a.frame, p.th)
+	r.TextStyled(8, 0, tailTruncate(a.br.cwd, r.W-40), with(p.th.Bar, terminal.AttrBold))
 }
 
 var browseHints = [][2]string{
@@ -183,23 +205,23 @@ var hexHints = [][2]string{
 
 func (a *appState) renderFooter(r tui.Region, hints [][2]string) {
 	p := a.pal()
-	r.Fill(p.th.HeaderBg)
+	r.FillStyle(p.th.Bar)
 	x := 1
 	for _, h := range hints {
 		key, label := " "+h[0]+" ", h[1]+"  "
 		if x+tui.RuneLen(key)+tui.RuneLen(label) > r.W {
 			break
 		}
-		r.Text(x, 0, key, p.th.Bg, p.accent, terminal.AttrBold)
+		r.TextStyled(x, 0, key, p.badge)
 		x += tui.RuneLen(key)
-		r.Text(x, 0, label, p.th.HintFg, p.th.HeaderBg, terminal.AttrNone)
+		r.TextStyled(x, 0, label, p.th.Muted.On(p.th.Bar))
 		x += tui.RuneLen(label)
 	}
 }
 
 func (a *appState) renderBrowseStatus(r tui.Region) {
 	p := a.pal()
-	r.Fill(p.th.HeaderBg)
+	r.FillStyle(p.th.Bar)
 	// size-distribution sparkline of current view (log scale)
 	vals := make([]float64, 0, 40)
 	for _, i := range a.br.view {
@@ -209,13 +231,13 @@ func (a *appState) renderBrowseStatus(r tui.Region) {
 		vals = append(vals, math.Log1p(float64(a.br.all[i].size)))
 	}
 	if len(vals) > 0 {
-		r.Text(1, 0, "sizes ", p.th.HintFg, color.RGB{}, terminal.AttrDim)
-		r.Sparkline(7, 0, min(40, len(vals)), vals, tui.SparklineOpts{Style: tui.Style{Fg: p.accent2}})
+		r.TextStyled(1, 0, "sizes", p.faint().On(p.th.Bar))
+		r.Sparkline(7, 0, min(40, len(vals)), vals, tui.SparklineOpts{Style: p.second.On(p.th.Bar)})
 	}
 	if a.br.filter != "" {
-		r.Text(50, 0, "/"+a.br.filter, p.th.Warning, color.RGB{}, terminal.AttrBold)
+		r.TextStyled(50, 0, "/"+a.br.filter, with(p.th.Warning, terminal.AttrBold).On(p.th.Bar))
 	}
-	r.ScrollIndicator(0, a.br.scroll, a.geom.list.h, len(a.br.view), p.th.StatusFg)
+	r.ScrollIndicator(0, a.br.scroll, a.geom.list.H, len(a.br.view), p.th)
 }
 
 // --- browser ----------------------------------------------------------------
@@ -227,44 +249,37 @@ func (a *appState) renderBrowse(r tui.Region) {
 	a.renderPreview(cols[2])
 }
 
+// renderParent lists the parent directory, the one fv is in as the cursor
+// row of a list out of focus
 func (a *appState) renderParent(r tui.Region) {
 	p := a.pal()
-	r.Fill(p.th.Bg)
-	r.VLine(r.W-1, tui.LineSingle, p.th.Border)
+	r.VLine(r.W-1, p.th.Glyphs.Line, p.th.Border)
 	inner := r.Sub(0, 0, r.W-1, r.H)
-	a.geom.parent = rect{inner.X, inner.Y, inner.W, inner.H}
+	a.geom.parent = inner
 
-	total := len(a.br.parent)
-	scroll := tui.AdjustScroll(a.br.parentSel, 0, inner.H, total)
-	for y := 0; y < inner.H; y++ {
-		idx := scroll + y
-		if idx >= total {
-			break
+	scroll := tui.AdjustScroll(a.br.parentSel, 0, inner.H, len(a.br.parent))
+	shown := a.br.parent[scroll:min(scroll+inner.H, len(a.br.parent))]
+	items := make([]tui.ListItem, len(shown))
+	for i, e := range shown {
+		items[i] = tui.ListItem{Text: e.name, TextStyle: p.th.Muted}
+		if scroll+i == a.br.parentSel {
+			items[i].TextStyle = p.dir
 		}
-		e := a.br.parent[idx]
-		bg, fg, attr := p.th.Bg, p.th.HintFg, terminal.AttrNone
-		if idx == a.br.parentSel {
-			bg, fg, attr = p.th.FocusBg, p.th.DirFg, terminal.AttrBold
-		}
-		for x := 0; x < inner.W; x++ {
-			inner.Cell(x, y, ' ', fg, bg, terminal.AttrNone)
-		}
-		inner.Text(1, y, tui.Truncate(e.name, inner.W-2), fg, bg, attr)
 	}
+	inner.List(items, a.br.parentSel-scroll, 0, tui.ListOpts{IconWidth: 1, Idle: true, Theme: p.th})
 }
 
 func (a *appState) renderList(r tui.Region) {
 	p := a.pal()
-	content := r.Pane(tui.PaneOpts{
-		Title:  filepath.Base(a.br.cwd),
-		Border: tui.LineRounded, BorderFg: a.pulse(p.th.Border, p.accent),
-		TitleFg: p.accent, Bg: p.th.Bg,
-	})
+	// The pane is in focus throughout, its Focus ink the pulse's
+	th := p.th
+	th.Focus = a.pulse(th)
+	content := r.Pane(tui.PaneOpts{Title: filepath.Base(a.br.cwd), Border: tui.LineRounded, Focused: true, Theme: th})
 	if content.W < 12 || content.H < 1 {
 		return
 	}
 	listR := content.Sub(0, 0, content.W-1, content.H) // reserve right col for scrollbar
-	a.geom.list = rect{listR.X, listR.Y, listR.W, listR.H}
+	a.geom.list = listR
 
 	b := &a.br
 	b.scroll = tui.AdjustScroll(b.cursor, b.scroll, listR.H, len(b.view))
@@ -274,83 +289,79 @@ func (a *appState) renderList(r tui.Region) {
 		if b.filter != "" {
 			msg = "no match for /" + b.filter
 		}
-		listR.TextCenter(listR.H/2, msg, p.th.HintFg, p.th.Bg, terminal.AttrDim)
+		listR.TextFit(0, listR.H/2, listR.W, msg, tui.AlignCenter, p.faint())
 	} else {
 		items := make([]tui.ListItem, len(b.view))
 		nameW := max(4, listR.W-15) // "[x] " + name + " " + 7-char size
 		for vi, ei := range b.view {
 			e := b.all[ei]
-			fg, attr := p.th.FileFg, terminal.AttrNone
-			suffix := ""
+			st, suffix := p.th.Text.Transparent(), ""
 			switch {
 			case e.dir:
-				fg, attr, suffix = p.th.DirFg, terminal.AttrBold, "/"
+				st, suffix = p.dir, "/"
 			case e.symlink:
-				fg, attr, suffix = p.th.SymbolFg, terminal.AttrItalic, "@"
+				st, suffix = with(p.link, terminal.AttrItalic), "@"
 			case e.mode&0o111 != 0:
-				fg, suffix = p.th.Selected, "*"
+				st, suffix = p.exec, "*"
 			}
 			if strings.HasPrefix(e.name, ".") {
-				attr |= terminal.AttrDim
+				st.Attr |= terminal.AttrDim
 			}
 			sz := humanSize(e.size)
 			if e.dir {
 				sz = ""
 			}
 			text := padRight(tui.Truncate(e.name+suffix, nameW), nameW) + fmt.Sprintf(" %7s", sz)
-			it := tui.ListItem{Text: text, TextStyle: tui.Style{Fg: fg, Attr: attr}, CheckFg: p.markDim}
+			it := tui.ListItem{Text: text, TextStyle: st, Check: tui.CheckNone, CheckStyle: p.th.Muted}
 			if b.marks[e.name] {
-				it.Check, it.CheckFg = tui.CheckFull, p.th.Selected
-				it.TextStyle.Fg = p.th.Selected
+				it.Check, it.CheckStyle, it.TextStyle = tui.CheckFull, p.exec, with(p.exec, st.Attr&terminal.AttrStyle)
 			}
 			items[vi] = it
 		}
-		listR.List(items, b.cursor, b.scroll, tui.ListOpts{
-			CursorBg: p.th.CursorBg, DefaultBg: p.th.Bg, IconWidth: 1,
-		})
+		listR.List(items, b.cursor, b.scroll, tui.ListOpts{IconWidth: 1, Theme: p.th})
 	}
 
 	// Correct ScrollBar usage: 1-cell column at the right edge,
 	// visible == track height, drawn at x=0 of that sub-region.
 	sb := content.Sub(content.W-1, 0, 1, content.H)
-	sb.ScrollBar(0, b.scroll, sb.H, len(b.view), p.th.Border)
+	sb.ScrollBar(0, b.scroll, sb.H, len(b.view), tui.ScrollBarOpts{Theme: p.th})
 }
 
 // --- preview ----------------------------------------------------------------
 
 func (a *appState) renderPreview(r tui.Region) {
 	p := a.pal()
-	content := r.Pane(tui.PaneOpts{
-		Title: "preview", Border: tui.LineSingle,
-		BorderFg: p.th.Border, TitleFg: p.th.HintFg, Bg: p.th.Bg,
-	})
+	// Out of focus, the pane's title is as quiet as its border
+	th := p.th
+	th.Accent = th.Muted
+	content := r.Pane(tui.PaneOpts{Title: "preview", Theme: th})
 	if content.H < 4 {
 		return
 	}
 	pv := &a.pv
 
-	// Info band: full-width FocusBg strip; zero-Bg KeyValue styles inherit it
+	// Info band: a strip on the theme's Raised, which the keys and values
+	// are drawn over
 	infoRows := 0
 	if pv.info != nil {
 		infoRows = 3
 	}
 	if infoRows > 0 {
 		band := content.Sub(0, 0, content.W, infoRows)
-		band.Fill(p.th.FocusBg)
-		ks := tui.Style{Fg: p.th.HintFg}
-		vs := tui.Style{Fg: p.th.Fg}
+		band.FillStyle(p.th.Raised)
+		ks, vs := p.th.Muted, p.th.Raised.Transparent()
 		band.KeyValue(0, "size", humanSize(pv.info.Size()), ks, vs, ':')
 		band.KeyValue(1, "mode", pv.info.Mode().String(), ks, vs, ':')
 		band.KeyValue(2, "mtime", pv.info.ModTime().Format("2006-01-02 15:04:05"), ks, vs, ':')
 	}
 	y := infoRows
-	content.Divider(y, "", tui.LineSingle, p.th.Border)
+	content.Divider(y, "", p.th.Glyphs.Line, p.th.Border)
 	y++
 	body := content.Sub(0, y, content.W, content.H-y)
 
 	switch pv.kind {
 	case pvErr:
-		body.TextBlock(1, 0, pv.errMsg, p.th.Error, p.th.Bg, terminal.AttrNone)
+		body.TextBlockStyled(1, 0, pv.errMsg, p.th.Error)
 	case pvDir:
 		rows := make([][]string, 0, min(len(pv.entries), body.H-1))
 		for _, e := range pv.entries {
@@ -368,10 +379,10 @@ func (a *appState) renderPreview(r tui.Region) {
 			rows = append(rows, []string{n, sz, e.mtime.Format("01-02 15:04")})
 		}
 		body.Table([]string{"name", "size", "modified"}, rows, tui.TableOpts{
-			HeaderStyle: tui.Style{Fg: p.accent, Attr: terminal.AttrBold},
-			RowStyle:    tui.Style{Fg: p.th.Fg},
-			AltRowStyle: tui.Style{Fg: p.th.Fg, Bg: p.th.FocusBg},
-			ColAligns:   []tui.Align{tui.AlignLeft, tui.AlignRight, tui.AlignRight},
+			AltRowStyle:  p.th.Raised,
+			ColAligns:    []tui.Align{tui.AlignLeft, tui.AlignRight, tui.AlignRight},
+			RowSeparator: p.th.Glyphs.Line,
+			Theme:        p.th,
 		})
 	case pvText:
 		gut := 5
@@ -379,8 +390,8 @@ func (a *appState) renderPreview(r tui.Region) {
 			if i >= body.H {
 				break
 			}
-			body.Text(0, i, fmt.Sprintf("%4d", i+1), p.th.HintFg, p.th.Bg, terminal.AttrDim)
-			body.Text(gut, i, tui.Truncate(line, body.W-gut), p.th.Fg, p.th.Bg, terminal.AttrNone)
+			body.TextStyled(0, i, fmt.Sprintf("%4d", i+1), p.faint())
+			body.TextStyled(gut, i, tui.Truncate(line, body.W-gut), p.th.Text)
 		}
 	case pvHex:
 		a.renderHexRows(body, pv.raw, 0, hexBPR(body.W), -1)
@@ -399,18 +410,16 @@ func hexBPR(w int) int {
 
 func (a *appState) renderHexHeader(r tui.Region) {
 	p := a.pal()
-	r.Fill(p.th.HeaderBg)
-	r.Text(1, 0, " hex ", p.th.Bg, p.accent2, terminal.AttrBold)
-	name := tailTruncate(a.hx.path, r.W-30)
-	r.Text(7, 0, name, p.th.HeaderFg, p.th.HeaderBg, terminal.AttrBold)
+	r.FillStyle(p.th.Bar)
+	r.TextStyled(1, 0, " hex ", p.badge2)
+	r.TextStyled(7, 0, tailTruncate(a.hx.path, r.W-30), with(p.th.Bar, terminal.AttrBold))
 	if a.hx.truncated {
-		r.TextRight(0, fmt.Sprintf("[truncated to %s] ", humanSize(hexLoadCap)), p.th.Warning, p.th.HeaderBg, terminal.AttrBold)
+		r.TextFit(0, 0, r.W, fmt.Sprintf("[truncated to %s] ", humanSize(hexLoadCap)), tui.AlignRight, with(p.th.Warning, terminal.AttrBold).On(p.th.Bar))
 	}
 }
 
 func (a *appState) renderHexBody(r tui.Region) {
 	p := a.pal()
-	r.Fill(p.th.Bg)
 	h := &a.hx
 	h.bpr = hexBPR(r.W - 1)
 	h.visRows = r.H
@@ -421,10 +430,10 @@ func (a *appState) renderHexBody(r tui.Region) {
 
 	totalRows := (len(h.data) + h.bpr - 1) / h.bpr
 	sb := r.Sub(r.W-1, 0, 1, r.H)
-	sb.ScrollBar(0, h.scrollRow, sb.H, totalRows, p.th.Border)
+	sb.ScrollBar(0, h.scrollRow, sb.H, totalRows, tui.ScrollBarOpts{Theme: p.th})
 
 	if len(h.data) == 0 {
-		body.TextCenter(r.H/2, "empty file", p.th.HintFg, p.th.Bg, terminal.AttrDim)
+		body.TextFit(0, r.H/2, body.W, "empty file", tui.AlignCenter, p.faint())
 	}
 }
 
@@ -438,7 +447,7 @@ func (a *appState) renderHexRows(r tui.Region, data []byte, scrollRow, bpr, curs
 		if base >= len(data) {
 			break
 		}
-		r.Text(0, y, fmt.Sprintf("%08x", base), p.th.HintFg, p.th.Bg, terminal.AttrDim)
+		r.TextStyled(0, y, fmt.Sprintf("%08x", base), p.faint())
 		for i := 0; i < bpr; i++ {
 			off := base + i
 			hx := 10 + i*3 + i/8 // extra gap every 8 bytes
@@ -446,33 +455,25 @@ func (a *appState) renderHexRows(r tui.Region, data []byte, scrollRow, bpr, curs
 				break
 			}
 			b := data[off]
-			fg := a.byteColor(b)
-			bg := p.th.Bg
-			attr := terminal.AttrNone
+			st := p.byteStyle(b)
 			if cursor >= 0 && len(h.starts) > 0 { // match highlight (full view only)
-				if mi, cur := a.matchAt(off); mi {
-					bg = p.matchBg
-					if cur {
-						bg = p.matchCurBg
-					}
+				if mi, cur := a.matchAt(off); cur {
+					st = st.On(p.matchCur)
+				} else if mi {
+					st = st.On(p.match)
 				}
 			}
 			if off == cursor {
-				fg, bg, attr = p.th.Bg, p.accent, terminal.AttrBold
+				st = p.badge
 			}
-			hi, lo := hexDigit(b>>4), hexDigit(b&0xf)
-			r.Cell(hx, y, hi, fg, bg, attr)
-			r.Cell(hx+1, y, lo, fg, bg, attr)
+			r.CellStyled(hx, y, hexDigit(b>>4), st)
+			r.CellStyled(hx+1, y, hexDigit(b&0xf), st)
 
 			ac := '·'
 			if b >= 0x20 && b < 0x7f {
 				ac = rune(b)
 			}
-			afg, abg := fg, bg
-			if off == cursor {
-				afg, abg = p.th.Bg, p.accent
-			}
-			r.Cell(asciiX+i, y, ac, afg, abg, attr)
+			r.CellStyled(asciiX+i, y, ac, st)
 		}
 	}
 }
@@ -486,8 +487,8 @@ func (a *appState) matchAt(off int) (in, current bool) {
 	return true, i == h.matchIdx
 }
 
-func (a *appState) byteColor(b byte) color.RGB {
-	p := a.pal()
+// byteStyle is the ink of a byte by its kind
+func (p *palette) byteStyle(b byte) tui.Style {
 	switch {
 	case b == 0x00:
 		return p.hexNull
@@ -498,7 +499,7 @@ func (a *appState) byteColor(b byte) color.RGB {
 	case b >= 0x80:
 		return p.hexHigh
 	default:
-		return p.hexPrint
+		return p.th.Text.Transparent()
 	}
 }
 
@@ -511,14 +512,14 @@ func hexDigit(n byte) rune {
 
 func (a *appState) renderHexStatus(r tui.Region) {
 	p := a.pal()
-	r.Fill(p.th.HeaderBg)
+	r.FillStyle(p.th.Bar)
 	h := &a.hx
 	n := len(h.data)
 	pct := 0
 	if n > 1 {
 		pct = h.cursor * 100 / (n - 1)
 	}
-	r.Gauge(1, 0, 22, pct, 100, p.accent, p.th.HeaderBg)
+	r.Gauge(1, 0, 22, pct, 100, p.th)
 
 	valStr, off := "--", "--"
 	if n > 0 {
@@ -534,28 +535,20 @@ func (a *appState) renderHexStatus(r tui.Region) {
 	if len(h.starts) > 0 {
 		match = fmt.Sprintf("%d/%d", h.matchIdx+1, len(h.starts))
 	}
-	hint := tui.Style{Fg: p.th.HintFg}
 	r.StatusBar(0, []tui.BarSection{
-		{Label: "byte ", Value: valStr, LabelStyle: hint, ValueStyle: tui.Style{Fg: p.accent2, Attr: terminal.AttrBold}, Priority: 3},
-		{Label: "match ", Value: match, LabelStyle: hint, ValueStyle: tui.Style{Fg: p.th.Selected}, Priority: 2},
-		{Label: "off ", Value: off, LabelStyle: hint, ValueStyle: tui.Style{Fg: p.th.StatusFg}, Priority: 1},
-	}, tui.BarOpts{Bg: p.th.HeaderBg, Align: tui.BarAlignRight})
+		{Label: "byte", Value: valStr, ValueStyle: with(p.second, terminal.AttrBold), Priority: 3},
+		{Label: "match", Value: match, ValueStyle: p.exec, Priority: 2},
+		{Label: "off", Value: off, Priority: 1},
+	}, tui.BarOpts{LabelGap: 1, Theme: p.th})
 }
 
 // --- prompt / help / load frame ---------------------------------------------
 
 func (a *appState) renderPrompt(r tui.Region) {
-	p := a.pal()
 	prefix := map[promptKind]string{
 		prFilter: "/", prRename: "rename: ", prMkdir: "mkdir: ", prHexSearch: "search: ",
 	}[a.prompt]
-	st := tui.DefaultTextFieldStyle()
-	st.TextBg, st.PrefixFg, st.TextFg = p.th.InputBg, p.accent, p.th.Fg
-	st.CursorBg, st.CursorFg = p.th.Fg, p.th.Bg
-	r.TextField(a.promptTF, tui.TextFieldOpts{
-		Prefix: prefix, Border: tui.LineNone, Focused: true, Style: st,
-		Placeholder: "…",
-	})
+	r.TextField(a.promptTF, tui.TextFieldOpts{Prefix: prefix, Focused: true, Placeholder: "…", Theme: a.pal().th})
 }
 
 func (a *appState) renderHelp(root tui.Region) {
@@ -570,15 +563,9 @@ func (a *appState) renderHelp(root tui.Region) {
 	}
 	h := len(pairs) + 4
 	box := tui.Center(root, min(64, root.W-4), min(h, root.H-2))
-	content := box.Modal(tui.ModalOpts{
-		Title: "fv — keys", Hint: "any key closes",
-		Border: tui.LineDouble, BorderFg: p.accent,
-		TitleFg: p.th.HeaderFg, HintFg: p.th.HintFg, Bg: p.th.FocusBg,
-	})
-	ks := tui.Style{Fg: p.accent, Bg: p.th.FocusBg, Attr: terminal.AttrBold}
-	vs := tui.Style{Fg: p.th.Fg, Bg: p.th.FocusBg}
+	content := box.Modal(tui.ModalOpts{Title: "fv — keys", Hint: "any key closes", Border: tui.LineDouble, Theme: p.th})
 	for i, kv := range pairs {
-		content.KeyValue(i+1, kv[0], kv[1], ks, vs, ' ')
+		content.KeyValue(i+1, kv[0], kv[1], p.th.Accent, p.th.Raised.Transparent(), ' ')
 	}
 }
 
@@ -587,15 +574,13 @@ func (a *appState) drawLoadFrame(name string, frac float64) {
 	w, h := a.width, a.height
 	p := a.pal()
 	cells := make([]terminal.Cell, w*h)
-	for i := range cells {
-		cells[i] = terminal.Cell{Rune: ' ', Fg: p.th.Fg, Bg: p.th.Bg}
-	}
 	root := tui.NewRegion(cells, w, 0, 0, w, h)
+	root.FillStyle(p.th.Text)
 	opts := tui.DefaultProgressOpts("Loading", name, tui.ProgressDeterminate)
 	opts.Width = min(52, w-6)
 	opts.Progress = frac
 	opts.Frame = a.frame
-	opts.BarFg, opts.AccentFg, opts.Bg, opts.Fg = a.pal().accent, a.pal().accent2, p.th.FocusBg, p.th.Fg
+	opts.Theme = p.th
 	root.ProgressOverlay(opts)
 	a.term.Flush(cells, w, h)
 	a.frame++
