@@ -89,7 +89,7 @@ func (r Region) TextInput(state *TextFieldState, placeholder string, focused boo
 	if focused {
 		bg = th.Input
 	}
-	r.Sub(0, 0, r.W, 1).edit(state, placeholder, focused, th.Text.On(bg), th.Cursor, th.Muted.On(bg), th.Glyphs.Cut)
+	r.Sub(0, 0, r.W, 1).edit(state, placeholder, focused, th.On(bg), th.Cursor, th.Faint(th.Muted, bg), th.Glyphs.Cut)
 }
 
 // Group draws a foldable group's header at y: the focus mark, the Folded or

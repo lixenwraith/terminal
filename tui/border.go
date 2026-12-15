@@ -105,10 +105,10 @@ func (l LineType) or(def LineType) LineType {
 	return l
 }
 
-// shadow shades in s the cells box casts on r, a cell down and right of it,
+// Shadow shades in s the cells box casts on r, a cell down and right of it,
 // each keeping its rune; under the box too, which shows it where the box's
-// background is transparent
-func (r Region) shadow(box Region, s Style) {
+// background is transparent. Call it before the box is drawn.
+func (r Region) Shadow(box Region, s Style) {
 	r = r.Sub(box.X-r.X+1, box.Y-r.Y+1, box.W, box.H)
 	for y := range r.H {
 		cells, _ := r.span(y, 0, r.W)

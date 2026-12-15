@@ -45,7 +45,7 @@ func (r Region) TabBar(y int, titles []string, active int, opts TabBarOpts) []Ta
 	}
 	th := opts.Theme.Full()
 	sepW := sepWidth(opts.Separator)
-	on, off := opts.ActiveStyle.or(th.Accent.On(th.Selected)), opts.InactiveStyle.or(th.Muted)
+	on, off := opts.ActiveStyle.or(th.Ink(th.Accent, th.Selected)), opts.InactiveStyle.or(th.Muted)
 
 	bounds := make([]TabBounds, len(titles))
 	x := 0

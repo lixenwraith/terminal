@@ -8,10 +8,11 @@ import (
 )
 
 // Theme styles every widget. Each role is a Style whose Attr may carry color
-// bits, so one theme per color tier, mono included, draws every widget alike.
-// An ink is a foreground drawn on whatever is beneath it; a surface is a
-// background and, with a foreground of its own, its body text. The zero Theme
-// is DefaultTheme, and a role left unset draws as the role it is nearest to.
+// bits, so one theme per color tier draws every widget alike; the zero Theme
+// is DefaultTheme, and Full says what an unset role draws as. An ink is a
+// foreground chosen against the panel, Text's background. A surface is a
+// background the inks draw on as they are; one under a foreground other
+// than Text's is a pair, all on it drawn in that foreground (see Ink).
 type Theme struct {
 	Text     Style // values and body text; its Bg is the panel's
 	Muted    Style // ink: labels, hints, placeholders and defaults, help lines
@@ -175,12 +176,24 @@ var Theme16 = Theme{
 const own = terminal.AttrFgDefault
 
 // Full is th with all it leaves unset: DefaultTheme for the zero Theme, each
-// unset role the role it is nearest to, the zero Glyphs GlyphsUnicode. A
+// unset role the role it is nearest to, the zero Glyphs GlyphsUnicode. The
+// nearest in the end is Text's foreground under an attribute, as MonoTheme
+// draws, so a theme that sets Text alone reads whole in its two colors. A
 // widget draws from it, and so does an app that draws in a theme's roles.
 func (th Theme) Full() Theme {
 	if th == (Theme{}) {
 		th = DefaultTheme
 	}
+	th.Text = th.Text.or(DefaultTheme.Text)
+	ink := Style{Fg: th.Text.Fg, Attr: th.Text.Attr & fgBits}
+	if !ink.hasFg() {
+		ink.Attr = own
+	}
+	under := func(a terminal.Attr) Style { return Style{Fg: ink.Fg, Attr: ink.Attr | a} }
+	th.Muted, th.Accent = th.Muted.or(under(terminal.AttrDim)), th.Accent.or(under(terminal.AttrBold))
+	th.Error, th.Border = th.Error.or(under(terminal.AttrBold|terminal.AttrUnderline)), th.Border.or(ink)
+	th.Selected, th.Cursor = th.Selected.or(under(terminal.AttrReverse)), th.Cursor.or(under(terminal.AttrReverse))
+	th.Input = th.Input.or(under(terminal.AttrUnderline))
 	th.Disabled = th.Disabled.or(th.Muted)
 	th.Success = th.Success.or(th.Accent)
 	th.Warning = th.Warning.or(th.Accent)
@@ -199,9 +212,9 @@ func (th Theme) Full() Theme {
 	return th
 }
 
-// on is the body text on surface: the surface's own foreground where it
+// On is the body text on surface: the surface's own foreground where it
 // names one, else Text's; on no surface, Text as an ink
-func (th *Theme) on(surface Style) Style {
+func (th *Theme) On(surface Style) Style {
 	switch {
 	case surface.IsZero():
 		return th.Text.ink()
@@ -209,6 +222,29 @@ func (th *Theme) on(surface Style) Style {
 		return surface
 	}
 	return th.Text.On(surface)
+}
+
+// Ink is role on surface. An ink was chosen against the panel, and reads on
+// a surface that keeps Text's foreground or names none. A pair, a background
+// under a foreground of its own, was chosen apart from the inks: on one,
+// role keeps its styles alone and draws in the pair's foreground.
+func (th *Theme) Ink(role, surface Style) Style {
+	return th.ink(role, surface, 0)
+}
+
+// Faint is Ink for a role that reads as lesser, as Muted and Disabled do:
+// dimmed where it draws in a pair's foreground, which is its body text's too
+func (th *Theme) Faint(role, surface Style) Style {
+	return th.ink(role, surface, terminal.AttrDim)
+}
+
+// ink is Ink, with lesser added to role's styles on a pair
+func (th *Theme) ink(role, surface Style, lesser terminal.Attr) Style {
+	text := surface.Fg == th.Text.Fg && surface.Attr&fgBits == th.Text.Attr&fgBits
+	if text || !surface.hasFg() || !surface.hasBg() {
+		return role.On(surface)
+	}
+	return Style{Fg: surface.Fg, Attr: surface.Attr&fgBits | role.Attr&terminal.AttrStyle | lesser}.On(surface)
 }
 
 // themes are the themes by name, in the order added

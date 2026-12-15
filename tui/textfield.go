@@ -32,15 +32,15 @@ func (r Region) TextField(state *TextFieldState, opts TextFieldOpts) int {
 		used, row = 3, r.Sub(1, 1, r.W-2, 1)
 	}
 
-	text := th.on(th.Input)
+	text := th.On(th.Input)
 	row.run(0, 0, row.W, ' ', text)
-	row.text(0, 0, opts.Prefix, th.Accent.colors().On(th.Input))
+	row.text(0, 0, opts.Prefix, th.Ink(th.Accent.colors(), th.Input))
 	x := RuneLen(opts.Prefix) // where drawn or not, so the field scrolls at its own width
 	field := row.Sub(x, 0, row.W-x, 1)
 	if field.W < 1 {
 		return used
 	}
-	field.edit(state, opts.Placeholder, opts.Focused, text, th.Cursor, th.Muted.On(th.Input), th.Glyphs.Cut)
+	field.edit(state, opts.Placeholder, opts.Focused, text, th.Cursor, th.Faint(th.Muted, th.Input), th.Glyphs.Cut)
 	return used
 }
 

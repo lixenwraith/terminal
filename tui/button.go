@@ -16,14 +16,14 @@ type ButtonOpts struct {
 // theme's Pointer, so the choice reads without color.
 func (r Region) Button(x, y int, label string, opts ButtonOpts) Region {
 	th := opts.Theme.Full()
-	st, mark := th.on(th.Button), ' '
+	st, mark := th.On(th.Button), ' '
 	switch {
 	case opts.Disabled:
-		st = th.Disabled.On(th.Button)
+		st = th.Faint(th.Disabled, th.Button)
 	case opts.Focused && opts.Danger:
-		st, mark = Style{Fg: th.Error.Fg, Attr: th.Error.Attr&^bgBits | terminal.AttrReverse | markSet}, th.Glyphs.Pointer
+		st, mark = Style{Fg: th.Error.Fg, Attr: th.Error.Attr&^bgBits | terminal.AttrReverse | markFg}, th.Glyphs.Pointer
 	case opts.Focused:
-		st, mark = th.on(th.ButtonFocus), th.Glyphs.Pointer
+		st, mark = th.On(th.ButtonFocus), th.Glyphs.Pointer
 	}
 	b := r.Sub(x, y, RuneLen(label)+2, 1)
 	b.CellStyled(0, 0, mark, st)

@@ -155,14 +155,14 @@ func (r Region) Toast(opts ToastOpts) Region {
 	}
 	toast := r.Sub(max(place(pos.h, r.W, w, mx), 0), max(place(pos.v, r.H, h, my), 0), w, h)
 
-	content, body := toast, th.on(th.Raised)
+	content, body := toast, th.On(th.Raised)
 	switch {
 	case frame.shadow:
-		r.shadow(toast, th.Shadow)
+		r.Shadow(toast, th.Shadow)
 		fallthrough
 	case frame.boxed:
 		toast.FillStyle(body)
-		toast.BoxStyle(frame.line.or(th.Glyphs.Line), ink.colors().On(th.Raised))
+		toast.BoxStyle(frame.line.or(th.Glyphs.Line), th.Ink(ink.colors(), th.Raised))
 		content = toast.Inset(1)
 	case frame.fill:
 		toast.FillStyle(body)
@@ -170,7 +170,7 @@ func (r Region) Toast(opts ToastOpts) Region {
 
 	x := opts.Padding
 	if opts.ShowIcon {
-		content.CellStyled(x, 0, icon, ink.On(th.Raised))
+		content.CellStyled(x, 0, icon, th.Ink(ink, th.Raised))
 	}
 	x += 2 * boolToInt(opts.ShowIcon)
 	content.textCut(x, 0, content.W-x-opts.Padding, opts.Message, body, th.Glyphs.Cut)

@@ -186,9 +186,9 @@ func (r Region) ProgressOverlay(opts ProgressOverlayOpts) Region {
 	rows := 1 + boolToInt(!kind.spins && opts.Message != "") + boolToInt(opts.Cancelable)
 	overlay := Center(r, w, min(2+rows, r.H-2))
 	if frame.shadow {
-		r.shadow(overlay, th.Shadow)
+		r.Shadow(overlay, th.Shadow)
 	}
-	text, accent, border := th.on(th.Raised), th.Accent.On(th.Raised), th.Border.On(th.Raised)
+	text, accent, border := th.On(th.Raised), th.Ink(th.Accent, th.Raised), th.Ink(th.Border, th.Raised)
 	if frame.bright {
 		border = accent
 	}
@@ -223,7 +223,7 @@ func (r Region) ProgressOverlay(opts ProgressOverlayOpts) Region {
 
 	if opts.Cancelable && y < content.H {
 		hint := cmp.Or(opts.CancelKey, "Esc") + " to cancel"
-		content.text((content.W-RuneLen(hint))/2, y, hint, th.Muted.On(th.Raised))
+		content.text((content.W-RuneLen(hint))/2, y, hint, th.Faint(th.Muted, th.Raised))
 	}
 	return overlay
 }
@@ -246,7 +246,10 @@ func (r Region) progressBar(opts ProgressOverlayOpts) {
 	if opts.BarStyle != BarStyleTheme && int(opts.BarStyle) < len(barRunes) {
 		set = barRunes[opts.BarStyle]
 	}
-	fill, empty := th.Accent.colors().On(th.Raised), th.Track.On(th.Raised)
+	fill, empty := th.Ink(th.Accent.colors(), th.Raised), th.Track
+	if !empty.hasBg() {
+		empty = th.Ink(empty, th.Raised)
+	}
 	pct := unit(opts.Progress)
 	switch opts.Type {
 	case ProgressDeterminate:
@@ -275,10 +278,10 @@ func (r Region) progressBar(opts ProgressOverlayOpts) {
 		r.run(full, 0, barW-full, set[2], empty)
 	}
 	if opts.ShowPercent {
-		r.percent(barW, 0, 5, int(pct*100), th.on(th.Raised))
+		r.percent(barW, 0, 5, int(pct*100), th.On(th.Raised))
 	}
 	if opts.ShowETA != "" {
-		r.text(r.W-RuneLen(opts.ShowETA), 0, opts.ShowETA, th.Muted.On(th.Raised))
+		r.text(r.W-RuneLen(opts.ShowETA), 0, opts.ShowETA, th.Faint(th.Muted, th.Raised))
 	}
 }
 

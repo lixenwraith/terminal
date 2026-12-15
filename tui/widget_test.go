@@ -946,8 +946,8 @@ func TestTheZeroLineIsNone(t *testing.T) {
 	}
 }
 
-// A role left unset draws as the role nearest it, and the zero Theme is
-// DefaultTheme
+// A role left unset draws as the role nearest it, in the end as Text's
+// foreground under an attribute, and the zero Theme is DefaultTheme
 func TestAnUnsetRoleIsItsNearest(t *testing.T) {
 	if (Theme{}).Full() != DefaultTheme {
 		t.Error("the zero theme")
@@ -965,8 +965,77 @@ func TestAnUnsetRoleIsItsNearest(t *testing.T) {
 			t.Errorf("%s %+v, want %+v", role, c[0], c[1])
 		}
 	}
-	if f.Glyphs != GlyphsUnicode || f.Error != (Style{}) {
-		t.Errorf("glyphs %+v, error %+v", f.Glyphs, f.Error)
+	if f.Glyphs != GlyphsUnicode {
+		t.Errorf("glyphs %+v", f.Glyphs)
+	}
+	paper := Style{Bg: color.RGB{R: 250, G: 250, B: 250}}.Inked()
+	black := func(a terminal.Attr) Style { return Style{Attr: markFg | a} }
+	f = Theme{Text: paper}.Full()
+	for role, c := range map[string][2]Style{
+		"Muted": {f.Muted, black(terminal.AttrDim)}, "Accent": {f.Accent, black(terminal.AttrBold)},
+		"Error": {f.Error, black(terminal.AttrBold | terminal.AttrUnderline)}, "Border": {f.Border, black(0)},
+		"Selected": {f.Selected, black(terminal.AttrReverse)}, "Cursor": {f.Cursor, black(terminal.AttrReverse)},
+		"Input": {f.Input, black(terminal.AttrUnderline)}, "Bar": {f.Bar, black(terminal.AttrReverse)},
+	} {
+		if c[0] != c[1] {
+			t.Errorf("of black on paper alone, %s %+v, want %+v", role, c[0], c[1])
+		}
+	}
+	if f = (Theme{Accent: Style{Fg: color.RGB{R: 3}}}).Full(); f.Text != DefaultTheme.Text || f.Border != (Style{Fg: DefaultTheme.Text.Fg}) {
+		t.Errorf("with no Text, text %+v and border %+v", f.Text, f.Border)
+	}
+	if f = (Theme{Text: Style{Bg: color.RGB{B: 9}}}).Full(); f.Muted != (Style{Attr: own | terminal.AttrDim}) {
+		t.Errorf("of a Text with no foreground, muted %+v", f.Muted)
+	}
+}
+
+// A theme of one's own that sets Text alone is whole: every widget draws in
+// its two colors, a cursor row and a bar in the two reversed
+func TestAThemeOfTextAloneDrawsEveryWidgetInItsTwoColors(t *testing.T) {
+	ink, paper := color.RGB{R: 20, G: 30, B: 40}, color.RGB{R: 250, G: 240, B: 230}
+	th := Theme{Text: Style{Fg: ink, Bg: paper}}
+	for widget, draw := range widgets(th) {
+		r := canvas(40, 8, th)
+		draw(r)
+		for i, c := range r.Cells {
+			if c.Fg != ink || c.Bg != paper || c.Attrs&(terminal.AttrFgColor|terminal.AttrBgColor|marks) != 0 {
+				t.Errorf("%s: cell %d,%d %q fg %v bg %v attrs %x", widget, i%r.W, i/r.W, c.Rune, c.Fg, c.Bg, c.Attrs)
+				break
+			}
+		}
+	}
+}
+
+// A background under a foreground other than Text's is a pair: an ink on it
+// keeps its styles and draws in the pair's foreground, a lesser one dimmed,
+// where on a surface of one color or in Text's foreground it draws as it is
+func TestAnInkOnAPairDrawsInThePairsForeground(t *testing.T) {
+	gray, blue := color.RGB{R: 170, G: 170, B: 170}, color.RGB{B: 170}
+	th := DefaultTheme
+	th.Bar, th.Selected = Style{Bg: gray}.Inked(), Style{Bg: blue}
+	th = th.Full()
+	lined := Style{Fg: gray, Attr: terminal.AttrUnderline}
+	for name, c := range map[string][2]Style{
+		"muted on a foreground alone": {th.Faint(th.Muted, lined), Style{Fg: th.Muted.Fg, Attr: terminal.AttrUnderline}},
+		"muted in text's foreground":  {th.Faint(th.Muted, Style{Fg: th.Text.Fg, Bg: blue}), Style{Fg: th.Muted.Fg, Bg: blue}},
+		"accent on a pair":            {th.Ink(th.Accent, th.Bar), Style{Bg: gray, Attr: terminal.AttrBold | markFg}},
+		"muted on a pair":             {th.Faint(th.Muted, th.Bar), Style{Bg: gray, Attr: terminal.AttrDim | markFg}},
+		"text on a pair":              {th.On(th.Bar), th.Bar},
+		"accent on a bare":            {th.Ink(th.Accent, th.Selected), Style{Fg: th.Accent.Fg, Bg: blue, Attr: terminal.AttrBold}},
+		"muted on a bare":             {th.Faint(th.Muted, th.Selected), Style{Fg: th.Muted.Fg, Bg: blue}},
+		"muted on the text":           {th.Faint(th.Muted, th.Text), Style{Fg: th.Muted.Fg, Bg: th.Text.Bg}},
+		"text on a bare":              {th.On(Style{Bg: blue}), Style{Fg: th.Text.Fg, Bg: blue}},
+	} {
+		if c[0] != c[1] {
+			t.Errorf("%s: %+v, want %+v", name, c[0], c[1])
+		}
+	}
+	r := canvas(30, 1, th)
+	r.QuickStatusBar(0, [][2]string{{"F1", "Help"}}, th)
+	for x := range r.W {
+		if c := r.Cells[x]; c.Fg != (color.RGB{}) || c.Bg != gray {
+			t.Fatalf("column %d of a bar in black on gray is %+v", x, c)
+		}
 	}
 }
 
@@ -1099,7 +1168,7 @@ func TestAShadowKeepsTheRunesItShades(t *testing.T) {
 	th := DefaultTheme
 	r := canvas(6, 3, th)
 	r.text(0, 2, "abcdef", th.Text)
-	r.shadow(r.Sub(0, 0, 4, 2), th.Shadow)
+	r.Shadow(r.Sub(0, 0, 4, 2), th.Shadow)
 	if got := row(r, 2); got != "abcdef" {
 		t.Fatalf("%q", got)
 	}

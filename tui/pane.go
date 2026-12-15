@@ -36,8 +36,8 @@ func (r Region) TitledPane(title string, focused bool, th Theme) Region {
 	r.FillStyle(th.Text)
 	head, st := r.Sub(0, 0, r.W, 1), th.Muted
 	if focused {
-		st = th.Accent.On(th.Selected)
-		head.rect(' ', th.on(th.Selected))
+		st = th.Ink(th.Accent, th.Selected)
+		head.rect(' ', th.On(th.Selected))
 	}
 	head.textCut(max((r.W-RuneLen(title))/2, 0), 0, r.W, title, st, th.Glyphs.Cut)
 	return r.Sub(0, 1, r.W, r.H-1)

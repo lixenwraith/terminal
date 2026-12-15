@@ -108,7 +108,8 @@ lines it makes without making them.
 three. None, the zero `Bg`, keeps the cell's: `Transparent()` says so of any
 style, and is set where the zero `Style` is not. A color is drawn as it
 reads, black among them once `Opaque()` says so. The terminal's own is
-`terminal.AttrBgDefault`. `ANSI(i, attr)` and `OnANSI(i)` name one of the
+`terminal.AttrBgDefault`. A zero `Fg` is unset in the same way, and black
+once `Inked()` says so. `ANSI(i, attr)` and `OnANSI(i)` name one of the
 ANSI 16 in the terminal's shade of it, and `s.On(surface)` is `s` drawn on a
 surface. `FillStyle` follows the same rule, and `Fill` writes its color as it
 reads. The zero `Style` is unset: a widget draws its theme's role in its
@@ -142,11 +143,32 @@ panel's), `Muted`, `Accent`, `Disabled`, `Error`, `Success`, `Warning`,
 `Border`, `Focus`, `Thumb` and `Track`. The surfaces are backgrounds:
 `Selected`, `Idle` (the cursor row of a list out of focus), `Input`,
 `Raised` (modals, dialogs, toasts, overlays) and `Bar`. `Cursor`, `Button`,
-`ButtonFocus` and `Shadow` are whole styles. A role left unset draws as the
-role nearest it, and the zero `Theme` is `DefaultTheme`; `Full()` is a theme
-with all of that filled in, for an application that draws in its roles. A
-widget takes its colors from the theme alone, so one drawn differently is
-given a copy with the role changed.
+`ButtonFocus` and `Shadow` are whole styles. A widget takes its colors from
+the theme alone, so one drawn differently is given a copy with the role
+changed.
+
+A theme of one's own is a `Theme` value, built whole or from a copy of
+another. A role left unset draws as the role nearest it, in the end as
+`Text`'s foreground under an attribute the way `MonoTheme` draws, so a
+theme that sets `Text` alone reads whole and each role it names refines it.
+The zero `Theme` is `DefaultTheme`, and `Full()` is a theme with all of that
+filled in, for an application that draws in its roles.
+
+```go
+paper := tui.Theme{Text: tui.Style{Fg: ink, Bg: white}} // whole as it is
+paper.Accent = tui.Style{Fg: blue, Attr: terminal.AttrBold}
+paper.Selected = tui.Style{Bg: wash}
+tui.AddTheme("paper", paper) // found by name beside the package's own
+```
+
+An ink is chosen against the panel. A surface that names no foreground, or
+keeps `Text`'s, takes the inks as they are. A background under another
+foreground is a pair chosen together, black on gray for a bar, and
+everything on it draws in that foreground: an ink keeps its styles, and
+`Muted` and `Disabled` are dimmed. `th.On(surface)` is the body text on a
+surface, `th.Ink(role, surface)` a role on it and `th.Faint(role, surface)`
+a lesser one, for an application that draws its own widgets by the same
+rule; `r.Shadow(box, th.Shadow)` shades the cells a box floats over.
 
 A role's `Attr` may carry color bits, a palette index or the terminal's own
 color, so an application builds one theme per color tier and every widget

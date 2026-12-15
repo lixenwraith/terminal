@@ -55,8 +55,9 @@ func (r Region) StatusBar(y int, sections []BarSection, opts BarOpts) {
 	}
 	th := opts.Theme.Full()
 	opts.Padding = cmp.Or(opts.Padding, 1)
-	body := th.on(th.Bar)
+	body := th.On(th.Bar)
 	onBar := func(s, def Style) Style { return s.or(def).ink().On(th.Bar) }
+	sep, label := th.Ink(th.Border, th.Bar), th.Faint(th.Muted, th.Bar)
 	r.run(0, y, r.W, ' ', body)
 
 	// Sections drop, the lowest priority first, until the rest fit
@@ -104,12 +105,12 @@ func (r Region) StatusBar(y int, sections []BarSection, opts BarOpts) {
 		}
 		if !first {
 			if opts.Align != BarAlignDistribute {
-				bar.separator(x, 0, opts.Separator, th.Glyphs.Line, onBar(opts.SepStyle, th.Border))
+				bar.separator(x, 0, opts.Separator, th.Glyphs.Line, onBar(opts.SepStyle, sep))
 			}
 			x += gap
 		}
 		first = false
-		if at := bar.text(x, 0, sec.Label, onBar(sec.LabelStyle, th.Muted)); at > x {
+		if at := bar.text(x, 0, sec.Label, onBar(sec.LabelStyle, label)); at > x {
 			x = at + sec.width(opts.LabelGap) - sec.width(0)
 		}
 		if len(sec.Spans) == 0 {

@@ -117,7 +117,7 @@ func (r Region) Form(state *FormState, opts FormOpts) int {
 		labelW += 2
 	}
 	spacing := max(opts.Spacing, 1)
-	text, muted := th.on(th.Input), th.Muted.On(th.Input)
+	text, muted := th.On(th.Input), th.Faint(th.Muted, th.Input)
 
 	y := 0
 	for i, field := range state.Fields {

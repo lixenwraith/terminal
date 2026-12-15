@@ -146,7 +146,7 @@ func (r Region) dialog(title, message string, minW, buttonsW int, th Theme) (Reg
 	h := min(3+lines+3, r.H-2)
 
 	content := Center(r, w, h).Modal(ModalOpts{Title: title, Border: th.Glyphs.Dialog, Theme: th})
-	y, body := 0, th.on(th.Raised)
+	y, body := 0, th.On(th.Raised)
 	for line := range wrapLines(message, wrapW) {
 		if y >= content.H-2 {
 			break

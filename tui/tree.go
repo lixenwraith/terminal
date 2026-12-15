@@ -70,10 +70,10 @@ func (r Region) Tree(nodes []TreeNode, cursor, scroll int, opts TreeOpts) int {
 	for i := end - 1; i >= scroll; i-- {
 		node, y := &nodes[i], i-scroll
 		surface := th.row(Style{}, i == cursor, opts.Idle)
-		text := th.on(surface)
+		text := th.On(surface)
 		r.run(0, y, r.W, ' ', text)
 
-		lines := th.Border.On(surface)
+		lines := th.Ink(th.Border, surface)
 		x := node.Depth * indentW
 		if more != nil && node.Depth > 0 {
 			for d := range node.Depth - 1 {
@@ -100,7 +100,7 @@ func (r Region) Tree(nodes []TreeNode, cursor, scroll int, opts TreeOpts) int {
 		default:
 			icon = th.Glyphs.Folded
 		}
-		r.CellStyled(x, y, icon, node.IconStyle.or(th.Muted).over(surface))
+		r.CellStyled(x, y, icon, node.IconStyle.or(th.Ink(th.Muted, surface)).over(surface))
 		x += iconW
 
 		// A mark with no style of its own takes the label's color
@@ -118,7 +118,7 @@ func (r Region) Tree(nodes []TreeNode, cursor, scroll int, opts TreeOpts) int {
 		avail, labelW := r.W-x-1, RuneLen(node.Label)
 		x = r.textCut(x, y, avail, node.Label, label, th.Glyphs.Cut)
 		if node.Suffix != "" && labelW < avail {
-			r.textCut(x+1, y, avail-labelW-1, node.Suffix, node.SuffixStyle.or(th.Muted).over(surface), th.Glyphs.Cut)
+			r.textCut(x+1, y, avail-labelW-1, node.Suffix, node.SuffixStyle.or(th.Faint(th.Muted, surface)).over(surface), th.Glyphs.Cut)
 		}
 	}
 	return end - scroll

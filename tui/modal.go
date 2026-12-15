@@ -15,11 +15,11 @@ func (r Region) Modal(opts ModalOpts) Region {
 		return r.Sub(1, 1, 0, 0)
 	}
 	th := opts.Theme.Full()
-	r.FillStyle(th.on(th.Raised))
-	r.BoxStyle(opts.Border.or(th.Glyphs.Line), th.Border.On(th.Raised))
+	r.FillStyle(th.On(th.Raised))
+	r.BoxStyle(opts.Border.or(th.Glyphs.Line), th.Ink(th.Border, th.Raised))
 	end := 1 // the column after the title
 	if opts.Title != "" {
-		end = r.title((r.W-min(RuneLen(opts.Title)+2, r.W-4))/2, 0, r.W-4, opts.Title, th.Accent.On(th.Raised), th.Glyphs.Cut)
+		end = r.title((r.W-min(RuneLen(opts.Title)+2, r.W-4))/2, 0, r.W-4, opts.Title, th.Ink(th.Accent, th.Raised), th.Glyphs.Cut)
 	}
 	// The hint, padded as the title is, ends a line's cell short of the right
 	// corner in at most a third of the width; the title keeps its room, and
@@ -28,7 +28,7 @@ func (r Region) Modal(opts ModalOpts) Region {
 		// Some of its text shows, or the whole of a one-rune hint
 		if w := min(n, r.W/3, r.W-5-end); w >= min(n, 2) {
 			w += 2
-			r.title(r.W-2-w, 0, w, opts.Hint, th.Muted.On(th.Raised), th.Glyphs.Cut)
+			r.title(r.W-2-w, 0, w, opts.Hint, th.Faint(th.Muted, th.Raised), th.Glyphs.Cut)
 		}
 	}
 	return r.Inset(1)

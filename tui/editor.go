@@ -56,9 +56,9 @@ func (r Region) Editor(state *EditorState, opts EditorOpts) int {
 			gutter.CellStyled(gutterW-1, y, th.Glyphs.Line.runes()[boxV], rule)
 		}
 
-		st := th.Text
+		st, mark := th.Text, th.Muted.dim().On(th.Text)
 		if line == state.CursorLine && opts.Focused {
-			st = th.on(th.Input)
+			st, mark = th.On(th.Input), th.Ink(th.Muted.dim(), th.Input)
 		}
 		if line >= len(state.Lines) {
 			text.run(0, y, text.W, ' ', st)
@@ -75,7 +75,7 @@ func (r Region) Editor(state *EditorState, opts EditorOpts) int {
 		at, here := state.CursorCol-state.ScrollX, opts.Focused && line == state.CursorLine
 		edge := func(x int, ch rune) {
 			if !here || at != x {
-				text.CellStyled(x, y, ch, th.Muted.On(st))
+				text.CellStyled(x, y, ch, mark)
 			}
 		}
 		if state.ScrollX > 0 && s != "" {

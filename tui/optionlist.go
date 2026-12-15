@@ -236,15 +236,15 @@ func (r Region) OptionList(s *OptionListState, th Theme) {
 		var bg Style
 		if s.Scroll+y == s.Cursor {
 			bg = th.Selected
-			row.FillStyle(th.Text.On(bg))
-			row.CellStyled(0, 0, th.Glyphs.Pointer, th.Accent.On(bg))
+			row.FillStyle(th.On(bg))
+			row.CellStyled(0, 0, th.Glyphs.Pointer, th.Ink(th.Accent, bg))
 		}
 		if s.Menu && o.Key != 0 {
-			row.CellStyled(2, 0, o.Key, th.Accent.On(bg))
+			row.CellStyled(2, 0, o.Key, th.Ink(th.Accent, bg))
 		}
-		row.textCut(nameX, 0, nameW, o.Name, th.Text.On(bg), th.Glyphs.Cut)
+		row.textCut(nameX, 0, nameW, o.Name, th.On(bg), th.Glyphs.Cut)
 		if hintRows == 0 {
-			row.textCut(nameX+nameW+2, 0, r.W-nameX-nameW-2, o.Hint, th.Muted.On(bg), th.Glyphs.Cut)
+			row.textCut(nameX+nameW+2, 0, r.W-nameX-nameW-2, o.Hint, th.Faint(th.Muted, bg), th.Glyphs.Cut)
 		}
 	}
 

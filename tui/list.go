@@ -36,12 +36,12 @@ func (r Region) List(items []ListItem, cursor, scroll int, opts ListOpts) int {
 	for ; y < r.H && scroll+y < len(items); y++ {
 		item := &items[scroll+y]
 		surface := th.row(item.RowStyle, scroll+y == cursor, opts.Idle)
-		text := th.on(surface)
+		text := th.On(surface)
 		r.run(0, y, r.W, ' ', text)
 
 		x := item.Indent
 		if item.Icon != 0 {
-			r.CellStyled(x, y, item.Icon, item.IconStyle.or(th.Muted).over(surface))
+			r.CellStyled(x, y, item.Icon, item.IconStyle.or(th.Ink(th.Muted, surface)).over(surface))
 		}
 		x += iconW
 		if item.Check != CheckHidden {
