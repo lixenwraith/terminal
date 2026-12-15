@@ -8,7 +8,6 @@ var keyToName = map[Key]string{
 	KeyBacktab:   "backtab",
 	KeyBackspace: "backspace",
 	KeyDelete:    "delete",
-	KeySpace:     "space",
 
 	KeyUp:       "up",
 	KeyDown:     "down",
