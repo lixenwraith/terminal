@@ -207,10 +207,12 @@ func plasma(cells []terminal.Cell, w, h, f int, pal bool) {
 
 const lorem = "the quick brown fox jumps over the lazy dog 0123456789 sphinx of black quartz judge my vow "
 
-// text scrolls a line a frame: every cell's rune changes, one style throughout
+// text scrolls a line a frame: every cell's rune changes, one style throughout.
+// The step shares no factor with len(lorem), so a row comes again only 91 rows
+// on: a renderer that scrolls in hardware finds the scroll by telling rows apart
 func text(cells []terminal.Cell, w, h, f int) {
 	for y := range h - 1 {
-		line := (y + f) * 7
+		line := (y + f) * 11
 		for x := range w {
 			cells[y*w+x] = terminal.Cell{Rune: rune(lorem[(line+x)%len(lorem)]), Fg: fgStatus, Bg: bgField}
 		}

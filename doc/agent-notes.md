@@ -133,8 +133,20 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   an emulator (`charm.land/cvt`) and comparing its grid with the scene's cells.
   Bubble Tea with no tty input takes its output for a cooked tty and moves down
   with a bare NL: map NL to CR NL first, or its rows land shifted.
-- Tried for tcell and no faster: runs of one style through `PutStrStyled` (text
-  6 % faster, idle 5 % slower, and a run with a rune past ASCII allocates).
+- tcell takes a run of changed cells in one style as a string (`PutStrStyled`,
+  one lock a run) where the row is ASCII throughout and its string was built
+  before timing: `text` runs 19 to 25 % faster. A run with a rune past ASCII
+  allocates in tcell, and those rows stay on `Put`.
+- A scene that scrolls keeps its rows distinct: ultraviolet finds a scroll by
+  matching a row of the old screen to one of the new by hash, and only a row
+  whose hash comes once on each. `text` stepped 7 through a 91-rune line (7 x
+  13), every row came 3 times on 40 rows, and Bubble Tea redrew the screen:
+  6,216 bytes a frame, 283 once the step was 11.
+- Looked for in tcell v3.6.0 and Bubble Tea v2.3.0 and not there: a view that is
+  not a string, an option on Bubble Tea's renderer (its scroll search hashes
+  every row every frame, 47 % of `idle`), a `Put` of many styles under one lock.
+  `GOGC=off` is worth 9 to 15 % to tcell and 1 to 2 % to Bubble Tea, `-procs 4`
+  nothing.
 
 ## Tests
 
