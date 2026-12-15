@@ -35,6 +35,7 @@ type Theme struct {
 	Cursor      Style // the text cursor
 	Button      Style // a button; unset, Input
 	ButtonFocus Style // the button in focus; unset, Cursor
+	ButtonOff   Style // a button that cannot be pressed; unset, Button in Disabled's ink
 	Shadow      Style // the cells a floating box shades, which keep their runes; unset, Muted
 
 	Glyphs Glyphs
@@ -109,6 +110,7 @@ var DefaultTheme = Theme{
 	Cursor:      Style{Fg: color.Obsidian, Bg: color.LightGray},
 	Button:      Style{Fg: color.Silver, Bg: color.BlueCharcoal},
 	ButtonFocus: Style{Fg: color.White, Bg: color.NavyBlue},
+	ButtonOff:   Style{Fg: color.Silver, Bg: color.BlueCharcoal, Attr: terminal.AttrDim},
 	Shadow:      Style{Fg: color.DimGray, Bg: color.Charcoal},
 
 	Glyphs: GlyphsUnicode,
@@ -138,6 +140,7 @@ var MonoTheme = Theme{
 	Cursor:      Style{Attr: own | terminal.AttrReverse},
 	Button:      Style{Attr: own},
 	ButtonFocus: Style{Attr: own | terminal.AttrReverse},
+	ButtonOff:   Style{Attr: own | terminal.AttrDim},
 	Shadow:      Style{Attr: own | terminal.AttrDim},
 
 	Glyphs: GlyphsUnicode,
@@ -167,6 +170,7 @@ var Theme16 = Theme{
 	Cursor:      Style{Attr: own | terminal.AttrReverse},
 	Button:      Style{Attr: own},
 	ButtonFocus: Style{Attr: own | terminal.AttrReverse},
+	ButtonOff:   ANSI(color.ANSIBrightBlack, 0),
 	Shadow:      ANSI(color.ANSIBrightBlack, 0).OnANSI(color.ANSIBlack),
 
 	Glyphs: GlyphsUnicode,
@@ -205,6 +209,7 @@ func (th Theme) Full() Theme {
 	th.Bar = th.Bar.or(th.Selected)
 	th.Button = th.Button.or(th.Input)
 	th.ButtonFocus = th.ButtonFocus.or(th.Cursor)
+	th.ButtonOff = th.ButtonOff.or(th.Faint(th.Disabled, th.Button))
 	th.Shadow = th.Shadow.or(th.Muted)
 	if th.Glyphs == (Glyphs{}) {
 		th.Glyphs = GlyphsUnicode

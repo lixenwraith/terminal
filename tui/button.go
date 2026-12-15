@@ -5,7 +5,7 @@ import "github.com/lixenwraith/terminal"
 // ButtonOpts configures a button
 type ButtonOpts struct {
 	Focused  bool // Drawn in the theme's ButtonFocus behind its Pointer
-	Disabled bool // Drawn in the theme's Disabled, whatever its focus
+	Disabled bool // Drawn in the theme's ButtonOff, whatever its focus
 	Danger   bool // A destructive choice: in focus, the theme's Error reversed
 	Theme    Theme
 }
@@ -19,7 +19,7 @@ func (r Region) Button(x, y int, label string, opts ButtonOpts) Region {
 	st, mark := th.On(th.Button), ' '
 	switch {
 	case opts.Disabled:
-		st = th.Faint(th.Disabled, th.Button)
+		st = th.On(th.ButtonOff)
 	case opts.Focused && opts.Danger:
 		st, mark = Style{Fg: th.Error.Fg, Attr: th.Error.Attr&^bgBits | terminal.AttrReverse | markFg}, th.Glyphs.Pointer
 	case opts.Focused:

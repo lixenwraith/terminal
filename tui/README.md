@@ -143,9 +143,9 @@ panel's), `Muted`, `Accent`, `Disabled`, `Error`, `Success`, `Warning`,
 `Border`, `Focus`, `Thumb` and `Track`. The surfaces are backgrounds:
 `Selected`, `Idle` (the cursor row of a list out of focus), `Input`,
 `Raised` (modals, dialogs, toasts, overlays) and `Bar`. `Cursor`, `Button`,
-`ButtonFocus` and `Shadow` are whole styles. A widget takes its colors from
-the theme alone, so one drawn differently is given a copy with the role
-changed.
+`ButtonFocus`, `ButtonOff` (a button that cannot be pressed) and `Shadow` are
+whole styles. A widget takes its colors from the theme alone, so one drawn
+differently is given a copy with the role changed.
 
 A theme of one's own is a `Theme` value, built whole or from a copy of
 another. A role left unset draws as the role nearest it, in the end as

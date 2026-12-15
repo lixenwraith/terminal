@@ -960,6 +960,7 @@ func TestAnUnsetRoleIsItsNearest(t *testing.T) {
 		"Focus": {f.Focus, Style{Fg: th.Accent.Fg}}, "Thumb": {f.Thumb, th.Border}, "Track": {f.Track, Style{Fg: th.Border.Fg, Attr: terminal.AttrDim}},
 		"Idle": {f.Idle, th.Selected}, "Raised": {f.Raised, th.Text}, "Bar": {f.Bar, th.Selected},
 		"Button": {f.Button, th.Input}, "ButtonFocus": {f.ButtonFocus, th.Cursor}, "Shadow": {f.Shadow, th.Muted},
+		"ButtonOff": {f.ButtonOff, Style{Fg: th.Muted.Fg, Bg: th.Input.Bg}},
 	} {
 		if c[0] != c[1] {
 			t.Errorf("%s %+v, want %+v", role, c[0], c[1])
@@ -1144,6 +1145,23 @@ func TestAButtonInFocusShowsThePointer(t *testing.T) {
 	}
 	if !on.Contains(6, 1) || !on.Contains(9, 1) || on.Contains(10, 1) || on.Contains(6, 0) || !off.Contains(4, 1) || off.Contains(5, 1) {
 		t.Errorf("on %+v, off %+v", on, off)
+	}
+}
+
+// A button that cannot be pressed draws in the theme's ButtonOff, in focus or
+// out of it, and shows no pointer
+func TestADisabledButtonDrawsInButtonOff(t *testing.T) {
+	th := DefaultTheme
+	th.ButtonOff = Style{Fg: color.RGB{R: 85, G: 85, B: 85}, Bg: color.RGB{R: 170, G: 170, B: 170}}
+	r := canvas(8, 1, th)
+	r.Button(0, 0, "Off", ButtonOpts{Disabled: true, Focused: true, Theme: th})
+	if got := row(r, 0); got != " Off" {
+		t.Errorf("%q", got)
+	}
+	for x := range 5 {
+		if c := r.Cells[x]; c.Fg != th.ButtonOff.Fg || c.Bg != th.ButtonOff.Bg {
+			t.Fatalf("column %d is %+v", x, c)
+		}
 	}
 }
 
