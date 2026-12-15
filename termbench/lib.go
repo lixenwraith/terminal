@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"runtime"
 	"strconv"
@@ -13,27 +14,31 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/colorprofile"
-	"github.com/gdamore/tcell/v2"
+	"github.com/gdamore/tcell/v3"
+	tcolor "github.com/gdamore/tcell/v3/color"
+	"github.com/gdamore/tcell/v3/tty"
 	"github.com/lixenwraith/color"
 	"github.com/lixenwraith/terminal"
 )
 
-// A sink encodes frames headless and counts the bytes it would send
+// A sink encodes a scene's frames headless and counts the bytes it would send. It
+// is made for one scene and builds every frame in its library's own form then, so
+// no library's frame time holds a conversion from the module's cells
 type sink interface {
-	// frame encodes cells, changed saying whether they differ from the last frame
-	frame(cells []terminal.Cell, changed bool) (caller time.Duration)
+	// frame encodes frame i, changed saying whether it differs from the last one
+	frame(i int, changed bool) (caller time.Duration)
 	bytes() uint64
 	close()
 }
 
-func newSink(lib string, w, h int, mode terminal.ColorMode) (sink, error) {
+func newSink(lib string, s *scene, mode terminal.ColorMode) (sink, error) {
 	switch lib {
 	case "terminal":
-		return newTermSink(w, h, mode)
+		return newTermSink(s, mode)
 	case "tcell", "tcell-full":
-		return newTcellSink(w, h, mode, lib == "tcell-full")
+		return newTcellSink(s, mode, lib == "tcell-full")
 	case "bubbletea":
-		return newTeaSink(w, h, mode)
+		return newTeaSink(s, mode)
 	}
 	return nil, fmt.Errorf("unknown lib %q", lib)
 }
@@ -78,25 +83,26 @@ func (b *nullBackend) Wake() {
 }
 
 type termSink struct {
-	b *nullBackend
-	t terminal.Terminal
+	b      *nullBackend
+	t      terminal.Terminal
+	frames [][]terminal.Cell
 }
 
-func newTermSink(w, h int, mode terminal.ColorMode) (*termSink, error) {
-	b := &nullBackend{w: w, h: h, wake: make(chan struct{}, 1)}
+func newTermSink(s *scene, mode terminal.ColorMode) (*termSink, error) {
+	b := &nullBackend{w: s.w, h: s.h, wake: make(chan struct{}, 1)}
 	t := terminal.NewWithBackend(b, mode)
 	if err := t.Init(); err != nil {
 		return nil, err
 	}
-	return &termSink{b: b, t: t}, nil
+	return &termSink{b: b, t: t, frames: s.frames}, nil
 }
 
 // frame flushes and, as a frame that changed a cell always writes, waits for the
 // writer goroutine to take it, so every frame is encoded and none is held
-func (s *termSink) frame(cells []terminal.Cell, changed bool) time.Duration {
+func (s *termSink) frame(i int, changed bool) time.Duration {
 	w0 := s.b.writes.Load()
 	t0 := time.Now()
-	s.t.Flush(cells, s.b.w, s.b.h)
+	s.t.Flush(s.frames[i], s.b.w, s.b.h)
 	d := time.Since(t0)
 	if changed {
 		for deadline := time.Now().Add(time.Second); s.b.writes.Load() == w0 && time.Now().Before(deadline); {
@@ -118,16 +124,16 @@ type nullTty struct {
 	once sync.Once
 }
 
-func (t *nullTty) Start() error        { return nil }
-func (t *nullTty) Stop() error         { return nil }
-func (t *nullTty) Close() error        { return nil }
-func (t *nullTty) NotifyResize(func()) {}
+func (t *nullTty) Start() error             { return nil }
+func (t *nullTty) Stop() error              { return nil }
+func (t *nullTty) Close() error             { return nil }
+func (t *nullTty) NotifyResize(chan<- bool) {}
 func (t *nullTty) Drain() error {
 	t.once.Do(func() { close(t.stop) })
 	return nil
 }
-func (t *nullTty) WindowSize() (tcell.WindowSize, error) {
-	return tcell.WindowSize{Width: t.w, Height: t.h}, nil
+func (t *nullTty) WindowSize() (tty.WindowSize, error) {
+	return tty.WindowSize{Width: t.w, Height: t.h}, nil
 }
 func (t *nullTty) Read([]byte) (int, error) {
 	<-t.stop
@@ -141,44 +147,71 @@ func (t *nullTty) Write(p []byte) (int, error) {
 type tcellSink struct {
 	tty  *nullTty
 	s    tcell.Screen
-	put  tcellPutter
-	full bool
+	w, h int
+	// frames hold each cell as an index into cells, the scene's distinct ones:
+	// frames of strings and styles would be pointers the collector scans on every
+	// cycle tcell's own garbage starts
+	cells  []tcellCell
+	frames [][]uint32
+	prev   []uint32
+	full   bool
 }
 
-// newTcellSink builds tcell's terminfo screen as it runs on xterm-256color, with
-// or without the RGB sequences COLORTERM=truecolor adds; the shared terminfo entry
-// is copied, since tcell amends it in place
-func newTcellSink(w, h int, mode terminal.ColorMode, full bool) (*tcellSink, error) {
-	tcellEnv()
-	ti, err := tcell.LookupTerminfo("xterm-256color")
+// newTcellSink builds tcell's screen as it runs on xterm-256color with the mode's
+// colors; a tty that answers nothing has no capabilities to negotiate
+func newTcellSink(s *scene, mode terminal.ColorMode, full bool) (*tcellSink, error) {
+	colors, err := tcellColors(mode)
 	if err != nil {
 		return nil, err
 	}
-	tc := *ti
-	tc.SetFgRGB, tc.SetBgRGB, tc.SetFgBgRGB = "", "", ""
-	switch mode {
-	case terminal.ColorModeTrueColor:
-		tc.SetFgRGB = "\x1b[38;2;%p1%d;%p2%d;%p3%dm"
-		tc.SetBgRGB = "\x1b[48;2;%p1%d;%p2%d;%p3%dm"
-		tc.SetFgBgRGB = "\x1b[38;2;%p1%d;%p2%d;%p3%d;48;2;%p4%d;%p5%d;%p6%dm"
-	case terminal.ColorMode256:
-	default:
-		return nil, fmt.Errorf("tcell sink: mode %d not run", mode)
-	}
-	tty := &nullTty{w: w, h: h, stop: make(chan struct{})}
-	s, err := tcell.NewTerminfoScreenFromTtyTerminfo(tty, &tc)
+	// tcell takes its charset from the locale
+	os.Setenv("LC_ALL", "C.UTF-8")
+	tty := &nullTty{w: s.w, h: s.h, stop: make(chan struct{})}
+	sc, err := tcell.NewTerminfoScreenFromTty(tty, colors, tcell.OptTerm("xterm-256color"), tcell.OptNegotiation(false))
 	if err != nil {
 		return nil, err
 	}
-	if err := s.Init(); err != nil {
+	if err := sc.Init(); err != nil {
 		return nil, err
 	}
-	return &tcellSink{tty: tty, s: s, put: newTcellPutter(w, h), full: full}, nil
+	k := &tcellSink{tty: tty, s: sc, w: s.w, h: s.h, prev: make([]uint32, s.w*s.h), full: full}
+	for i := range k.prev {
+		k.prev[i] = math.MaxUint32
+	}
+	put, seen := newTcellPutter(0, 0), map[terminal.Cell]uint32{}
+	for _, f := range s.frames {
+		idx := make([]uint32, len(f))
+		for i, c := range f {
+			j, ok := seen[c]
+			if !ok {
+				j = uint32(len(k.cells))
+				seen[c] = j
+				k.cells = append(k.cells, tcellCell{put.str(c.Rune), tcellStyle(c)})
+			}
+			idx[i] = j
+		}
+		k.frames = append(k.frames, idx)
+	}
+	return k, nil
 }
 
-func (s *tcellSink) frame(cells []terminal.Cell, _ bool) time.Duration {
+// frame Puts as a game would: each cell that changed since the last frame, or
+// every cell when full
+func (s *tcellSink) frame(i int, _ bool) time.Duration {
 	t0 := time.Now()
-	s.put.draw(s.s, cells, s.full)
+	f := s.frames[i]
+	for y := range s.h {
+		for x := range s.w {
+			j := y*s.w + x
+			k := f[j]
+			if !s.full && k == s.prev[j] {
+				continue
+			}
+			s.prev[j] = k
+			c := &s.cells[k]
+			s.s.Put(x, y, c.str, c.style)
+		}
+	}
 	s.s.Show()
 	return time.Since(t0)
 }
@@ -186,16 +219,25 @@ func (s *tcellSink) frame(cells []terminal.Cell, _ bool) time.Duration {
 func (s *tcellSink) bytes() uint64 { return s.tty.n.Load() }
 func (s *tcellSink) close()        { s.s.Fini() }
 
-// tcellEnv pins what tcell reads from the environment: a UTF-8 charset, and color
-// left to the terminfo entry
-func tcellEnv() {
-	os.Setenv("LC_ALL", "C.UTF-8")
-	os.Unsetenv("NO_COLOR")
-	os.Unsetenv("TCELL_TRUECOLOR")
+// tcellColors is the color count that gives tcell the mode
+func tcellColors(mode terminal.ColorMode) (tcell.OptColors, error) {
+	switch mode {
+	case terminal.ColorModeTrueColor:
+		return 1 << 24, nil
+	case terminal.ColorMode256:
+		return 256, nil
+	}
+	return 0, fmt.Errorf("tcell: mode %d not run", mode)
 }
 
-// tcellPutter ports a []Cell frame to tcell as a game would: Put for each cell that
-// changed since the last frame (or every cell when full), runes as cached strings
+// tcellCell is a cell as Put takes it
+type tcellCell struct {
+	str   string
+	style tcell.Style
+}
+
+// tcellPutter ports a live []Cell frame to tcell: Put for each cell that changed
+// since the last frame, runes as cached strings
 type tcellPutter struct {
 	w, h  int
 	prev  []terminal.Cell
@@ -218,13 +260,17 @@ func (p *tcellPutter) resize(w, h int) {
 	p.w, p.h, p.prev, p.first = w, h, make([]terminal.Cell, w*h), true
 }
 
-func (p *tcellPutter) draw(s tcell.Screen, cells []terminal.Cell, full bool) {
-	for i, c := range cells {
-		if !full && !p.first && c == p.prev[i] {
-			continue
+func (p *tcellPutter) draw(s tcell.Screen, cells []terminal.Cell) {
+	for y := range p.h {
+		for x := range p.w {
+			i := y*p.w + x
+			c := cells[i]
+			if !p.first && c == p.prev[i] {
+				continue
+			}
+			p.prev[i] = c
+			s.Put(x, y, p.str(c.Rune), tcellStyle(c))
 		}
-		p.prev[i] = c
-		s.Put(i%p.w, i/p.w, p.str(c.Rune), tcellStyle(c))
 	}
 	p.first = false
 }
@@ -244,39 +290,35 @@ func (p *tcellPutter) str(r rune) string {
 	return s
 }
 
-func tcellStyle(c terminal.Cell) tcell.Style {
-	return tcell.StyleDefault.
-		Foreground(tcellColor(c.Fg, c.Attrs&terminal.AttrFg256 != 0, c.Attrs&terminal.AttrFgDefault != 0)).
-		Background(tcellColor(c.Bg, c.Attrs&terminal.AttrBg256 != 0, c.Attrs&terminal.AttrBgDefault != 0)).
-		Attributes(tcellAttrs(c.Attrs))
-}
-
-func tcellColor(c color.RGB, palette, deflt bool) tcell.Color {
-	switch {
-	case deflt:
-		return tcell.ColorDefault
-	case palette:
-		return tcell.PaletteColor(int(c.R))
-	}
-	return tcell.NewRGBColor(int32(c.R), int32(c.G), int32(c.B))
-}
-
-var attrMap = [...]struct {
-	t terminal.Attr
-	c tcell.AttrMask
+var tcellAttrs = [...]struct {
+	a   terminal.Attr
+	set func(tcell.Style, bool) tcell.Style
 }{
-	{terminal.AttrBold, tcell.AttrBold}, {terminal.AttrDim, tcell.AttrDim}, {terminal.AttrItalic, tcell.AttrItalic},
-	{terminal.AttrUnderline, tcell.AttrUnderline}, {terminal.AttrBlink, tcell.AttrBlink}, {terminal.AttrReverse, tcell.AttrReverse},
+	{terminal.AttrBold, tcell.Style.Bold}, {terminal.AttrDim, tcell.Style.Dim}, {terminal.AttrItalic, tcell.Style.Italic},
+	{terminal.AttrUnderline, func(s tcell.Style, on bool) tcell.Style { return s.Underline(on) }},
+	{terminal.AttrBlink, tcell.Style.Blink}, {terminal.AttrReverse, tcell.Style.Reverse},
 }
 
-func tcellAttrs(a terminal.Attr) tcell.AttrMask {
-	var m tcell.AttrMask
-	for _, e := range attrMap {
-		if a&e.t != 0 {
-			m |= e.c
+func tcellStyle(c terminal.Cell) tcell.Style {
+	st := tcell.StyleDefault.
+		Foreground(tcellColor(c.Fg, c.Attrs&terminal.AttrFg256 != 0, c.Attrs&terminal.AttrFgDefault != 0)).
+		Background(tcellColor(c.Bg, c.Attrs&terminal.AttrBg256 != 0, c.Attrs&terminal.AttrBgDefault != 0))
+	for _, e := range tcellAttrs {
+		if c.Attrs&e.a != 0 {
+			st = e.set(st, true)
 		}
 	}
-	return m
+	return st
+}
+
+func tcellColor(c color.RGB, palette, deflt bool) tcolor.Color {
+	switch {
+	case deflt:
+		return tcolor.Default
+	case palette:
+		return tcolor.PaletteColor(int(c.R))
+	}
+	return tcolor.NewRGBColor(int32(c.R), int32(c.G), int32(c.B))
 }
 
 // --- Bubble Tea, a program whose view is the frame as a styled string ---
@@ -397,19 +439,22 @@ func (o *teaOut) Write(p []byte) (int, error) {
 }
 
 type teaSink struct {
-	w, h int
 	p    *tea.Program
 	out  *teaOut
-	f    teaFrame
+	msgs []tea.Msg
 	wait *time.Timer
 	done chan struct{}
 }
 
 // newTeaSink runs a program with no input, so it asks the terminal nothing, and
 // the color profile the mode names
-func newTeaSink(w, h int, mode terminal.ColorMode) (*teaSink, error) {
-	s := &teaSink{w: w, h: h, out: &teaOut{wrote: make(chan struct{}, 1)}, wait: time.NewTimer(time.Hour), done: make(chan struct{})}
-	s.p = tea.NewProgram(&teaModel{}, tea.WithInput(nil), tea.WithOutput(s.out), tea.WithWindowSize(w, h),
+func newTeaSink(sc *scene, mode terminal.ColorMode) (*teaSink, error) {
+	s := &teaSink{out: &teaOut{wrote: make(chan struct{}, 1)}, wait: time.NewTimer(time.Hour), done: make(chan struct{})}
+	var f teaFrame
+	for _, cells := range sc.frames {
+		s.msgs = append(s.msgs, teaFrameMsg(f.build(cells, sc.w, sc.h)))
+	}
+	s.p = tea.NewProgram(&teaModel{}, tea.WithInput(nil), tea.WithOutput(s.out), tea.WithWindowSize(sc.w, sc.h),
 		tea.WithEnvironment([]string{"TERM=xterm-256color"}), tea.WithColorProfile(teaProfile(mode)),
 		tea.WithFPS(teaFPS), tea.WithoutSignalHandler())
 	var err error
@@ -433,13 +478,13 @@ func newTeaSink(w, h int, mode terminal.ColorMode) (*teaSink, error) {
 // frame hands the view over and, as the renderer draws on its own clock, waits
 // for the one write a changed frame makes, so every frame is drawn and none is
 // dropped; the wait is idle, which is why encode counts this sink's CPU time
-func (s *teaSink) frame(cells []terminal.Cell, changed bool) time.Duration {
+func (s *teaSink) frame(i int, changed bool) time.Duration {
 	select {
 	case <-s.out.wrote:
 	default:
 	}
 	t0 := time.Now()
-	s.p.Send(teaFrameMsg(s.f.build(cells, s.w, s.h)))
+	s.p.Send(s.msgs[i])
 	d := time.Since(t0)
 	if changed {
 		s.wait.Reset(time.Second)
@@ -487,13 +532,11 @@ func openScreen(lib string, mode terminal.ColorMode) (screen, error) {
 		go s.read()
 		return s, nil
 	case "tcell":
-		os.Unsetenv("NO_COLOR")
-		if mode == terminal.ColorMode256 {
-			os.Setenv("TCELL_TRUECOLOR", "disable")
-		} else if os.Getenv("COLORTERM") == "" {
-			os.Setenv("COLORTERM", "truecolor")
+		colors, err := tcellColors(mode)
+		if err != nil {
+			return nil, err
 		}
-		sc, err := tcell.NewScreen()
+		sc, err := tcell.NewScreen(colors)
 		if err != nil {
 			return nil, err
 		}
@@ -584,20 +627,18 @@ func (s *tcellScreen) frame(cells []terminal.Cell, w, h int) (time.Duration, tim
 		s.put.resize(w, h)
 	}
 	t0 := time.Now()
-	s.put.draw(s.s, cells, false)
+	s.put.draw(s.s, cells)
 	s.s.Show()
 	return time.Since(t0), 0
 }
 
 func (s *tcellScreen) read() {
-	for {
+	for ev := range s.s.EventQ() {
 		var e liveEvent
-		switch ev := s.s.PollEvent().(type) {
-		case nil:
-			return
+		switch ev := ev.(type) {
 		case *tcell.EventKey:
 			e.text = "key " + ev.Name()
-			e.quit = ev.Key() == tcell.KeyEscape || ev.Key() == tcell.KeyCtrlC || ev.Rune() == 'q'
+			e.quit = ev.Key() == tcell.KeyEscape || ev.Key() == tcell.KeyCtrlC || ev.Str() == "q"
 		case *tcell.EventMouse:
 			x, y := ev.Position()
 			e.text = fmt.Sprintf("mouse %d,%d buttons %#x mod %d", x, y, ev.Buttons(), ev.Modifiers())
