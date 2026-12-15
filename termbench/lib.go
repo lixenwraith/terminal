@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"runtime"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -153,8 +154,11 @@ type tcellSink struct {
 	// cycle tcell's own garbage starts
 	cells  []tcellCell
 	frames [][]uint32
-	prev   []uint32
-	full   bool
+	// text holds a frame's rows that are ASCII throughout as strings, a byte a
+	// cell, and "" for any other row
+	text [][]string
+	prev []uint32
+	full bool
 }
 
 // newTcellSink builds tcell's screen as it runs on xterm-256color with the mode's
@@ -179,8 +183,9 @@ func newTcellSink(s *scene, mode terminal.ColorMode, full bool) (*tcellSink, err
 		k.prev[i] = math.MaxUint32
 	}
 	put, seen := newTcellPutter(0, 0), map[terminal.Cell]uint32{}
+	row := make([]byte, 0, s.w)
 	for _, f := range s.frames {
-		idx := make([]uint32, len(f))
+		idx, text := make([]uint32, len(f)), make([]string, s.h)
 		for i, c := range f {
 			j, ok := seen[c]
 			if !ok {
@@ -190,27 +195,50 @@ func newTcellSink(s *scene, mode terminal.ColorMode, full bool) (*tcellSink, err
 			}
 			idx[i] = j
 		}
-		k.frames = append(k.frames, idx)
+		for y := range text {
+			b := row[:0]
+			for _, j := range idx[y*s.w : (y+1)*s.w] {
+				// One byte is an ASCII rune
+				if str := k.cells[j].str; len(str) == 1 {
+					b = append(b, str[0])
+				}
+			}
+			if len(b) == s.w {
+				text[y] = string(b)
+			}
+		}
+		k.frames, k.text = append(k.frames, idx), append(k.text, text)
 	}
 	return k, nil
 }
 
 // frame Puts as a game would: each cell that changed since the last frame, or
-// every cell when full
+// every cell when full, and a run of them in one style on a row of text as the
+// string it is, the way text is drawn with tcell
 func (s *tcellSink) frame(i int, _ bool) time.Duration {
 	t0 := time.Now()
-	f := s.frames[i]
 	for y := range s.h {
-		for x := range s.w {
-			j := y*s.w + x
-			k := f[j]
-			if !s.full && k == s.prev[j] {
+		f, was := s.frames[i][y*s.w:(y+1)*s.w], s.prev[y*s.w:(y+1)*s.w]
+		if !s.full && slices.Equal(f, was) {
+			continue
+		}
+		text := s.text[i][y]
+		for x := 0; x < s.w; x++ {
+			if !s.full && f[x] == was[x] {
 				continue
 			}
-			s.prev[j] = k
-			c := &s.cells[k]
-			s.s.Put(x, y, c.str, c.style)
+			c, n := &s.cells[f[x]], 1
+			for text != "" && x+n < s.w && (s.full || f[x+n] != was[x+n]) && s.cells[f[x+n]].style == c.style {
+				n++
+			}
+			if n > 1 {
+				s.s.PutStrStyled(x, y, text[x:x+n], c.style)
+			} else {
+				s.s.Put(x, y, c.str, c.style)
+			}
+			x += n - 1
 		}
+		copy(was, f)
 	}
 	s.s.Show()
 	return time.Since(t0)
