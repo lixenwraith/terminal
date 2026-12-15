@@ -1,29 +1,17 @@
 package tui
 
-import (
-	"cmp"
-
-	"github.com/lixenwraith/terminal"
-)
+import "cmp"
 
 // TableOpts configures table rendering
 type TableOpts struct {
-	ColWidths    []int   // Fixed widths per column, 0 = auto
-	ColAligns    []Align // Alignment per column, default AlignLeft
-	HeaderStyle  Style
-	RowStyle     Style
-	AltRowStyle  Style    // Alternating row style, zero = same as RowStyle
+	ColWidths    []int    // Fixed widths per column, 0 = auto
+	ColAligns    []Align  // Alignment per column, default AlignLeft
+	HeaderStyle  Style    // Unset, the theme's Accent
+	RowStyle     Style    // Unset, the theme's Text on what is beneath
+	AltRowStyle  Style    // Alternating row style, unset = same as RowStyle
 	ColSeparator rune     // Between columns, 0 = space
-	RowSeparator LineType // Between rows, LineNone = no separator
-}
-
-// DefaultTableOpts returns sensible defaults
-func DefaultTableOpts() TableOpts {
-	return TableOpts{
-		HeaderStyle:  Style{Attr: terminal.AttrBold},
-		ColSeparator: ' ',
-		RowSeparator: LineNone,
-	}
+	RowSeparator LineType // Under the header, LineNone = no separator
+	Theme        Theme
 }
 
 // CalculateColumnWidths computes column widths for the data that fit within
@@ -74,6 +62,7 @@ func (r Region) Table(headers []string, rows [][]string, opts TableOpts) {
 	if r.H < 1 || r.W < 1 || len(headers) == 0 {
 		return
 	}
+	th := opts.Theme.Full()
 	var buf [16]int
 	widths := buf[:0]
 	if len(headers) > len(buf) {
@@ -85,30 +74,30 @@ func (r Region) Table(headers []string, rows [][]string, opts TableOpts) {
 	sep := cmp.Or(opts.ColSeparator, ' ')
 
 	y := 0
-	r.tableRow(y, headers, widths, opts.ColAligns, sep, opts.HeaderStyle)
+	r.tableRow(y, headers, widths, opts.ColAligns, sep, opts.HeaderStyle.or(th.Accent), &th)
 	y++
 	if opts.RowSeparator != LineNone && y < r.H {
-		rule := Style{Fg: opts.HeaderStyle.Fg, Attr: opts.HeaderStyle.Attr & terminal.AttrFgColor}
-		r.run(0, y, r.W, opts.RowSeparator.runes()[boxH], rule)
+		r.run(0, y, r.W, opts.RowSeparator.runes()[boxH], th.Border)
 		y++
 	}
-	for i, row := range rows {
+	row := opts.RowStyle.or(th.Text.ink())
+	for i, cells := range rows {
 		if y >= r.H {
 			break
 		}
-		style := opts.RowStyle
-		if !opts.AltRowStyle.IsZero() && i%2 == 1 {
-			style = opts.AltRowStyle
+		style := row
+		if i%2 == 1 {
+			style = opts.AltRowStyle.or(row)
 		}
-		r.tableRow(y, row, widths, opts.ColAligns, sep, style)
+		r.tableRow(y, cells, widths, opts.ColAligns, sep, style, &th)
 		y++
 	}
 }
 
 // tableRow draws a row's cells in their columns, the row's background across
-// the region first so alternate rows band evenly; a zero style.Bg inherits
+// the region first so alternate rows band evenly; a style with none keeps
 // the one beneath
-func (r Region) tableRow(y int, cells []string, widths []int, aligns []Align, sep rune, style Style) {
+func (r Region) tableRow(y int, cells []string, widths []int, aligns []Align, sep rune, style Style, th *Theme) {
 	r.run(0, y, r.W, ' ', style.colors())
 	x := 0
 	for i, w := range widths {
@@ -122,10 +111,10 @@ func (r Region) tableRow(y int, cells []string, widths []int, aligns []Align, se
 		if i < len(aligns) {
 			align = aligns[i]
 		}
-		r.TextFit(x, y, w, text, align, style)
+		r.textFit(x, y, w, text, align, style, th.Glyphs.Cut)
 		x += w
 		if i < len(widths)-1 && x < r.W {
-			r.CellStyled(x, y, sep, style.dim())
+			r.CellStyled(x, y, sep, th.Border.over(style))
 			x++
 		}
 	}

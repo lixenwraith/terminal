@@ -326,7 +326,7 @@ func TestAReaderWaitsOnlyForWhatIsPending(t *testing.T) {
 	s := newStepBackend()
 	r := newInputReader(s)
 	r.pasteMode.Store(true)
-	r.sources, r.write = KeySourceProtocol, func([]byte, bool) bool { return true }
+	r.sources, r.write = KeySourceProtocol, func([]byte, bool, bool) bool { return true }
 	r.start()
 	next := func(what string, ok func(time.Duration) bool) {
 		t.Helper()
@@ -401,6 +401,17 @@ func TestKnownSequencesKeepTheirKeys(t *testing.T) {
 		if got, _ := parsed("\x1b[" + s.seq + "x"); !slices.Equal(got, want) {
 			t.Errorf("ESC [ %s: got %+v, want %+v", s.seq, got, want)
 		}
+	}
+}
+
+// Space is text: every source reads it as its rune, and no key or key name
+// stands for it, so a text field and a binding check the same event
+func TestSpaceIsText(t *testing.T) {
+	if got, _ := parsed(" x"); !slices.Equal(got, []Event{key(' '), key('x')}) {
+		t.Errorf("typed: got %+v", got)
+	}
+	if k, ok := KeyByName("space"); ok {
+		t.Errorf("a key named space: %v", k)
 	}
 }
 

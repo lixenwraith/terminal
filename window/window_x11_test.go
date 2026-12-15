@@ -99,6 +99,50 @@ func TestAButtonReportsWhatATerminalReports(t *testing.T) {
 	}
 }
 
+// TestFocusLeavingAndComingBackIsPosted: the window posts a focus event as focus
+// leaves it, after the releases of the keys it held, and as focus comes back; focus
+// that moves within the window posts none
+func TestFocusLeavingAndComingBackIsPosted(t *testing.T) {
+	w := newWindow(Config{Font: atlas.Hack(), Cols: 10, Rows: 5, Scale: 1})
+	event := func(kind, detail int32) *xEvent {
+		var ev xEvent
+		*(*int32)(unsafe.Pointer(&ev)) = kind
+		*(*int32)(unsafe.Add(unsafe.Pointer(&ev), 44)) = detail
+		return &ev
+	}
+	posted := func() (evs []terminal.Event) {
+		for {
+			select {
+			case ev := <-w.events:
+				evs = append(evs, ev)
+			default:
+				return evs
+			}
+		}
+	}
+	key := terminal.Event{Type: terminal.EventKey, Key: terminal.KeyRune, Rune: 'a'}
+	lost := key
+	lost.Action, lost.Lost = terminal.KeyRelease, true
+	focus := func(in bool) terminal.Event { return terminal.Event{Type: terminal.EventFocus, Focused: in} }
+	w.keys.Ask(terminal.KeyReportReleases, terminal.KeySourceHost, true)
+	w.keys.Down(38, key, false)
+	posted()
+	for _, c := range []struct {
+		name         string
+		kind, detail int32
+		want         []terminal.Event
+	}{
+		{"focus leaves with a key held", xFocusOut, 0, []terminal.Event{lost, focus(false)}},
+		{"focus comes back", xFocusIn, 0, []terminal.Event{focus(true)}},
+		{"focus goes to a child", xFocusOut, notifyInferior, nil},
+		{"the pointer's part of a change", xFocusIn, notifyPointer, nil},
+	} {
+		if w.handle(event(c.kind, c.detail)); !slices.Equal(posted(), c.want) {
+			t.Errorf("%s: posted other than %+v", c.name, c.want)
+		}
+	}
+}
+
 // TestAWindowOpensAtTheSizeItsManagerGivesIt: a window settles on the grid of the
 // last size its manager gave and posts no resize for it, whether the manager sizes
 // it before mapping it, after, or late for a state asked of it, and Open returns

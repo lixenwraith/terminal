@@ -12,11 +12,9 @@ const (
 	KeyEscape
 	KeyEnter
 	KeyTab
-	KeyBacktab  // Shift+Tab
-	KeyShiftTab // Same as KeyBacktab,for clarity
+	KeyBacktab // Shift+Tab
 	KeyBackspace
 	KeyDelete
-	KeySpace
 
 	// Navigation
 	KeyUp

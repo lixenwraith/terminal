@@ -4,6 +4,7 @@ import (
 	"errors"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/lixenwraith/color"
@@ -34,6 +35,8 @@ type hostTerm struct {
 	syntheticCh chan Event
 	quit        chan struct{}
 	pumped      chan struct{} // pump returned
+
+	focus atomic.Bool // SetFocusMode asked for the host's focus events
 
 	mu        sync.Mutex
 	pumping   bool
@@ -66,8 +69,9 @@ func (t *hostTerm) Init() error {
 }
 
 // pump moves the host's events to PollEvent, a resize by way of ResizeChan as a
-// tty's goes. A full queue drops an event, as an input reader's does, so a
-// resize never waits behind keys nobody polls
+// tty's goes and a focus event only once SetFocusMode asked. A full queue drops
+// an event, as an input reader's does, so a resize never waits behind keys
+// nobody polls
 func (t *hostTerm) pump() {
 	defer close(t.pumped)
 	for {
@@ -80,6 +84,7 @@ func (t *hostTerm) pump() {
 				return
 			case ev.Type == EventResize:
 				postResize(t.resizeCh, ResizeEvent{Width: ev.Width, Height: ev.Height})
+			case ev.Type == EventFocus && !t.focus.Load():
 			default:
 				select {
 				case t.events <- ev:
@@ -171,3 +176,9 @@ func (t *hostTerm) SetMouseMode(mode MouseMode) error {
 }
 
 func (t *hostTerm) SetPasteMode(bool) error { return nil }
+
+// SetFocusMode passes on the focus events of a host that posts them
+func (t *hostTerm) SetFocusMode(on bool) error {
+	t.focus.Store(on)
+	return nil
+}

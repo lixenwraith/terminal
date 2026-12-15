@@ -33,6 +33,7 @@ func main() {
 		os.Exit(1)
 	}
 	_ = term.SetMouseMode(terminal.MouseModeClick) // wheel + click select
+	_ = term.SetFocusMode(true)                    // the list's border rests while the screen has no focus
 
 	start, err := os.Getwd()
 	if err != nil {

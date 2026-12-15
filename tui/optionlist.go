@@ -214,6 +214,7 @@ func (r Region) OptionList(s *OptionListState, th Theme) {
 	if r.W < 4 || r.H < 2 {
 		return
 	}
+	th = th.Full()
 	top := 1
 	if s.Menu {
 		top = 0
@@ -235,20 +236,20 @@ func (r Region) OptionList(s *OptionListState, th Theme) {
 		var bg Style
 		if s.Scroll+y == s.Cursor {
 			bg = th.Selected
-			row.FillStyle(th.Text.On(bg))
-			row.CellStyled(0, 0, th.Glyphs.Pointer, th.Accent.On(bg))
+			row.FillStyle(th.On(bg))
+			row.CellStyled(0, 0, th.Glyphs.Pointer, th.Ink(th.Accent, bg))
 		}
 		if s.Menu && o.Key != 0 {
-			row.CellStyled(2, 0, o.Key, th.Accent.On(bg))
+			row.CellStyled(2, 0, o.Key, th.Ink(th.Accent, bg))
 		}
-		row.textCut(nameX, 0, nameW, o.Name, th.Text.On(bg))
+		row.textCut(nameX, 0, nameW, o.Name, th.On(bg), th.Glyphs.Cut)
 		if hintRows == 0 {
-			row.textCut(nameX+nameW+2, 0, r.W-nameX-nameW-2, o.Hint, th.Muted.On(bg))
+			row.textCut(nameX+nameW+2, 0, r.W-nameX-nameW-2, o.Hint, th.Faint(th.Muted, bg), th.Glyphs.Cut)
 		}
 	}
 
 	// The cursor's hint on the last rows, so the list ends on text; where it
-	// runs on, the last row joins its line and the next, cut with '…'
+	// runs on, the last row joins its line and the next, cut short
 	n := min(hintRows, r.H-top-rows)
 	if n <= 0 {
 		return
@@ -257,24 +258,24 @@ func (r Region) OptionList(s *OptionListState, th Theme) {
 	y0 := r.H - min(WrapCount(hint, w), n)
 	i, last := 0, ""
 	for l := range wrapLines(hint, w) {
-		if i > n { // more than the joined row holds: it ends in '…'
-			r.CellStyled(1+w, y0+n-1, '…', th.Muted)
+		if i > n { // more than the joined row holds: it ends in the cut mark
+			r.CellStyled(1+w, y0+n-1, th.Glyphs.Cut, th.Muted)
 			break
 		}
 		if i == n {
 			y, x, rest := y0+n-1, 2+RuneLen(last), w-RuneLen(last)
 			switch rest {
 			case 0:
-				r.CellStyled(x-1, y, '…', th.Muted)
+				r.CellStyled(x-1, y, th.Glyphs.Cut, th.Muted)
 			case 1: // the space joining an empty next line fits; another does not
-				ch := '…'
+				ch := th.Glyphs.Cut
 				if l == "" {
 					ch = ' '
 				}
 				r.CellStyled(x, y, ch, th.Muted)
 			default:
 				r.CellStyled(x, y, ' ', th.Muted)
-				r.textCut(x+1, y, rest-1, l, th.Muted)
+				r.textCut(x+1, y, rest-1, l, th.Muted, th.Glyphs.Cut)
 			}
 			i++
 			continue

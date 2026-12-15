@@ -1,10 +1,6 @@
 package tui
 
-import (
-	"cmp"
-
-	"github.com/lixenwraith/terminal"
-)
+import "cmp"
 
 // TabBounds stores position and size of a rendered tab
 type TabBounds struct {
@@ -13,20 +9,32 @@ type TabBounds struct {
 
 // TabBarOpts configures tab bar rendering
 type TabBarOpts struct {
-	ActiveStyle   Style
-	InactiveStyle Style
-	Separator     string // Between tabs, default " │ "
+	ActiveStyle   Style  // Unset, the theme's Accent on its Selected
+	InactiveStyle Style  // Unset, the theme's Muted
+	Separator     string // Between tabs; "", the theme's upright line between two spaces
 	Padding       int    // Horizontal padding inside each tab; DefaultTabBarOpts sets 1
+	Theme         Theme
 }
 
 // DefaultTabBarOpts returns sensible defaults
 func DefaultTabBarOpts() TabBarOpts {
-	return TabBarOpts{
-		ActiveStyle:   Style{Attr: terminal.AttrBold | terminal.AttrReverse},
-		InactiveStyle: Style{Attr: terminal.AttrNone},
-		Separator:     " │ ",
-		Padding:       1,
+	return TabBarOpts{Padding: 1}
+}
+
+// sepWidth is the cells a separator takes, the theme's three
+func sepWidth(sep string) int {
+	return cmp.Or(RuneLen(sep), 3)
+}
+
+// separator draws sep in st from column x of row y: "", the line's upright
+// between two spaces
+func (r Region) separator(x, y int, sep string, line LineType, st Style) {
+	if sep != "" {
+		r.text(x, y, sep, st)
+		return
 	}
+	r.run(x, y, 3, ' ', st)
+	r.CellStyled(x+1, y, line.runes()[boxV], st)
 }
 
 // TabBar renders horizontal tab strip at row y
@@ -35,9 +43,9 @@ func (r Region) TabBar(y int, titles []string, active int, opts TabBarOpts) []Ta
 	if y < 0 || y >= r.H || len(titles) == 0 {
 		return nil
 	}
-	opts.Separator = cmp.Or(opts.Separator, " │ ")
-	sepW := RuneLen(opts.Separator)
-	sep := opts.InactiveStyle.dim()
+	th := opts.Theme.Full()
+	sepW := sepWidth(opts.Separator)
+	on, off := opts.ActiveStyle.or(th.Ink(th.Accent, th.Selected)), opts.InactiveStyle.or(th.Muted)
 
 	bounds := make([]TabBounds, len(titles))
 	x := 0
@@ -47,16 +55,16 @@ func (r Region) TabBar(y int, titles []string, active int, opts TabBarOpts) []Ta
 		}
 		w := min(RuneLen(title)+opts.Padding*2, r.W-x)
 		bounds[i] = TabBounds{X: x, W: w}
-		st := opts.InactiveStyle
+		st := off
 		if i == active {
-			st = opts.ActiveStyle
+			st = on
 		}
 		r.run(x, y, opts.Padding, ' ', st)
 		r.text(x+opts.Padding, y, title, st)
 		r.run(x+opts.Padding+RuneLen(title), y, opts.Padding, ' ', st)
 		x += w
 		if i < len(titles)-1 && x+sepW <= r.W {
-			r.text(x, y, opts.Separator, sep)
+			r.separator(x, y, opts.Separator, th.Glyphs.Line, th.Border)
 			x += sepW
 		}
 	}
@@ -68,8 +76,7 @@ func (r Region) TabBarCentered(y int, titles []string, active int, opts TabBarOp
 	if len(titles) == 0 {
 		return nil
 	}
-	opts.Separator = cmp.Or(opts.Separator, " │ ")
-	w := (len(titles) - 1) * RuneLen(opts.Separator)
+	w := (len(titles) - 1) * sepWidth(opts.Separator)
 	for _, title := range titles {
 		w += RuneLen(title) + opts.Padding*2
 	}

@@ -20,7 +20,7 @@ const (
 	EventMouse     // SGR mouse reporting
 	EventError     // Read error
 	EventClosed    // Input closed
-	EventFocus     // The terminal gained or lost focus, while it reports releases through its protocol
+	EventFocus     // The screen gained or lost focus, after SetFocusMode asked
 	EventKeyReport // What a SetKeyReport ask came to: Report through Source
 )
 
@@ -73,12 +73,16 @@ type inputReader struct {
 	held MouseButton
 	at   [2]int
 
+	// Whether SetFocusMode asked for focus reports as events
+	focusMode atomic.Bool
+
 	// Key reporting asks: the sources the backend has, the latest ask waiting
 	// for the reader, and how the reader writes to the terminal, false once it
-	// is closing; pushed is whether the protocol's flags are pushed after seq
+	// is closing; pushed is whether the protocol's flags are pushed after seq,
+	// focus whether the protocol reads focus reports from then
 	sources KeySource
 	asks    chan keyAsk
-	write   func(seq []byte, pushed bool) bool
+	write   func(seq []byte, pushed, focus bool) bool
 
 	// The console the backend runs on, nil for none, and how the reader
 	// switches its keyboard raw, and back
@@ -88,7 +92,7 @@ type inputReader struct {
 
 	// Key reporting, the reader's own: the ask it works toward and whether it
 	// is still to be answered, what the terminal reports of each key and the
-	// source releases come from, whether focus reports are parsed, and the
+	// source releases come from, whether focus reports end its holds, and the
 	// keys a source reports held down
 	want   keyAsk
 	answer bool
@@ -534,10 +538,13 @@ func (r *inputReader) parseCSI(data []byte) (int, Event) {
 		ev := parseSGRMouse(data[3:n-1], data[n-1])
 		r.pointer(ev)
 		return n, ev
-	case r.focus && n == 3 && (data[2] == 'I' || data[2] == 'O'):
+	case (r.focus || r.focusMode.Load()) && n == 3 && (data[2] == 'I' || data[2] == 'O'):
 		// Holds end as focus leaves, since their releases go elsewhere
 		if data[2] == 'O' {
 			r.holds.ReleaseAll(r.sendEvent)
+		}
+		if !r.focusMode.Load() {
+			return n, Event{Type: EventKey, Key: KeyNone}
 		}
 		return n, Event{Type: EventFocus, Focused: data[2] == 'I'}
 	case data[2] == '?' && data[n-1] == 'u':

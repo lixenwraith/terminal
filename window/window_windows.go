@@ -89,14 +89,15 @@ func proc(dll *windows.LazyDLL, name string) *windows.LazyProc {
 
 // Window messages, wmStop the window's own, which Close posts
 const (
-	wmSize, wmActivate, wmKillFocus, wmPaint, wmClose, wmEraseBkgnd = 0x0005, 0x0006, 0x0008, 0x000F, 0x0010, 0x0014
-	wmKeyDown, wmKeyUp, wmChar, wmDeadChar                          = 0x0100, 0x0101, 0x0102, 0x0103
-	wmSysKeyDown, wmSysKeyUp, wmSysChar                             = 0x0104, 0x0105, 0x0106
-	wmMouseMove, wmLButtonDown, wmLButtonUp                         = 0x0200, 0x0201, 0x0202
-	wmRButtonDown, wmRButtonUp, wmMButtonDown, wmMButtonUp          = 0x0204, 0x0205, 0x0207, 0x0208
-	wmMouseWheel, wmXButtonDown, wmXButtonUp, wmMouseHWheel         = 0x020A, 0x020B, 0x020C, 0x020E
-	wmEnterMenuLoop, wmSizing, wmEnterSizeMove, wmDpiChanged        = 0x0211, 0x0214, 0x0231, 0x02E0
-	wmStop, wmIconify                                               = 0x8000, 0x8001 // WM_APP on
+	wmSize, wmActivate, wmSetFocus, wmKillFocus              = 0x0005, 0x0006, 0x0007, 0x0008
+	wmPaint, wmClose, wmEraseBkgnd                           = 0x000F, 0x0010, 0x0014
+	wmKeyDown, wmKeyUp, wmChar, wmDeadChar                   = 0x0100, 0x0101, 0x0102, 0x0103
+	wmSysKeyDown, wmSysKeyUp, wmSysChar                      = 0x0104, 0x0105, 0x0106
+	wmMouseMove, wmLButtonDown, wmLButtonUp                  = 0x0200, 0x0201, 0x0202
+	wmRButtonDown, wmRButtonUp, wmMButtonDown, wmMButtonUp   = 0x0204, 0x0205, 0x0207, 0x0208
+	wmMouseWheel, wmXButtonDown, wmXButtonUp, wmMouseHWheel  = 0x020A, 0x020B, 0x020C, 0x020E
+	wmEnterMenuLoop, wmSizing, wmEnterSizeMove, wmDpiChanged = 0x0211, 0x0214, 0x0231, 0x02E0
+	wmStop, wmIconify                                        = 0x8000, 0x8001 // WM_APP on
 )
 
 // Arguments and flags of the calls above, under their Win32 names
@@ -444,6 +445,11 @@ func (w *Window) handle(message uint32, wParam, lParam uintptr) uintptr {
 		if message != wmActivate || wParam&0xffff == 0 {
 			w.keys.Lost()
 		}
+		if message == wmKillFocus {
+			w.post(terminal.Event{Type: terminal.EventFocus})
+		}
+	case wmSetFocus:
+		w.post(terminal.Event{Type: terminal.EventFocus, Focused: true})
 	case wmKeyDown, wmSysKeyDown:
 		if message == wmSysKeyDown && wParam == vkF4 {
 			break // Alt+F4 is the system's, which answers with wmClose

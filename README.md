@@ -181,8 +181,9 @@ resizes as `Event`s on a channel, and takes a pointer mode and a key report ask.
 `NewWithHost(h)` makes one a Terminal, so a program written to the interface runs
 on it as it is. `SetMouseMode` becomes the pointer mode and `Clear` a frame of
 blanks; the cursor calls do nothing, a paste is one `EventPaste` whatever the
-paste mode, `Fini` calls the host's `Close` if it has one, and `Suspend` its
-`Suspend`, which a window answers by minimizing.
+paste mode, a focus event of the host's is passed on once `SetFocusMode` asked,
+`Fini` calls the host's `Close` if it has one, and `Suspend` its `Suspend`, which
+a window answers by minimizing.
 
 `HostKeys` is the key report every host shares: presses until a program asks for
 releases (`Ask`), then each key's press, repeats and release paired by the host's
@@ -302,8 +303,8 @@ colors:
 `38;5;N` after mapping; `ColorMode16` emits `30-37`/`90-97` and
 `40-47`/`100-107`, an RGB or palette color mapped to the nearest ANSI index;
 `ColorModeNone` emits attributes only, so a highlight drawn as a background
-color alone (a list's `CursorBg`) does not show; the `tui` form controls
-mark every selection with a glyph.
+color alone does not show: `tui.ThemeFor` gives the theme of a mode, and its
+theme of this one marks a selection in reverse video or with a glyph.
 
 `DetectColorMode()` reports what the terminal can show from the environment
 (`COLORTERM`, `TERM`): 16 colors on a text console (`TERM` of `linux`,
@@ -391,7 +392,10 @@ division approximation; `SoftLight` uses init-time LUTs replacing `math.Sqrt`.
   included. Enable via `SetPasteMode(true)` (bracketed paste); off, a paste
   arrives as keys, its newlines pressing Enter.
 - `EventKeyReport` — the outcome of a `SetKeyReport` ask: `Report` and `Source`
-- `EventFocus` — `Focused`, while releases come through the terminal's protocol
+- `EventFocus` — `Focused`: the screen gained or lost focus. Enable via
+  `SetFocusMode(true)`, whatever the keys report; a terminal without focus
+  reports sends none, of the hosts only a window does, and nothing says which
+  holds before the first.
 - `EventError`, `EventClosed`
 
 A standalone ESC press is told from an escape sequence by input pausing 10 ms after it.
@@ -565,6 +569,8 @@ one, and the script API a page of one's own is written against.
 
 - [`tui`](tui/README.md) — immediate-mode widget toolkit (regions, layout,
   widgets, scroll/editor state) built on the cell buffer model.
+- [`canvas`](canvas/README.md) — drawing below the size of a cell on a `tui`
+  region: half-block pixels, braille dots, and a layer of light that adds up.
 - [`inline`](inline/README.md) — styled text and in-place progress in the
   scrollback, for a CLI tool that does not own the screen.
 - [`glyph`](glyph/README.md) — for a host that draws cells itself: a bitmap face

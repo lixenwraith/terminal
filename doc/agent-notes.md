@@ -162,6 +162,10 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   both on random inputs into two identical buffers and compare them cell by
   cell. A change meant to show is patched into the old copy until nothing else
   differs; a space's foreground, dim and bold do not show, so compare those.
+- A `Theme` an app reads a role or a glyph from is `Full()` first: a role left
+  unset is the zero `Style`, and `Glyphs.Line` left unset is `LineNone`, which
+  draws nothing. A widget takes `Full()` itself.
+- `StatusBar` fills its row: what an app draws on that row goes after it.
 - What a terminal does to its screen on a resize shows only in that terminal:
   run the program in it under Xvfb, shrink it with `xdotool windowsize --sync`
   and take it with `import -window`. Alacritty, xterm and tmux all keep the

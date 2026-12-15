@@ -208,8 +208,9 @@ func poll(t *testing.T, term Terminal) Event {
 }
 
 // A terminal with the protocol is asked about it, pushed the flags and asked
-// what they came to before releases are reported; focus is reported with them,
-// and they end, Lost, as focus leaves. Going back to presses releases what is
+// what they came to before releases are reported; the terminal reports focus
+// with them, and they end, Lost, as focus leaves, which an application that
+// asked for no focus mode is not told. Going back to presses releases what is
 // held, pops the flags and stops focus reports, and Fini pops them too.
 // A modifier pressed or let go while a mouse button is held reports a drag where
 // the pointer is, with the modifiers it leaves; with no button held, or as a
@@ -252,7 +253,7 @@ func TestProtocolSourceComesAndGoes(t *testing.T) {
 	f.typed("\x1b[119;1;119u\x1b[O\x1b[I\x1b[119;1;119u")
 	lost := w
 	lost.Action, lost.Lost = KeyRelease, true
-	for _, want := range []Event{w, lost, {Type: EventFocus}, {Type: EventFocus, Focused: true}, w} {
+	for _, want := range []Event{w, lost, w} {
 		if ev := poll(t, term); ev != want {
 			t.Fatalf("got %+v, want %+v", ev, want)
 		}
@@ -264,7 +265,7 @@ func TestProtocolSourceComesAndGoes(t *testing.T) {
 			t.Fatalf("back to presses: %+v, want %+v", ev, want)
 		}
 	}
-	waitFor(t, "the pop", func() bool { return strings.Contains(f.written(), "\x1b[<u\x1b[?1004l\x1b[c") })
+	waitFor(t, "the pop", func() bool { return strings.Contains(f.written(), "\x1b[<u\x1b[c\x1b[?1004l") })
 	if n := f.pushed(); n != 0 {
 		t.Fatalf("%d pushes left", n)
 	}
@@ -283,6 +284,60 @@ func TestProtocolSourceComesAndGoes(t *testing.T) {
 	if i := strings.LastIndex(out, "\x1b[<u\x1b[?1004l"); i < 0 || i > strings.LastIndex(out, "\x1b[?1049l") {
 		t.Fatalf("Fini left the flags pushed: %q", out)
 	}
+}
+
+// Focus is reported to an application that asked with SetFocusMode and to no
+// other, whatever its keys report. The terminal sends focus reports while the
+// application or the key protocol wants them, and stops once neither does.
+func TestFocusIsReportedToWhoeverAsked(t *testing.T) {
+	f := &fakeKeyTerm{has: true}
+	term := newTerm(f, ColorMode256)
+	if err := term.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer term.Fini()
+	on, off := "\x1b[?1004h", "\x1b[?1004l"
+	count := func(seq string) int { return strings.Count(f.written(), seq) }
+	gone, back := Event{Type: EventFocus}, Event{Type: EventFocus, Focused: true}
+
+	term.SetFocusMode(true)
+	waitFor(t, "focus reports on", func() bool { return count(on) == 1 })
+	f.typed("\x1b[O\x1b[Ix")
+	for _, want := range []Event{gone, back, key('x')} {
+		if ev := poll(t, term); ev != want {
+			t.Fatalf("with presses: got %+v, want %+v", ev, want)
+		}
+	}
+
+	// The protocol coming and going leaves the reports the application asked for
+	term.SetKeyReport(KeyReportReleases, KeySourceProtocol)
+	if ev := poll(t, term); ev.Source != KeySourceProtocol {
+		t.Fatalf("asked for releases: %+v", ev)
+	}
+	term.SetKeyReport(KeyReportPresses, 0)
+	if ev := poll(t, term); ev != (Event{Type: EventKeyReport, Report: KeyReportPresses}) {
+		t.Fatalf("back to presses: %+v", ev)
+	}
+	waitFor(t, "the pop", func() bool { return f.pushed() == 0 })
+	if count(on) != 1 || count(off) != 0 {
+		t.Fatalf("the protocol changed the application's focus reports: %q", f.written())
+	}
+
+	// The protocol keeps the reports the application gives up, unread by it
+	term.SetKeyReport(KeyReportReleases, KeySourceProtocol)
+	if ev := poll(t, term); ev.Source != KeySourceProtocol {
+		t.Fatalf("asked again: %+v", ev)
+	}
+	term.SetFocusMode(false)
+	f.typed("\x1b[O\x1b[I\x1b[120;1;120u")
+	if ev := poll(t, term); ev != key('x') {
+		t.Fatalf("focus mode off: got %+v, want the key alone", ev)
+	}
+	if count(off) != 0 {
+		t.Fatalf("focus reports stopped under the protocol: %q", f.written())
+	}
+	term.SetKeyReport(KeyReportPresses, 0)
+	waitFor(t, "focus reports off", func() bool { return count(off) == 1 })
 }
 
 // A terminal without the protocol, one that takes the push without the flags

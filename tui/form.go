@@ -1,9 +1,6 @@
 package tui
 
-import (
-	"github.com/lixenwraith/color"
-	"github.com/lixenwraith/terminal"
-)
+import "github.com/lixenwraith/terminal"
 
 // FormField pairs a label with an editable text field
 type FormField struct {
@@ -101,42 +98,17 @@ func (f *FormState) HandleKey(key terminal.Key, r rune, mod terminal.Modifier) b
 type FormOpts struct {
 	LabelWidth int
 	Spacing    int
-	Style      FormStyle
+	Theme      Theme
 }
 
-// FormStyle defines form colors
-type FormStyle struct {
-	LabelFg  color.RGB
-	FieldFg  color.RGB
-	FieldBg  color.RGB
-	FocusBg  color.RGB
-	CursorFg color.RGB
-	CursorBg color.RGB
-	Bg       color.RGB
-}
-
-// DefaultFormStyle returns default form colors
-func DefaultFormStyle() FormStyle {
-	return FormStyle{
-		LabelFg:  color.RGB{R: 150, G: 150, B: 180},
-		FieldFg:  color.RGB{R: 220, G: 220, B: 220},
-		FieldBg:  color.RGB{R: 35, G: 35, B: 45},
-		FocusBg:  color.RGB{R: 45, G: 45, B: 60},
-		CursorFg: color.RGB{R: 0, G: 0, B: 0},
-		CursorBg: color.RGB{R: 200, G: 200, B: 200},
-		Bg:       color.RGB{R: 25, G: 25, B: 35},
-	}
-}
-
-// Form renders a multi-field form with labels and editable text fields, returns height used
+// Form renders a multi-field form, each label before its field on the
+// theme's Input, the focused field's label in its Text with the cursor, and
+// returns the height used
 func (r Region) Form(state *FormState, opts FormOpts) int {
 	if len(state.Fields) == 0 || r.H < 1 {
 		return 0
 	}
-	style := opts.Style
-	if style == (FormStyle{}) {
-		style = DefaultFormStyle()
-	}
+	th := opts.Theme.Full()
 	labelW := opts.LabelWidth
 	if labelW <= 0 {
 		for _, f := range state.Fields {
@@ -145,22 +117,22 @@ func (r Region) Form(state *FormState, opts FormOpts) int {
 		labelW += 2
 	}
 	spacing := max(opts.Spacing, 1)
+	text, muted := th.On(th.Input), th.Faint(th.Muted, th.Input)
 
 	y := 0
 	for i, field := range state.Fields {
 		if y >= r.H {
 			break
 		}
-		label := r.Sub(0, y, labelW, 1)
-		x := label.text(0, 0, field.Label, Style{Fg: style.LabelFg, Bg: style.Bg})
-		label.text(x, 0, ":", Style{Fg: style.LabelFg, Bg: style.Bg})
-
-		bg := style.FieldBg
+		st := th.Muted
 		if i == state.Focus {
-			bg = style.FocusBg
+			st = th.Text.ink()
 		}
-		r.Sub(labelW, y, r.W-labelW, 1).edit(field.State, "", i == state.Focus,
-			Style{Fg: style.FieldFg, Bg: bg}, Style{Fg: style.CursorFg, Bg: style.CursorBg}, Style{Fg: style.LabelFg, Bg: bg})
+		label := r.Sub(0, y, labelW, 1)
+		x := label.text(0, 0, field.Label, st)
+		label.text(x, 0, ":", st)
+
+		r.Sub(labelW, y, r.W-labelW, 1).edit(field.State, "", i == state.Focus, text, th.Cursor, muted, th.Glyphs.Cut)
 		y += spacing
 	}
 	return y

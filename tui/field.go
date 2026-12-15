@@ -40,6 +40,7 @@ type Field struct {
 // the value, indented. It returns the value's region, for a TextInput, Radio
 // or Toggle, and the rows it used.
 func (r Region) Field(y, labelW int, f Field, focused bool, th Theme) (Region, int) {
+	th = th.Full()
 	label := th.Muted
 	if focused {
 		label = th.Text
@@ -57,7 +58,7 @@ func (r Region) Field(y, labelW int, f Field, focused bool, th Theme) (Region, i
 		nameW = labelW - 2
 		r.run(2+min(RuneLen(f.Label), max(nameW, 0))+1, y, 1, th.Glyphs.Required, th.Accent)
 	}
-	r.textCut(2, y, nameW, f.Label, label)
+	r.textCut(2, y, nameW, f.Label, label, th.Glyphs.Cut)
 	value := r.Sub(x, y+rows-1, r.W-x, 1)
 
 	note, style := f.Error, th.Error
@@ -78,22 +79,24 @@ func (r Region) Field(y, labelW int, f Field, focused bool, th Theme) (Region, i
 // TextInput draws state's text on r's first row, or, empty, the placeholder
 // muted: a default shows what an empty value means. Focused, it draws on the
 // Input background with the cursor, scrolling to keep the cursor in view; a
-// muted '…' marks text out of view.
+// muted cut mark stands for text out of view.
 func (r Region) TextInput(state *TextFieldState, placeholder string, focused bool, th Theme) {
 	if r.W < 1 || r.H < 1 {
 		return
 	}
+	th = th.Full()
 	var bg Style
 	if focused {
 		bg = th.Input
 	}
-	r.Sub(0, 0, r.W, 1).edit(state, placeholder, focused, th.Text.On(bg), th.Cursor, th.Muted.On(bg))
+	r.Sub(0, 0, r.W, 1).edit(state, placeholder, focused, th.On(bg), th.Cursor, th.Faint(th.Muted, bg), th.Glyphs.Cut)
 }
 
 // Group draws a foldable group's header at y: the focus mark, the Folded or
 // Unfolded glyph and the title, and while folded, a muted summary of what
 // it holds
 func (r Region) Group(y int, title, summary string, open, focused bool, th Theme) {
+	th = th.Full()
 	mark, style := th.Glyphs.Folded, th.Muted
 	if open {
 		mark = th.Glyphs.Unfolded
@@ -107,6 +110,6 @@ func (r Region) Group(y int, title, summary string, open, focused bool, th Theme
 	r.text(4, y, title, style)
 	if !open && summary != "" {
 		x := 2 + 2 + RuneLen(title) + 2
-		r.textCut(x, y, r.W-x, summary, th.Muted)
+		r.textCut(x, y, r.W-x, summary, th.Muted, th.Glyphs.Cut)
 	}
 }

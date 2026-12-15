@@ -40,7 +40,7 @@ func (r Region) KeyValueColumn(y, keyW int, key, value string, keyStyle, valStyl
 	}
 
 	r.keyColumn(y, keyW, key, keyStyle, sep)
-	r.textCut(keyW+1, y, valW, value, valStyle)
+	r.textCut(keyW+1, y, valW, value, valStyle, '…')
 }
 
 // keyColumn draws key right-aligned in the keyW columns before the separator,

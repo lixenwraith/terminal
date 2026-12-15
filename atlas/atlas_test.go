@@ -2,6 +2,7 @@ package atlas
 
 import (
 	"encoding/binary"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -25,12 +26,13 @@ func TestEveryRuneIsOneColumnAndPrintableASCIIIsThere(t *testing.T) {
 	}
 }
 
-// A toast shows its icon in a window as in a terminal: the face holds each one
-// tui draws, the tool drawing those Hack lacks
-func TestTheFaceHoldsEveryToastIcon(t *testing.T) {
-	for severity, r := range tui.ToastIcons {
-		if !Hack().Strikes()[0].Has(r) {
-			t.Errorf("severity %d: %U is not in the face", severity, r)
+// A window shows a widget as a terminal does: the face holds every rune of
+// tui's Unicode set, the tool drawing those Hack lacks
+func TestTheFaceHoldsEveryRuneOfTheUnicodeSet(t *testing.T) {
+	set := reflect.ValueOf(tui.GlyphsUnicode)
+	for i := range set.NumField() {
+		if f := set.Field(i); f.Kind() == reflect.Int32 && !Hack().Strikes()[0].Has(rune(f.Int())) {
+			t.Errorf("%s: %U is not in the face", set.Type().Field(i).Name, f.Int())
 		}
 	}
 }

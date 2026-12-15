@@ -63,6 +63,7 @@ func TestFocusEndsHolds(t *testing.T) {
 	}
 
 	r.focus = true
+	r.focusMode.Store(true)
 	w := Event{Type: EventKey, Key: KeyRune, Rune: 'w'}
 	r.holds.Report(17, w, func(Event) {})
 	r.parseInput([]byte("\x1b[O\x1b[I"))

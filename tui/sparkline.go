@@ -8,8 +8,17 @@ var SparklineChars = []rune{'▁', '▂', '▃', '▄', '▅', '▆', '▇', '�
 // SparklineOpts configures sparkline rendering
 type SparklineOpts struct {
 	Min, Max float64 // Range bounds, auto-scale if both 0
-	Style    Style
-	Gaps     bool // A value at or under Min is blank, so a histogram's empty bin stands apart from its least
+	Style    Style   // Unset, the theme's Accent color
+	Gaps     bool    // A value at or under Min is blank, so a histogram's empty bin stands apart from its least
+	Theme    Theme
+}
+
+// style is the line's: its own, or the theme's Accent color
+func (o *SparklineOpts) style() Style {
+	if !o.Style.IsZero() {
+		return o.Style
+	}
+	return o.Theme.Full().Accent.colors()
 }
 
 // sparkScale maps values to SparklineChars over opts' bounds, or the
@@ -70,10 +79,11 @@ func (r Region) Sparkline(x, y, width int, values []float64, opts SparklineOpts)
 	// The last width values where there are more, the rest of the width the floor
 	shown := values[max(0, len(values)-width):]
 	cells, at := r.span(y, x, past(x, width))
-	floor, floorCh := opts.Style.dim(), scale.level(scale.lo)
+	st := opts.style()
+	floor, floorCh := st.dim(), scale.level(scale.lo)
 	for i := range cells {
 		if k := at - x + i; k < len(shown) {
-			opts.Style.put(&cells[i], scale.level(shown[k]))
+			st.put(&cells[i], scale.level(shown[k]))
 		} else {
 			floor.put(&cells[i], floorCh)
 		}
@@ -85,8 +95,8 @@ func (r Region) SparklineV(x, y, height int, values []float64, opts SparklineOpt
 	if height <= 0 || len(values) == 0 {
 		return
 	}
-	scale := newSparkScale(values, opts)
+	scale, st := newSparkScale(values, opts), opts.style()
 	for i, v := range values[max(0, len(values)-height):] {
-		r.CellStyled(x, y+height-1-i, scale.level(v), opts.Style)
+		r.CellStyled(x, y+height-1-i, scale.level(v), st)
 	}
 }

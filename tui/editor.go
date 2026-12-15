@@ -1,61 +1,32 @@
 package tui
 
-import (
-	"github.com/lixenwraith/color"
-	"github.com/lixenwraith/terminal"
-)
-
 // EditorOpts configures editor rendering
 type EditorOpts struct {
 	LineNumbers  bool
-	LineNumWidth int // 0 = auto-size
-	Border       LineType
+	LineNumWidth int      // 0 = auto-size
+	Border       LineType // LineNone, no border
 	Focused      bool
-	Style        EditorStyle
+	Theme        Theme
 }
 
-// EditorStyle defines editor colors
-type EditorStyle struct {
-	TextFg        color.RGB
-	TextBg        color.RGB
-	CursorFg      color.RGB
-	CursorBg      color.RGB
-	LineNumFg     color.RGB
-	LineNumBg     color.RGB
-	CurrentLineBg color.RGB
-	BorderFg      color.RGB
-}
-
-// DefaultEditorStyle returns default colors
-func DefaultEditorStyle() EditorStyle {
-	return EditorStyle{
-		TextFg:        color.RGB{R: 220, G: 220, B: 220},
-		TextBg:        color.RGB{R: 25, G: 25, B: 35},
-		CursorFg:      color.RGB{R: 0, G: 0, B: 0},
-		CursorBg:      color.RGB{R: 200, G: 200, B: 200},
-		LineNumFg:     color.RGB{R: 100, G: 100, B: 120},
-		LineNumBg:     color.RGB{R: 30, G: 30, B: 40},
-		CurrentLineBg: color.RGB{R: 35, G: 35, B: 50},
-		BorderFg:      color.RGB{R: 80, G: 80, B: 100},
-	}
-}
-
-// Editor renders multi-line editor and returns content height used
+// Editor renders a multi-line editor in its theme's Text, the cursor's line
+// on its Input while focused, and returns the content height used
 func (r Region) Editor(state *EditorState, opts EditorOpts) int {
 	if r.W < 3 || r.H < 1 {
 		return 0
 	}
-	style := opts.Style
-	if style == (EditorStyle{}) {
-		style = DefaultEditorStyle()
-	}
+	th := opts.Theme.Full()
 
 	content := r
 	if opts.Border != LineNone {
 		if r.H < 3 {
 			return 0
 		}
-		r.Box(opts.Border, style.BorderFg)
+		border := th.Border
+		if opts.Focused {
+			border = th.Focus
+		}
+		r.BoxStyle(opts.Border, border.On(th.Text))
 		content = r.Inset(1)
 	}
 
@@ -73,8 +44,7 @@ func (r Region) Editor(state *EditorState, opts EditorOpts) int {
 	}
 	state.AdjustScroll(text.W, text.H)
 
-	num := Style{Fg: style.LineNumFg, Bg: style.LineNumBg}
-	mark := Style{Fg: style.LineNumFg, Attr: terminal.AttrDim}
+	num, rule := th.Muted.On(th.Text), th.Border.On(th.Text)
 	for y := range text.H {
 		line := state.ScrollY + y
 		if gutterW > 0 {
@@ -83,12 +53,12 @@ func (r Region) Editor(state *EditorState, opts EditorOpts) int {
 			} else {
 				gutter.run(0, y, gutterW-1, ' ', num)
 			}
-			gutter.CellStyled(gutterW-1, y, '│', Style{Fg: num.Fg, Bg: num.Bg, Attr: terminal.AttrDim})
+			gutter.CellStyled(gutterW-1, y, th.Glyphs.Line.runes()[boxV], rule)
 		}
 
-		st := Style{Fg: style.TextFg, Bg: style.TextBg}
+		st, mark := th.Text, th.Muted.dim().On(th.Text)
 		if line == state.CursorLine && opts.Focused {
-			st.Bg = style.CurrentLineBg
+			st, mark = th.On(th.Input), th.Ink(th.Muted.dim(), th.Input)
 		}
 		if line >= len(state.Lines) {
 			text.run(0, y, text.W, ' ', st)
@@ -109,19 +79,19 @@ func (r Region) Editor(state *EditorState, opts EditorOpts) int {
 			}
 		}
 		if state.ScrollX > 0 && s != "" {
-			edge(0, '◀')
+			edge(0, th.Glyphs.Left)
 		}
 		if len(shown) < len(rest) {
-			edge(text.W-1, '▶')
+			edge(text.W-1, th.Glyphs.Right)
 		}
 		if y == 0 && state.ScrollY > 0 {
-			edge(text.W-1, '▲')
+			edge(text.W-1, th.Glyphs.Up)
 		}
 		if y == text.H-1 && state.ScrollY+text.H < len(state.Lines) {
-			edge(text.W-1, '▼')
+			edge(text.W-1, th.Glyphs.Down)
 		}
 		if here {
-			text.cursor(at, y, Style{Fg: style.CursorFg, Bg: style.CursorBg})
+			text.cursor(at, y, th.Cursor)
 		}
 	}
 

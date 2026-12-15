@@ -36,18 +36,14 @@ cells := make([]terminal.Cell, w*h)
 
 list := tui.NewScrollState(len(items), h-2)
 list.Selection = 0
+th := tui.ThemeFor(term.ColorMode()) // true color, the ANSI 16 or none
 
 for {
     root := tui.NewRegion(cells, w, 0, 0, w, h)
-    root.Fill(color.Gunmetal)
-
-    root.Box(tui.LineRounded, color.SteelBlue)
-    content := root.Inset(1)
-    content.List(buildItems(items), list.Selection, list.Offset, tui.ListOpts{
-        CursorBg: color.DarkSlate,
-    })
+    content := root.Pane(tui.PaneOpts{Title: "files", Focused: true, Theme: th})
+    content.List(buildItems(items), list.Selection, list.Offset, tui.ListOpts{Theme: th})
     content.ScrollBar(content.W-1, list.Offset, list.Visible, list.Total,
-        color.IronGray)
+        tui.ScrollBarOpts{Theme: th})
 
     term.Flush(cells, w, h)
 
@@ -77,8 +73,8 @@ for {
 ```go
 cols := tui.SplitH(root, 0.3, 0.7)          // ratio split, normalized
 rows := tui.SplitV(cols[1], 0.5, 0.5)
-side, main := tui.SplitHFixed(root, 24)     // fixed left width
-top, rest := tui.SplitVFixed(root, 3)       // fixed top height
+side, main := tui.Dock(root, tui.SideLeft, 24) // a panel of fixed width, and the rest
+bar, rest := tui.Dock(main, tui.SideBottom, 1) // any of the four sides
 dlg := tui.Center(root, 50, 12)             // centered sub-region
 ```
 
@@ -108,39 +104,87 @@ String utilities operate on rune counts: `RuneLen`, `Truncate` /
 the line breaks after `.`, `,`, `:`, `/`, `[` or `]`) and `WrapCount`, the
 lines it makes without making them.
 
-`Style{Fg, Bg, Attr}` bundles cell appearance; most widget option structs
-accept it.
+`Style{Fg, Bg, Attr}` bundles cell appearance. Its background is one of
+three. None, the zero `Bg`, keeps the cell's: `Transparent()` says so of any
+style, and is set where the zero `Style` is not. A color is drawn as it
+reads, black among them once `Opaque()` says so. The terminal's own is
+`terminal.AttrBgDefault`. A zero `Fg` is unset in the same way, and black
+once `Inked()` says so. `ANSI(i, attr)` and `OnANSI(i)` name one of the
+ANSI 16 in the terminal's shade of it, and `s.On(surface)` is `s` drawn on a
+surface. `FillStyle` follows the same rule, and `Fill` writes its color as it
+reads. The zero `Style` is unset: a widget draws its theme's role in its
+place.
 
 ## Widgets
 
 Widgets are stateless render functions (mostly `Region` methods). Application
 state lives in plain structs passed by pointer. Available renderers:
 
-boxes and lines (`Box`, `BoxFilled`, `HLine`, `VLine` — single, double,
-rounded, heavy, dashed and ASCII line types), `List`, `Table`, `Tree`, `TabBar`, `KeyValue` /
-`KeyValueWrap`, `Progress` / `ProgressV` / `Gauge` / `Spinner`,
-`ProgressOverlay`, `Sparkline` / `SparklineV`, `TextField`, `Editor`,
-`Modal` / `ConfirmDialog`, `Toast`, `ScrollBar` / `ScrollIndicator`, masonry
-layout.
+boxes and lines (`Box`, `BoxFilled`, `HLine`, `VLine`, `Divider` — single,
+double, rounded, heavy, dashed and ASCII line types), `Pane`, `List`,
+`Table`, `Tree`, `TabBar`, `StatusBar`, `KeyValue` / `KeyValueWrap`,
+`Progress` / `ProgressV` / `Gauge` / `Spinner`, `ProgressOverlay`,
+`Sparkline` / `SparklineV`, `TextField`, `Editor`, `Button`, `Modal` /
+`ConfirmDialog` / `AlertDialog`, `Toast`, `ScrollBar` / `ScrollIndicator`,
+masonry layout.
 
 Representative patterns below; remaining widgets follow the same
-opts-struct + state-struct shape — read the source for full options.
+opts-struct + state-struct shape — read the source for full options. Every
+widget draws from a `Theme`: the `Theme` field of its options, or its last
+argument. A zero value asks for nothing: the zero `LineType` is `LineNone`,
+which draws no line or, where a widget is always framed, the theme's; the
+zero `CheckState` is `CheckHidden`, no box.
 
 ### Theme and form controls
 
-A `Theme` is one `Style` per role (`Text`, `Muted`, `Accent`, `Selected`,
-`Input`, `Cursor`, `Error`, `Border`) plus the `Glyphs` widgets draw. A
-role's `Attr` may carry color bits, a palette index or the terminal's own
-color, so an application builds one theme per color tier and every control
+A `Theme` is one `Style` per role plus the `Glyphs` widgets draw. The inks
+are foregrounds drawn on whatever is beneath: `Text` (its `Bg` is the
+panel's), `Muted`, `Accent`, `Disabled`, `Error`, `Success`, `Warning`,
+`Border`, `Focus`, `Thumb` and `Track`. The surfaces are backgrounds:
+`Selected`, `Idle` (the cursor row of a list out of focus), `Input`,
+`Raised` (modals, dialogs, toasts, overlays) and `Bar`. `Cursor`, `Button`,
+`ButtonFocus`, `ButtonOff` (a button that cannot be pressed) and `Shadow` are
+whole styles. A widget takes its colors from the theme alone, so one drawn
+differently is given a copy with the role changed.
+
+A theme of one's own is a `Theme` value, built whole or from a copy of
+another. A role left unset draws as the role nearest it, in the end as
+`Text`'s foreground under an attribute the way `MonoTheme` draws, so a
+theme that sets `Text` alone reads whole and each role it names refines it.
+The zero `Theme` is `DefaultTheme`, and `Full()` is a theme with all of that
+filled in, for an application that draws in its roles.
+
+```go
+paper := tui.Theme{Text: tui.Style{Fg: ink, Bg: white}} // whole as it is
+paper.Accent = tui.Style{Fg: blue, Attr: terminal.AttrBold}
+paper.Selected = tui.Style{Bg: wash}
+tui.AddTheme("paper", paper) // found by name beside the package's own
+```
+
+An ink is chosen against the panel. A surface that names no foreground, or
+keeps `Text`'s, takes the inks as they are. A background under another
+foreground is a pair chosen together, black on gray for a bar, and
+everything on it draws in that foreground: an ink keeps its styles, and
+`Muted` and `Disabled` are dimmed. `th.On(surface)` is the body text on a
+surface, `th.Ink(role, surface)` a role on it and `th.Faint(role, surface)`
+a lesser one, for an application that draws its own widgets by the same
+rule; `r.Shadow(box, th.Shadow)` shades the cells a box floats over.
+
+A role's `Attr` may carry color bits, a palette index or the terminal's own
+color, so an application builds one theme per color tier and every widget
 draws alike in each: `DefaultTheme` is dark true color, `Theme16` uses the
 ANSI 16 on the terminal's own background, `MonoTheme` uses attributes
-alone, and `ThemeFor(term.ColorMode())` picks among them. A selection
-always changes a glyph (a radio mark, a pointer, the focus mark), so it reads
-without color. A reverse-video `Selected` with no color of its own
-(`Theme16`, `MonoTheme`) keeps the terminal's own foreground in every cell
-drawn on it, so the cursor row is one bar. `GlyphsUnicode`, `GlyphsCP437`
-(text consoles) and `GlyphsASCII` (outside UTF-8) are the glyph sets;
-`Glyphs.Line` is the line type of frames, rules and wires.
+alone, and `ThemeFor(term.ColorMode())` picks among them. `Themes()` ranges
+over the named ones, `ThemeNamed` finds one and `AddTheme` adds an
+application's own. A selection always changes a glyph (a radio mark, a
+pointer, the focus mark), so it reads without color. A reverse-video surface
+with no color of its own (`Theme16`, `MonoTheme`) keeps the terminal's own
+foreground in every cell drawn on it, so the cursor row is one bar.
+`GlyphsUnicode`, `GlyphsCP437` (text consoles) and `GlyphsASCII` (outside
+UTF-8) are the glyph sets: the marks, the cut and scroll marks, a scroll
+bar's and a progress bar's runes, a toast's icons, the spinner, and
+`Glyphs.Line`, the line type of frames, rules and wires. A set of one's own
+starts from a copy of one of these.
 
 ```go
 th := tui.DefaultTheme
@@ -190,18 +234,23 @@ form.Group(y, "tls", "on, pinned", tlsOpen, focus.Index == 2, th)
 items := make([]tui.ListItem, 0, len(files))
 for _, f := range files {
     items = append(items, tui.ListItem{
-        Icon: '▸', IconFg: color.Amber,
-        Text: f.Name, TextStyle: tui.Style{Fg: color.LightGray},
+        Icon: '▸', IconStyle: th.Warning,
+        Text: f.Name, // in the theme's Text; TextStyle sets a row's own
     })
 }
-r.List(items, state.Selection, state.Offset, tui.ListOpts{CursorBg: color.DarkSlate})
-r.ScrollBar(r.W-1, state.Offset, state.Visible, state.Total, color.IronGray)
+r.List(items, state.Selection, state.Offset, tui.ListOpts{Idle: !focused, Theme: th})
+r.ScrollBar(r.W-1, state.Offset, state.Visible, state.Total, tui.ScrollBarOpts{Theme: th})
 ```
 
-A `ListItem`'s `Bg` colors its whole row, as a diff's added or removed line or a
-marked file is, and the cursor's `CursorBg` covers it. Its `Spans`, where set,
-are its text in several styles, as a size's unit or a date's age in a color of
-its own; a `BarSection`'s `Spans` are its value so.
+A `ListItem`'s `RowStyle` colors its whole row, as a diff's added or removed
+line or a marked file is, and the cursor's `Selected` covers it. Its `Spans`,
+where set, are its text in several styles, as a size's unit or a date's age
+in a color of its own; a `BarSection`'s `Spans` are its value so. A
+`BarSection`'s label stands `BarOpts.LabelGap` cells from its value, and a
+tree node's `Suffix` a cell after its label.
+
+`Progress` and a `Gauge`'s bar are drawn in whole cells, the last one filled
+from half a cell on, so no half block shows a gap beside the track.
 
 A sparkline with `Gaps` draws a value at or under `Min` blank and the least
 above it as the lowest block, so a histogram's lone entry stands apart from an
@@ -233,19 +282,17 @@ case terminal.MouseActionRelease:
 
 ```go
 dlg := tui.Center(root, 50, 12)
-content := dlg.Modal(tui.ModalOpts{
-    Title:    "Settings",
-    Border:   tui.LineDouble,
-    BorderFg: color.SteelBlue,
-    TitleFg:  color.White,
-    Bg:       color.DarkSlate,
-})
-content.TextBlock(0, 0, body, fg, color.DarkSlate, terminal.AttrNone)
+content := dlg.Modal(tui.ModalOpts{Title: "Settings", Border: tui.LineDouble, Theme: th})
+content.TextBlockStyled(0, 0, body, th.Text.Transparent()) // on the modal's Raised
+ok := content.Button(2, content.H-1, "Save", tui.ButtonOpts{Focused: true, Theme: th})
+// a press is the button's where ok.Contains(ev.MouseX, ev.MouseY)
 ```
 
-`Modal` fills, borders, titles, and returns the content region; its hint, on
-the right of the top edge, gives way to the title. `ConfirmDialog` adds
-yes/no buttons with focus state.
+`Modal` fills in the theme's `Raised`, borders, titles, and returns the
+content region; its hint, on the right of the top edge, gives way to the
+title. `Button` draws a label as a button and returns the region it covers;
+in focus it shows the theme's `Pointer`. `ConfirmDialog` adds yes/no buttons
+with focus state.
 
 ### Progress overlay
 
@@ -307,10 +354,9 @@ Pure logic, no rendering — usable independently:
 
 - Width calculations count runes, one column each, as `Flush` draws a wide or
   joining rune as U+FFFD.
-- Zero-value `color.RGB` in style fields generally means "inherit"
-  (widget default or row background) — check specific widget docs. A zero
-  background with no Bg color bits is transparent: the cell keeps the
-  background beneath it, bits and all.
-- Mouse hit testing: `TabBar` returns `[]TabBounds`, and `ScrollDrag` maps a
-  scrollbar's rows to offsets; other widgets require application-side
+- A style field left unset takes its theme's role; a `Style` with no
+  background keeps the one beneath it, bits and all.
+- Mouse hit testing: `Region.Contains` takes a mouse event's cell, `Button`
+  returns its region, `TabBar` returns `[]TabBounds`, and `ScrollDrag` maps
+  a scrollbar's rows to offsets; other widgets require application-side
   geometry from the regions used.
