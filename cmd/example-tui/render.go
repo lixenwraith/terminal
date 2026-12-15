@@ -131,9 +131,9 @@ func (a *appState) render() {
 		return
 	}
 
-	header, rest := tui.SplitVFixed(root, 1)
-	body, tail := tui.SplitVFixed(rest, rest.H-2)
-	status, footer := tui.SplitVFixed(tail, 1)
+	header, rest := tui.Dock(root, tui.SideTop, 1)
+	footer, rest := tui.Dock(rest, tui.SideBottom, 1)
+	status, body := tui.Dock(rest, tui.SideBottom, 1)
 
 	if a.view == viewHex {
 		a.renderHexHeader(header)

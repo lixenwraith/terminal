@@ -73,8 +73,8 @@ for {
 ```go
 cols := tui.SplitH(root, 0.3, 0.7)          // ratio split, normalized
 rows := tui.SplitV(cols[1], 0.5, 0.5)
-side, main := tui.SplitHFixed(root, 24)     // fixed left width
-top, rest := tui.SplitVFixed(root, 3)       // fixed top height
+side, main := tui.Dock(root, tui.SideLeft, 24) // a panel of fixed width, and the rest
+bar, rest := tui.Dock(main, tui.SideBottom, 1) // any of the four sides
 dlg := tui.Center(root, 50, 12)             // centered sub-region
 ```
 

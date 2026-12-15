@@ -51,30 +51,32 @@ func splitRatios(total int, ratios []float64, part func(at, n int) Region) []Reg
 
 // --- Fixed-size splitting ---
 
-// SplitHFixed splits with fixed left width, rest to right
-func SplitHFixed(r Region, leftW int) (left, right Region) {
-	if leftW > r.W {
-		leftW = r.W
-	}
-	if leftW < 0 {
-		leftW = 0
-	}
-	left = r.Sub(0, 0, leftW, r.H)
-	right = r.Sub(leftW, 0, r.W-leftW, r.H)
-	return
-}
+// Side is an edge of a region
+type Side uint8
 
-// SplitVFixed splits with fixed top height, rest to bottom
-func SplitVFixed(r Region, topH int) (top, bottom Region) {
-	if topH > r.H {
-		topH = r.H
+const (
+	SideLeft Side = iota
+	SideRight
+	SideTop
+	SideBottom
+)
+
+// Dock gives a panel n columns or rows along one side of r, and the rest of r
+// to what stands beside it: a sidebar and its content, a header and a body.
+// n is held to what r has.
+func Dock(r Region, side Side, n int) (panel, rest Region) {
+	if side == SideLeft || side == SideRight {
+		n = min(max(n, 0), r.W)
+		if side == SideLeft {
+			return r.Sub(0, 0, n, r.H), r.Sub(n, 0, r.W-n, r.H)
+		}
+		return r.Sub(r.W-n, 0, n, r.H), r.Sub(0, 0, r.W-n, r.H)
 	}
-	if topH < 0 {
-		topH = 0
+	n = min(max(n, 0), r.H)
+	if side == SideTop {
+		return r.Sub(0, 0, r.W, n), r.Sub(0, n, r.W, r.H-n)
 	}
-	top = r.Sub(0, 0, r.W, topH)
-	bottom = r.Sub(0, topH, r.W, r.H-topH)
-	return
+	return r.Sub(0, r.H-n, r.W, n), r.Sub(0, 0, r.W, r.H-n)
 }
 
 // --- Equal splitting ---

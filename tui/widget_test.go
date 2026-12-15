@@ -1263,3 +1263,26 @@ func TestAnUnsetSeparatorIsTheThemesLineBetweenBlanks(t *testing.T) {
 		t.Errorf("tabs %q, bar %q", tabs, bar)
 	}
 }
+
+// A docked panel takes its side of the region and what stands beside it the
+// rest, the two covering the region between them; a panel wider than the
+// region takes all of it
+func TestDockSplitsARegionBetweenAPanelAndTheRest(t *testing.T) {
+	root := canvas(10, 6, Theme{}).Sub(1, 1, 7, 4)
+	for side, want := range map[Side][2][4]int{
+		SideLeft:   {{1, 1, 3, 4}, {4, 1, 4, 4}},
+		SideRight:  {{5, 1, 3, 4}, {1, 1, 4, 4}},
+		SideTop:    {{1, 1, 7, 3}, {1, 4, 7, 1}},
+		SideBottom: {{1, 2, 7, 3}, {1, 1, 7, 1}},
+	} {
+		panel, rest := Dock(root, side, 3)
+		px, py, pw, ph := panel.Bounds()
+		rx, ry, rw, rh := rest.Bounds()
+		if got := [2][4]int{{px, py, pw, ph}, {rx, ry, rw, rh}}; got != want {
+			t.Errorf("side %d: panel and rest %v, want %v", side, got, want)
+		}
+		if panel, rest = Dock(root, side, 99); panel.W != 7 || panel.H != 4 || rest.W*rest.H != 0 {
+			t.Errorf("side %d: a panel past the region is %dx%d beside %dx%d", side, panel.W, panel.H, rest.W, rest.H)
+		}
+	}
+}
