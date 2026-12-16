@@ -1,224 +1,296 @@
 # Term Bench report
 
-The terminal module at v0.13.1 against tcell v3.6.0, Bubble Tea v2.3.0,
-notcurses v3.0.18, ncurses 6.4, termbox2 v2.7.0, FTXUI v7.0.3, ratatui v0.30.2
-and crossterm v0.29.0: the time and bytes a frame costs, which way of handing
-frames over suits which scene, and what each library asks of the terminal.
+How the terminal module compares with eight other terminal libraries: how long
+a frame takes to draw, how many bytes it sends, and what each library needs
+from the terminal it draws on.
 
-## How it was run
+## Summary
 
-- go1.27.5 linux/amd64 on a 4-vCPU cloud VM, nothing else running, pinned to
-  one core (`taskset -c 1`), GOMAXPROCS=1, 600 frames x 7 runs, the median.
-- `go run . encode -native DIR -libs terminal,tcell,tcell-full,notcurses,...`
-  after `native/build.sh DIR`; every native row passed `go run . check`, but
-  notcurses (a stale background on 0.1 % of `pal256` cells in truecolor).
-- The VM restarted during the pass: `text` and `pal256` at 240x66 ran on a
-  faster host. Rows compare only within one scene, size and mode, where every
-  row ran on one host.
-- Times are over the module's row of the same scene; Bubble Tea, which draws
-  on its own 120 Hz clock, is over `terminal-paced`.
-- Diffed: the app hands over the cells that changed. Whole (`-full`): every
-  cell, the diff left to the library, as the module is always used. ratatui and
-  Bubble Tea take whole frames only. Each library's faster row is shown.
+Each library's rank in each column, 1 the best, averaged over both screen
+sizes and color modes:
+
+```
+              idle  sparse  plasma  text  bytes  sync
+terminal         2       1       1     1      2   yes
+crossterm        1       2       2     2      3    no
+termbox2         5       3       4     3      6    no
+FTXUI            7       4       3     5      9    no
+Bubble Tea       4       8       9     6      1   ask
+ncurses          3       9       8     4      5    no
+ratatui          9       5       5     7      4    no
+notcurses        8       6       6     8      7    no
+tcell            6       7       7     9      8   yes
+```
+
+- idle, sparse, plasma, text: the time a frame takes when nothing, some, every
+  cell or the text on screen changes. bytes: what is sent, over all scenes.
+  sync: whether a terminal is kept from showing half a frame.
+- In truecolor the module is the fastest of the nine wherever cells change. On
+  a frame of moving dots the others take from 2.2 times as long (crossterm) to
+  22 times (ncurses).
+- crossterm is the one close rival. It is within 20 % on scrolling text, and in
+  256 colors it is 8 % faster on `sparse` and `plasma`, where its frames arrive
+  already reduced to the palette and the module reduces them itself.
+- On a still screen crossterm takes a fifth of the module's time and ncurses
+  the same time: both are told which cells changed, where the module compares
+  the whole frame to find them, in 5 to 13 microseconds.
+- The module allocates no memory while drawing. On one 120x40 `plasma` frame
+  tcell allocates 27,000 times and Bubble Tea 57,000 times.
+- The module and Bubble Tea send the fewest bytes, within 1 % of each other.
+
+## What was run
+
+The libraries:
+
+```
+terminal    v0.13.2   Go     the module
+tcell       v3.6.0    Go
+Bubble Tea  v2.3.0    Go
+notcurses   v3.0.18   C
+ncurses     6.4       C
+termbox2    v2.7.0    C
+FTXUI       v7.0.3    C++
+ratatui     v0.30.2   Rust
+crossterm   v0.29.0   Rust
+```
+
+The scenes, each a loop of 120 frames over a status bar whose counter ticks:
+
+- `idle`: a still screen. Only the counter changes.
+- `sparse`: dots moving over a still map, each with a fading trail. 19 % of
+  the cells change every frame.
+- `plasma`: a moving field of color. Nearly every cell changes every frame.
+- `text`: a screen of text scrolling up one line a frame. Every letter
+  changes, the colors do not.
+- `pal256`: `plasma` drawn in the 256-color palette. 44 % of the cells change.
+
+Each scene ran at two screen sizes, 120x40 and 240x66, in truecolor and in 256
+colors.
+
+How to read the figures:
+
+- A time is a multiple of the module's time on the same scene, size and color
+  mode: 2.0 is twice as long, 0.5 half as long.
+- A table gives the average of the two screen sizes. They agree closely; a
+  note says where they do not.
+- An app can hand a library only the cells that changed, or the whole frame
+  for the library to compare
+  ([Changes or whole frames](#changes-or-whole-frames)). Each library is shown
+  the way that is faster for it. The module, ratatui and Bubble Tea take whole
+  frames only.
+
+How it was run:
+
+- go1.27.4 linux/amd64 on an idle 4-vCPU cloud VM, pinned to one core
+  (`taskset -c 1`), GOMAXPROCS=1, 600 frames x 7 runs, the median run.
+- `native/build.sh DIR`, then `go run . encode -native DIR -libs
+  terminal,tcell,tcell-full,notcurses,...`, both rows of every library.
+- Each row was read three times and the middle reading kept: even idle, a
+  shared VM slows a few rows of a pass by around half.
+- Bubble Tea draws on its own 120 Hz clock and cannot run back to back, so it
+  is set against the module on that clock (`terminal-paced`), read once.
+- `go run . check` replays each C, C++ and Rust library's output into a
+  terminal emulator. All draw every scene as it is, but notcurses, which leaves
+  a stale background on 0.3 % of `pal256` cells in truecolor.
 
 ## Time a frame
 
-The module's frame in microseconds:
+What the module takes, in microseconds. At 60 frames a second a frame has
+16,667:
 
 ```
-                idle  sparse  plasma   text  pal256
-120x40 tc        4.5    51.6   173.3   25.2    77.3
-120x40 256       8.2    58.4   133.6   23.6    84.9
-240x66 tc       10.4   187.9   556.0   53.1   204.5
-240x66 256      11.2   205.6   425.9   53.0   215.8
+                    idle  sparse  plasma  text  pal256
+120x40 truecolor     5.2      39     126    17      61
+120x40 256 colors    5.3      46      96    17      60
+240x66 truecolor      13     142     430    56     212
+240x66 256 colors     10     161     326    55     208
 ```
 
-Each library over the module, the range over both sizes and modes:
+Every library against it in truecolor:
 
 ```
-             idle        sparse      plasma      text        pal256
-tcell        12 to 22    9 to 11     14 to 18    29 to 31    10 to 12
-notcurses    16 to 43    5 to 8      3 to 18     15 to 17    15 to 18
-ncurses      1.0 to 2.0  9 to 25     8 to 26     3.5 to 3.8  11 to 18
-termbox2     5.6 to 16   1.8 to 3.7  1.8 to 4.0  2.7 to 2.9  2.9 to 3.9
-FTXUI        18 to 38    2.9 to 3.9  2.6 to 2.8  5.0 to 5.4  3.0 to 3.3
-ratatui      19 to 48    3.5 to 6.5  2.6 to 5.3  8.7 to 10   3.9 to 4.4
-crossterm    0.1 to 0.3  1.0 to 2.6  1.0 to 4.6  1.2         1.4 to 1.6
-Bubble Tea   2.3 to 5.1  11 to 19    16 to 24    5.7 to 12   12 to 24
+              idle  sparse  plasma  text  pal256
+terminal       1.0     1.0     1.0   1.0     1.0
+crossterm      0.2     2.2     4.1   1.2     1.4
+termbox2       7.9     3.2     3.6   2.7     3.5
+FTXUI           18     3.7     2.5   4.8     3.0
+ratatui         25     5.8     5.1   9.3     4.0
+notcurses       20     4.8     3.0    16      15
+Bubble Tea     3.5      13      15   7.1      14
+tcell           12     9.9      13    30      11
+ncurses        1.0      22      24   3.6      16
 ```
 
-- The module leads every scene whose cells change. It allocates nothing, diffs
-  cells as 64-bit words, draws a gap of up to 3 cells instead of moving over
-  it, and sends one SGR at a change of style.
-- crossterm leads `idle`: handed the status bar alone, it has no screen to
-  compare, where the module, handed the frame, compares all of it. The app pays
-  for knowing what changed.
-- crossterm handed whole frames ties the module on 256-color `plasma` (0.97 to
-  1.01): every cell changes, both send the same bytes, and its frames came
-  reduced to the palette before timing, where the module reduces inside it.
-- FTXUI is second on `plasma`: it writes every cell with no diff, which costs
-  nothing when every cell changes and 18 to 38 times the module on `idle`.
-- ncurses spends 40 % of `sparse` in terminfo's `tiparm`, formatting each
-  truecolor color through its capability string.
-- The module allocates nothing a frame, nor do termbox2, ncurses and FTXUI;
-  crossterm and ratatui allocate up to 390 times, notcurses once a cell drawn,
-  tcell 27,000 times and Bubble Tea 57,000 times on `plasma` at 120x40.
-
-## Diffed or whole
-
-A library's whole row over its diffed row, over both sizes and modes:
+And in 256 colors:
 
 ```
-             idle        sparse      plasma      text        pal256
-tcell        3.8 to 4.4  1.3         1.0         0.9 to 1.0  1.1 to 1.2
-notcurses    2.1 to 2.9  1.2 to 1.4  1.0         1.0         1.0 to 1.1
-ncurses      7.1 to 18   1.0         1.0         1.0         1.0
-termbox2     1.2 to 1.4  1.0         0.9 to 1.0  1.0         1.0
-FTXUI        1.1 to 1.5  1.1 to 1.2  1.0         1.0         1.0 to 1.1
-crossterm    34 to 37    1.4 to 1.9  0.9 to 1.0  0.7 to 0.8  0.9 to 1.0
+              idle  sparse  plasma  text  pal256
+terminal       1.0     1.0     1.0   1.0     1.0
+crossterm      0.2     0.9     0.9   1.2     1.5
+termbox2       8.9     1.7     1.9   2.8     3.0
+FTXUI           20     2.8     2.8   5.0     3.2
+ratatui         27     3.3     2.6   9.3     4.2
+notcurses       23     7.5      17    16      16
+Bubble Tea     3.9      15      19   7.7      20
+tcell           13     8.6      17    32      11
+ncurses        1.0     8.5     7.5   3.7      12
 ```
 
-- Few cells changing (`idle`, `sparse`): handing over only those is faster, up
-  to 37 times for a library that keeps no screen of its own (crossterm). One
-  that keeps a screen and diffs it (termbox2, FTXUI) gains little.
-- Every cell changing (`plasma`): the two tie, so a whole frame costs nothing.
-- Text moving along rows (`text`): crossterm is faster whole, since a diff that
-  skips a cell moves the cursor over it.
-- The module takes whole frames and still leads every diffed row but
-  crossterm's on `idle`: its own diff costs less than the others' diff and
-  encoding together.
+- The module leads wherever cells change in truecolor. It allocates nothing,
+  compares cells eight bytes at a time, redraws a gap of up to three unchanged
+  cells rather than moving the cursor over it, and sends a color code only
+  when the color changes.
+- crossterm wins `idle` because the app tells it which cells changed: it draws
+  the counter and looks at nothing else. The module is handed the whole frame
+  and compares all of it. The work is still done: the app does it.
+- crossterm is 8 % faster than the module on 256-color `sparse` and `plasma`.
+  Its frames were reduced to the palette before the clock started, where the
+  module is handed RGB and reduces it inside the frame. Handed the same palette
+  cells (`pal256`), crossterm takes 1.5 times as long as the module.
+- ncurses matches the module on `idle` only on average: it is faster at 240x66
+  (0.7) and slower at 120x40 (1.3), since its time on a still screen does not
+  grow with the screen and the module's compare does. In truecolor it formats
+  every color through a terminfo capability string (`tiparm`), 40 % of its
+  `sparse` time, which 256 colors spare it.
+- notcurses goes the other way on `plasma`, 3.0 in truecolor and 17 in 256
+  colors, where it is handed RGB, reduces it itself and sends four times the
+  module's bytes.
+- FTXUI redraws every cell every frame and compares nothing. That is cheap
+  when every cell changes (`plasma`, 2.5) and wasteful when none does (`idle`,
+  18).
+- Two columns lean on the larger screen. On `idle` a library that visits every
+  cell falls further behind there: FTXUI takes 15 times the module's time at
+  120x40 and 23 at 240x66. Bubble Tea does on every scene: on `sparse`, 10
+  times at 120x40 and 18 at 240x66.
+- The module, ncurses, termbox2 and FTXUI allocate nothing while drawing.
+  crossterm and ratatui allocate up to 390 times a frame, notcurses once for
+  every cell it draws, tcell 27,000 times and Bubble Tea 57,000 times on
+  `plasma` at 120x40.
+
+## Changes or whole frames
+
+An app can draw with a library in two ways:
+
+- Changes: the app keeps track of what changed and hands over only those
+  cells.
+- Whole frame: the app hands over every cell and the library finds what
+  changed. The module always works this way.
+
+How many times longer a library takes when it is handed whole frames, averaged
+over both sizes and color modes. 1.0 means it makes no difference:
+
+```
+                  idle  sparse  pal256  text  plasma
+cells changing     0 %    19 %    44 %  93 %    97 %
+crossterm           28     1.6     1.0   0.7     1.0
+ncurses             11     1.0     1.0   1.0     1.0
+tcell              4.2     1.3     1.1   1.0     1.0
+notcurses          2.2     1.3     1.0   1.0     1.0
+FTXUI              1.5     1.1     1.0   1.0     1.0
+termbox2           1.2     1.0     1.0   1.0     1.0
+```
+
+- The fewer cells change, the more it helps to hand over only the changes: the
+  library skips the search for them. Once most cells change, both ways take
+  the same time.
+- How much it helps depends on whether the library keeps its own copy of the
+  screen. crossterm keeps none, so a whole frame makes it redraw every cell.
+  termbox2 and FTXUI compare against their own copy either way and gain
+  little.
+- ncurses' 11 is 6 at 120x40 and 15 at 240x66: its whole-frame time grows with
+  the screen, its changes-only time does not.
+- crossterm draws `text` 30 % faster from whole frames: a list of changes that
+  skips a cell makes it move the cursor over the gap.
+- The module takes whole frames only and still beats every other library's
+  changes-only row, but the three named above: crossterm's on `idle` and in
+  256 colors, and ncurses' on `idle` at 240x66.
 
 ## Bytes a frame
 
-From each library's faster row; `k` is thousands:
+What each library sends for one frame at 120x40; `k` is thousands. The 240x66
+screen has 3.3 times the cells and takes about 3.3 times the bytes, so it is
+not shown.
 
 ```
-120x40 tc        idle   sparse   plasma     text   pal256
-terminal           85    19.4k   161.3k     5.0k    19.3k
-tcell              95    34.3k   176.7k     6.1k    31.2k
-notcurses          15    20.1k   169.6k     5.6k    53.7k
-ncurses            67    39.9k   181.7k      301    46.2k
-termbox2           12    36.9k   189.6k     6.0k    45.3k
-FTXUI            9.3k    51.7k   173.5k     6.8k    36.9k
-ratatui            71    32.0k   163.8k     6.0k    26.8k
-crossterm          50    20.9k   161.3k     5.2k    26.5k
-Bubble Tea         45    22.7k   161.7k      285    20.6k
+truecolor     idle  sparse  plasma  text  pal256
+terminal        85   19.4k    161k  5.0k   19.3k
+crossterm       50   20.9k    161k  5.2k   26.5k
+termbox2        12   36.9k    190k  6.0k   45.3k
+FTXUI         9.3k   51.7k    174k  6.8k   36.9k
+ratatui         71   32.0k    164k  6.0k   26.8k
+notcurses       15   20.1k    170k  5.6k   53.7k
+Bubble Tea      45   22.7k    162k   285   20.6k
+tcell           95   34.3k    177k  6.1k   31.2k
+ncurses         67   39.9k    182k   301   46.2k
 
-120x40 256       idle   sparse   plasma     text   pal256
-terminal           70    11.4k    26.3k     5.0k    19.3k
-tcell              82    25.1k   118.0k     6.0k    31.2k
-notcurses          15    14.1k   105.8k     5.6k    53.7k
-ncurses            50    14.5k    29.7k      269    29.7k
-termbox2           12    14.0k    32.0k     6.0k    32.0k
-FTXUI            8.8k    36.9k   102.8k     6.2k    36.9k
-ratatui            56    11.8k    26.8k     6.0k    26.8k
-crossterm          35     9.1k    26.5k     5.2k    26.5k
-Bubble Tea         30    12.5k    26.4k      253    20.6k
-
-240x66 tc        idle   sparse   plasma     text   pal256
-terminal           85    64.6k   539.7k    16.1k    66.3k
-tcell              95   115.0k   591.1k    19.8k   109.8k
-notcurses          15    67.4k   567.7k    18.3k   181.0k
-ncurses            67   134.3k   608.2k      436   163.3k
-termbox2           12   123.6k   634.4k    19.8k   159.6k
-FTXUI           27.6k   169.6k   580.0k    19.0k   125.9k
-ratatui            71   107.2k   547.8k    19.8k    94.4k
-crossterm          50    70.4k   542.7k    16.4k    89.5k
-Bubble Tea         45    75.2k   541.5k      418    71.3k
-
-240x66 256       idle   sparse   plasma     text   pal256
-terminal           70    37.7k    89.1k    16.1k    66.3k
-tcell              82    84.3k   394.6k    19.8k   109.7k
-notcurses          15    47.3k   354.0k    18.2k   180.9k
-ncurses            50    48.9k   104.4k      404   104.4k
-termbox2           12    47.3k   112.8k    19.7k   112.8k
-FTXUI           26.9k   120.9k   343.8k    18.1k   125.8k
-ratatui            56    39.8k    94.4k    19.7k    94.4k
-crossterm          35    31.1k    89.5k    16.4k    89.5k
-Bubble Tea         30    41.5k    89.3k      387    71.2k
+256 colors    idle  sparse  plasma  text  pal256
+terminal        70   11.4k   26.3k  5.0k   19.3k
+crossterm       35    9.1k   26.5k  5.2k   26.5k
+termbox2        12   14.0k   32.0k  6.0k   32.0k
+FTXUI         8.8k   36.9k    103k  6.2k   36.9k
+ratatui         56   11.8k   26.8k  6.0k   26.8k
+notcurses       15   14.1k    106k  5.6k   53.7k
+Bubble Tea      30   12.5k   26.4k   253   20.6k
+tcell           82   25.1k    118k  6.0k   31.2k
+ncurses         50   14.5k   29.7k   269   29.7k
 ```
 
-- The module's frame carries about 40 bytes no other library here sends: the
-  synchronized update around it, the cursor hidden and sent home. That is all
-  of `idle`, where notcurses and termbox2 send 12 to 15.
+- Every frame of the module carries about 40 bytes no other library here
+  sends: the marks of a synchronized update around the frame, and the cursor
+  hidden and sent to the top left. That is half of its 85 bytes on `idle`,
+  where termbox2 sends 12 and notcurses 15.
+- In 256 colors the module sends a color code only when the palette entry
+  changes, which takes `plasma` from 161k to 26k. tcell, notcurses and FTXUI,
+  handed the same RGB, send about four times that.
 - crossterm sends fewer bytes than the module on 256-color `sparse`, likely
-  because the module draws a gap of up to 3 cells where crossterm moves the
-  cursor over it.
-- FTXUI writes the whole screen every frame, 9 to 28 KB even on `idle`.
+  because it moves the cursor over a short gap of unchanged cells where the
+  module redraws the gap.
+- FTXUI rewrites the whole screen every frame: 9k bytes even on `idle`.
+- ncurses and Bubble Tea send 300 bytes on `text` where the others send 5k to
+  7k: they scroll the terminal, as the next section says.
 
 ## Scrolling
 
-ncurses and Bubble Tea send 2 to 6 % of the module's bytes on `text` because
-they find rows that moved and scroll the terminal instead of redrawing them.
-The module has no such search. It costs them on every frame:
+ncurses and Bubble Tea send about 300 bytes for a `text` frame at 120x40,
+where the module sends 5,000. They notice that the rows moved up, tell the
+terminal to scroll, and draw only the new line. The module has no such search:
+it redraws the rows.
 
-- Bubble Tea hashes every row every frame to look for a scroll, 47 % of its
-  `idle` time, with no option to turn it off.
-- ncurses, timed with a terminfo entry stripped of its scroll capabilities
-  (`csr`, `ind`, `ri`, `il`, `dl`), 120x40 truecolor, in microseconds:
+The search runs on every frame, scrolling or not:
+
+- Bubble Tea hashes every row of every frame to look for a scroll. That is
+  47 % of its `idle` time in a CPU profile, and no option turns it off.
+- ncurses was timed with its scroll capabilities taken out of the terminfo
+  entry (`csr`, `ind`, `ri`, `il`, `dl`), at 120x40 truecolor, three readings
+  of `-runs 15` in turn. A frame in microseconds:
 
 ```
           with scroll   without
-idle              6.5       5.4
-sparse          909.5     883.4
-text             67.3     116.4   (bytes: 299 with, 5,052 without)
+idle              7.1       6.8
+sparse            902       886
+text               68       124    (bytes: 301 with, 5,052 without)
 ```
 
-The search costs ncurses 1 microsecond a frame on `idle` and 3 % on `sparse`,
-and saves it 42 % on `text`. Even scrolling, ncurses and Bubble Tea take 3.5 to
-12 times the module's time; what they save is bytes, which counts over ssh or a
-slow link: 5 KB a frame at 60 frames a second is 300 KB/s.
+The search costs ncurses under 5 % where nothing scrolls, and nearly halves
+its `text` frame. Even scrolling, ncurses takes 3.6 times the module's time on
+`text` and Bubble Tea 7 times. What scrolling saves is bytes, which counts over
+ssh or a slow link: 5 KB a frame at 60 frames a second is 300 KB/s.
 
-## Terminals and tmux
+## What each library asks of the terminal
 
-Each library's rank, 1 the best:
-
-```
-            Idle Sparse Fast Text Bytes Sync
-terminal      2     1     1    1    3   yes
-crossterm     1     2     3    2    2   no
-termbox2      5     3     4    3    6   no
-FTXUI         7     4     2    5    9   no
-ratatui       9     5     5    7    5   no
-notcurses     8     6     6    8    7   no
-ncurses       3     9     8    4    4   no
-tcell         6     7     7    9    8   yes
-Bubble Tea    4     8     9    6    1   ask
-```
-
-- Idle, Sparse, Fast and Text: the time a frame of `idle`, `sparse`, `plasma`
-  and `text`, each library's faster row; Bubble Tea against the module on its
-  own clock.
-- Bytes: the fewest over all scenes, what costs most over ssh and inside tmux,
-  which parses every byte into its own screen before drawing the outer one.
-- Sync: whether a frame comes in a synchronized update (mode 2026), so a
-  terminal that has it never shows half a frame. The module and tcell always
-  send it; Bubble Tea after the terminal answers its query, which it asks over
-  ssh only in a few terminals it knows;
-  the C, C++ and Rust libraries, as used here, never.
-- ncurses draws truecolor only under a direct-color entry (`xterm-direct`,
-  `tmux-direct`), which few setups name, and sends its colors in the colon form
-  (`38:2::r:g:b`) some terminals do not read; under `xterm-256color` or
-  `tmux-256color` it draws 256 colors.
-- FTXUI finds the top of its screen by moving up from the bottom: a line that
-  wraps or a window that shrinks moves the frame. Its whole-screen writes are
-  the most work for tmux.
-- termbox2 resets the style before every cell: read by any terminal, at more
-  bytes.
-
-## The 256-color fix
-
-v0.13.1 compares a cell's colors as the palette entry they are drawn as, so
-two colors drawn alike send no second SGR. The two binaries in turn five times,
-medians of `-runs 7`, a frame in microseconds and its bytes:
-
-```
-                  before  after   before   after
-plasma 120x40        163    128   94,753  26,318
-plasma 240x66        543    429  317,000  89,130
-sparse 120x40         52     57   13,843  11,385
-sparse 240x66        187    204   45,962  37,672
-```
-
-`sparse` pays the reduction for each changed cell and saves fewer bytes: 10 %
-slower for 18 % fewer bytes. No other row moved, truecolor's included.
+- A synchronized update (mode 2026) around a frame keeps a terminal that has
+  the mode from showing half of it. The module and tcell always send one.
+  Bubble Tea does once the terminal answers its query, which over ssh it sends
+  only to a few terminals it knows. The C, C++ and Rust libraries, as used
+  here, never do.
+- Bytes are what costs over ssh, and inside tmux, which reads every byte into
+  its own screen before it draws the real one.
+- ncurses draws truecolor only under a direct-color terminfo entry
+  (`xterm-direct`, `tmux-direct`), which few setups name, and writes its colors
+  in the colon form (`38:2::r:g:b`), which some terminals do not read. Under
+  `xterm-256color` or `tmux-256color` it draws 256 colors.
+- FTXUI finds the top of its screen by moving the cursor up from the bottom, so
+  a line that wraps or a window that shrinks shifts the frame. Its
+  whole-screen writes are the most work for tmux.
+- termbox2 resets the style before every cell. Every terminal reads that; it
+  costs bytes.

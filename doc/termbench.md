@@ -90,7 +90,7 @@ go run . encode -native /tmp/nb -libs terminal,tcell,tcell-full,ncurses,ncurses-
 - `check` replays each library's bytes, frame by frame, into the emulator: runes
   always, colors and bold in truecolor and where 256 frames come reduced. All
   draw every scene's screen but notcurses, which leaves a stale background on
-  0.1 % of `pal256` cells in truecolor.
+  0.3 % of `pal256` cells in truecolor.
 - Tuned to each library's best use: ncurses gets its color pairs set up once and
   runs of cells by `mvadd_wchnstr`, crossterm prints runs of one style as one
   string and sets both colors in one SGR, C builds at `-O3` and Rust with fat
@@ -155,6 +155,7 @@ sparse 240x66        187    204   45,962  37,672
 `sparse` pays the reduction for each changed cell and saves fewer bytes: 10 %
 slower for 18 % fewer bytes. No other row moved, truecolor's included.
 
-v0.13.1 also adds the C, C++ and Rust rows. Their times, bytes, which way of
-handing frames over suits which scene, and what each library asks of the
-terminal are in `termbench/REPORT.md`.
+v0.13.1 also adds the C, C++ and Rust rows. `termbench/REPORT.md` has every
+row as read again at v0.13.2, on an idle VM, three times a row: times, bytes,
+which way of handing frames over suits which scene, and what each library asks
+of the terminal.

@@ -160,6 +160,10 @@ techniques, a bullet each. Delete a note the code has since made impossible.
 - ncurses without its scroll search: a terminfo entry with `csr`, `ind`, `ri`,
   `il` and `dl` taken out (`infocmp -x`, edit, `tic -x -o DIR`), run with
   `TERMINFO=DIR`.
+- A pass of every row, each library's two and the paced ones, takes 47 minutes
+  on a 4-vCPU VM, 26 of them the paced rows. An idle shared VM still slows a
+  few rows of a pass by 40 to 70 %, neighbors in the run together and their
+  `min` with them: read a row three times and keep the middle one.
 - A native harness's `-rec` stream ends each frame with the APC
   `ESC _ TBF ESC \`, which emulators ignore: `check` splits on it to compare
   frame by frame.
