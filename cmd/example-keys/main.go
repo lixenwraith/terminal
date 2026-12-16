@@ -1,5 +1,5 @@
 // keys — shows each key event the terminal reports, for trying key releases
-// where a game runs: a Linux or FreeBSD console, Alacritty, ssh, tmux.
+// where a game runs: a Linux or FreeBSD console, Alacritty, ssh, tmux, a browser.
 //
 // Keys: F2 asks for releases or gives them back · Ctrl+C quits
 package main
@@ -71,12 +71,13 @@ type viewer struct {
 	lines    []string
 }
 
-// ask asks for releases, from the console or the terminal's protocol, or
-// gives them back
+// ask asks for releases, from the console, the terminal's protocol or the
+// page, or gives them back
 func (v *viewer) ask(releases bool) {
 	v.releases, v.report = releases, "asking"
 	if releases {
-		v.term.SetKeyReport(terminal.KeyReportReleases, terminal.KeySourceConsole|terminal.KeySourceProtocol)
+		v.term.SetKeyReport(terminal.KeyReportReleases,
+			terminal.KeySourceConsole|terminal.KeySourceProtocol|terminal.KeySourceHost)
 		return
 	}
 	v.term.SetKeyReport(terminal.KeyReportPresses, 0)

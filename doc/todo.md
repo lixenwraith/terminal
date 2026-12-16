@@ -216,16 +216,6 @@ where the map it replaced took 7; a whole cell frame on a phone is not
 measured. Closes with a benchmark of a whole `Texture.Frame` on `atlas.Hack()`
 in `atlas`'s tests, and a map in `Texture` if the search shows there.
 
-## `cmd/example-keys` asks no host for releases
-
-- Priority: P3
-- Affected files: `cmd/example-keys/main.go`
-
-Its ask for releases, at start and on F2, names
-`KeySourceConsole|KeySourceProtocol`, so built for js/wasm its page answers
-presses. Closes with `KeySourceHost` in the ask and a browser page in its
-header's list.
-
 ## Nerd Fonts icon sets
 
 - Priority: P3, after the owner's review
