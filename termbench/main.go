@@ -1,8 +1,8 @@
-// Command termbench compares the terminal module with tcell v3 and Bubble Tea v2
-// on what a game pays per frame: encoding headless, the loop's cost in a live
-// terminal, and the raw input a console delivers. Its files split by platform,
-// so run the package, not main.go: `go run . encode`; with no command it prints
-// examples.
+// Command termbench compares the terminal module with tcell v3, Bubble Tea v2
+// and, through native/, C, C++ and Rust libraries, on what a game pays per
+// frame: encoding headless, the loop's cost in a live terminal, and the raw
+// input a console delivers. Its files split by platform, so run the package,
+// not main.go: `go run . encode`; with no command it prints examples.
 package main
 
 import (
@@ -30,6 +30,7 @@ const usage = `usage: go run . <command> [flags]   (or go build -o termbench . a
   encode   headless: CPU, bytes and allocations a frame, terminal against tcell and Bubble Tea
   live     a scene on one library's own backend in this terminal; q, Esc or Ctrl+C ends it
   rawin    every read (Unix) or console record (Windows) as input arrives; q ends it
+  check    C, C++ and Rust libraries' output replayed into an emulator against each scene
 
 Each command's flags: go run . <command> -h
 
@@ -39,6 +40,8 @@ examples:
   go run . encode -libs terminal -procs 4               the terminal module alone, writer on its own core
   go run . encode -capture frames.bin -libs terminal,tcell   frames dumped from the game
   go run . encode -libs terminal,tcell -runs 3          back to back alone: a paced row takes frames x runs / 120 seconds
+  native/build.sh /tmp/nb && go run . encode -native /tmp/nb -libs terminal,tcell,tcell-full,ncurses,ncurses-full
+  go run . check -native /tmp/nb                        every C, C++ and Rust library draws each scene's screen
   go run . live -lib terminal -scene sparse -fps 60 -dur 15s
   go run . live -lib tcell -scene plasma -mode 256 -fps 0    as fast as the loop goes
   go run . live -lib bubbletea -scene sparse            the call hands the frame over; the program draws it
@@ -60,6 +63,8 @@ func main() {
 	switch os.Args[1] {
 	case "encode":
 		err = runEncode(os.Args[2:])
+	case "check":
+		err = runCheck(os.Args[2:])
 	case "live":
 		err = runLive(os.Args[2:])
 	case "rawin":
@@ -289,11 +294,12 @@ func runEncode(args []string) error {
 	sizes := fs.String("sizes", "120x40,240x66", "WxH sizes")
 	modes := fs.String("modes", "tc,256", "color modes: tc, 256")
 	libs := fs.String("libs", "terminal,tcell,terminal-paced,bubbletea",
-		"terminal, tcell (app diffs, Puts changed cells), tcell-full (Puts every cell), bubbletea (the frame as a view, on its own clock); -paced puts a library on that clock, as tcell-paced")
+		"terminal, tcell (app diffs, Puts changed cells), tcell-full (Puts every cell), bubbletea (the frame as a view, on its own clock); -paced puts a library on that clock, as tcell-paced; with -native: "+strings.Join(nativeNames, ", "))
 	frames := fs.Int("frames", 600, "frames a run")
 	runs := fs.Int("runs", 7, "runs; the median is reported")
 	procs := fs.Int("procs", 1, "GOMAXPROCS: 1 counts the terminal module's writer goroutine in the frame")
 	capture := fs.String("capture", "", "a frame dump to run instead of the scenes (see loadCapture)")
+	fs.StringVar(&nativeDir, "native", "", "directory of the C, C++ and Rust harness binaries (native/build.sh DIR)")
 	fs.Parse(args)
 	runtime.GOMAXPROCS(*procs)
 
@@ -382,6 +388,9 @@ func wakeCost(frames int) float64 {
 
 // encode runs frames of s through lib against a sink that counts and drops bytes
 func encode(lib string, s *scene, mode terminal.ColorMode, frames, runs int) (encodeResult, error) {
+	if r, ok, err := encodeNative(lib, s, mode, frames, runs); ok {
+		return r, err
+	}
 	base, paced := pacing(lib)
 	sink, err := newSink(base, s, mode)
 	if err != nil {
