@@ -17,38 +17,55 @@ redraws in cell-based programs: TUIs, dashboards, games.
 
 ## Benchmark
 
-[`termbench`](termbench/) draws the same frames with this module and eight
-other libraries. How many times longer than the module each takes to draw a
-frame, in truecolor, for five kinds of frame: a still screen (`idle`), a fifth
-of the cells changing (`sparse`, also drawn as bars), every cell changing
-color (`plasma`), scrolling text, and palette colors:
+`terminal` draws a frame faster than eight other libraries wherever cells
+change in truecolor; crossterm is faster on a still screen and, by 8 %, on two
+scenes in 256 colors. The yardstick is the time a library takes to turn one
+frame of cells into the bytes it sends, as a multiple of `terminal`'s: 1 is
+the same time, 2 twice as long. What a terminal emulator then takes to draw
+those bytes is not timed.
 
 ```
-              idle  sparse  plasma  text  pal256   sparse
-terminal       1.0     1.0     1.0   1.0     1.0   █
-crossterm      0.2     2.2     4.1   1.2     1.4   ██
-termbox2       7.9     3.2     3.6   2.7     3.5   ███
-FTXUI           18     3.7     2.5   4.8     3.0   ████
-notcurses       20     4.8     3.0    16      15   █████
-ratatui         25     5.8     5.1   9.3     4.0   ██████
-tcell           12     9.9      13    30      11   ██████████
-Bubble Tea     3.5      13      15   7.1      14   █████████████
-ncurses        1.0      22      24   3.6      16   ██████████████████████
+truecolor     idle  sparse  plasma  text  pal256
+terminal         1       1*      1*    1*      1*
+crossterm      0.2*    2.2     4.1   1.2     1.4
+termbox2       7.9     3.2     3.6   2.7     3.5
+FTXUI           18     3.7     2.5   4.8       3
+ratatui         25     5.8     5.1   9.3       4
+notcurses       20     4.8       3    16      15
+Bubble Tea     3.5      13      15   7.1      14
+tcell           12     9.9      13    30      11
+ncurses          1      22      24   3.6      16
+
+256 colors    idle  sparse  plasma  text  pal256
+terminal         1       1       1     1*      1*
+crossterm      0.2*    0.9*    0.9*  1.2     1.5
+termbox2       8.9     1.7     1.9   2.8       3
+FTXUI           20     2.8     2.8     5     3.2
+ratatui         27     3.3     2.6   9.3     4.2
+notcurses       23     7.5      17    16      16
+Bubble Tea     3.9      15      19   7.7      20
+tcell           13     8.6      17    32      11
+ncurses          1     8.5     7.5   3.7      12
 ```
 
+- `*` marks the fastest in a column.
+- The columns are five kinds of frame: a still screen (`idle`), a fifth of the
+  cells changing (`sparse`), every cell changing color (`plasma`), scrolling
+  `text`, and `plasma` in palette colors (`pal256`).
 - Each figure is the average of two screen sizes, 120x40 and 240x66, and each
   reading the middle of three on an idle VM.
-- On `idle` crossterm and ncurses are told which cells changed. The module is
+- On `idle`, crossterm and ncurses are told which cells changed. `terminal` is
   handed the whole frame and compares it, in 5 to 13 microseconds.
-- In 256 colors crossterm, handed frames already reduced to the palette, is
-  8 % faster than the module on `sparse` and `plasma`.
-- The module allocates nothing while drawing, where a `sparse` frame at 120x40
-  costs tcell 4,900 allocations and Bubble Tea 8,800, and over all scenes it
-  sends the fewest bytes of the nine, level with Bubble Tea.
+- In 256 colors, crossterm is handed frames already reduced to the palette,
+  where `terminal` reduces them inside its frame.
+- Zero allocation is not a score here: it says `terminal` allocates its
+  buffers once and reuses them, and what allocating costs the others is
+  already in their time.
 
-[termbench/REPORT.md](termbench/REPORT.md) has 256 colors, the bytes, and what
-each library asks of the terminal; [doc/termbench.md](doc/termbench.md) how
-the rows are kept comparable.
+[`termbench`](termbench/) is the benchmark, and
+[termbench/REPORT.md](termbench/REPORT.md) its report: the bytes sent, changes
+against whole frames, and what each library asks of the terminal emulator.
+[doc/termbench.md](doc/termbench.md) has how the rows are kept comparable.
 
 ## Quick start
 
@@ -174,7 +191,7 @@ from the strike's texture, as [`glyph`](glyph/README.md) lays them out. The
 - True color (24-bit), 256-color, ANSI 16-color and colorless output with
   automatic capability detection, and the terminal's own default colors
 - Double-buffered output with cell-level diffing: only changed cells emit
-  sequences, and a frame allocates nothing
+  sequences, and a frame allocates nothing, its buffers made once and reused
 - Raw stdin parsing, without allocation for common input: keys, modifiers, UTF-8
   runes, SGR mouse, resize, bracketed paste, focus, and key releases where the
   terminal has them

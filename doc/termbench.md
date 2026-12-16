@@ -15,7 +15,7 @@ measured.
   build or convert a frame.
 - A writer that counts and drops, 60 frames of warm-up and a collection before
   each run. Allocations and collector time are the process's, so a library pays
-  for its own garbage.
+  for its own garbage in its time: the allocation count is no score of its own.
 - `tcell` Puts the cells that changed, as a game that tracks its changes would;
   `tcell-full` Puts every cell and leaves the diff to tcell. Either draws a run
   of text in one style as a string (`PutStrStyled`), as text is drawn with tcell.
@@ -158,4 +158,4 @@ slower for 18 % fewer bytes. No other row moved, truecolor's included.
 v0.13.1 also adds the C, C++ and Rust rows. `termbench/REPORT.md` has every
 row as read again at v0.13.2, on an idle VM, three times a row: times, bytes,
 which way of handing frames over suits which scene, and what each library asks
-of the terminal.
+of the terminal emulator.
