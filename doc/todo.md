@@ -156,21 +156,13 @@ The class has no icon, so the title bar, the taskbar and Alt+Tab show the
 default one whatever icon the executable carries. Closes with the executable's
 first icon resource loaded for the class, or a `Config` field.
 
-## A button held when the Windows window loses capture is never released
-
-- Priority: P3
-- Affected files: `window/window_windows.go` (`mouse`)
-
-Alt+Tab during a drag takes the capture, and the button's release goes to
-another window: the program sees a press with no release. Closes with
-`WM_CAPTURECHANGED` posting the releases of the buttons still down.
-
 ## The Windows window's mouse and sizing have no test
 
 - Priority: P3
 - Affected files: `window/window_windows_test.go`
 
-Its key messages have one (`TestAKeyMessageReportsWhatATerminalReports`); its
+Its key messages have one (`TestAKeyMessageReportsWhatATerminalReports`), and
+its buttons one as focus leaves (`TestAButtonHeldAsFocusLeavesIsLetGo`); its X
 buttons, wheel steps and `WM_SIZING` snap were checked by hand under Wine.
 Closes with the same kind of test: messages handed to `handle`, the events read
 back.
