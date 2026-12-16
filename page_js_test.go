@@ -107,16 +107,23 @@ func TestAProgramsOwnMessagesCrossThePagesBridge(t *testing.T) {
 
 // TestNewsInitOpensThePageAndFailsWhereNoneIs: New's Terminal is the page, which
 // Init opens: under Node, where no worker defines the bridge, Init says so and Fini
-// has nothing to end; over a worker it is the page's grid in truecolor, whatever
-// color mode was asked.
+// has nothing to end. Until a page opens it is the page's grid, 80x24 with none, in
+// truecolor whatever color mode was asked, and draws nothing, as a tty's before Init.
 func TestNewsInitOpensThePageAndFailsWhereNoneIs(t *testing.T) {
 	term := New(ColorMode256)
 	if err := term.Init(); err == nil {
 		t.Fatal("Init opened a page where none is")
 	}
+	if cols, rows := term.Size(); cols != 80 || rows != 24 || term.ColorMode() != ColorModeTrueColor {
+		t.Fatalf("with no page the grid is %dx%d in %v", cols, rows, term.ColorMode())
+	}
+	term.Flush(make([]Cell, 80*24), 80, 24)
 	term.Fini()
 
-	pageWorker(t)
+	_, posted := pageWorker(t)
+	if cols, rows := term.Size(); cols != 100 || rows != 30 || posted.Length() != 0 {
+		t.Fatalf("before Init the grid is %dx%d, with %d messages posted", cols, rows, posted.Length())
+	}
 	if err := term.Init(); err != nil {
 		t.Fatal(err)
 	}

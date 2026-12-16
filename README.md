@@ -526,7 +526,8 @@ one, and the script API a page of one's own is written against.
 
 - `terminal.New()` returns a Terminal whose `Init` opens the page and whose color
   mode is true color whatever was asked; `Init` fails where there is no page, as
-  under Node. `WindowSize` reports the page's grid.
+  under Node. Until a page opens, it answers as a tty's before `Init`: the page's
+  grid, 80x24 with none, and no draw. `WindowSize` reports the page's grid.
 - `OpenPage(PageConfig)` is for a program that wants more of its page: a web
   font handed over as bytes (`Font`; `atlas.HackWeb()` is one), the cell it
   opens at and the range a zoom keeps to (`Cell`, `CellLeast`, `CellMost`,

@@ -134,17 +134,6 @@ view. `tui` draws its cursor as a cell and is not affected. Closes with a method
 a host may have, as it may have `Close`, that `hostTerm` hands both calls to,
 and one host drawing the cursor from it.
 
-## `New`'s Terminal in a browser before `Init`
-
-- Priority: P2
-- Affected files: `page_js.go` (`pageTerm`)
-
-On js/wasm `New` returns a Terminal with no page under it until `Init` opens
-one: any method but `Init` and `Fini` called before that, or after an `Init`
-that failed, is a nil dereference, where a tty's Terminal answers `Size` and
-`ColorMode` and ignores a draw. Closes with `pageTerm` answering those before
-`Init` (`WindowSize`, truecolor, nothing drawn).
-
 ## Neovim's terminal confirms key flags it does not act on
 
 - Priority: P3

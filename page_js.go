@@ -74,11 +74,7 @@ func OpenPage(c PageConfig) (*Page, error) {
 		fitted: make(chan struct{}), own: map[string]func(js.Value){}}
 	p.cell.Store(math.Float64bits(c.Cell))
 	p.keys.Post = p.post
-	cols, rows, ok := WindowSize(nil)
-	if !ok {
-		cols, rows = 80, 24
-	}
-	p.setGrid(cols, rows)
+	p.setGrid(noPage{}.Size())
 	js.Global().Get(jsPage).Set("event", js.FuncOf(p.handle))
 	if len(c.Font) > 0 {
 		PagePost("font", map[string]any{"data": PageBytes(c.Font)})
@@ -303,14 +299,15 @@ func WindowSize(_ *os.File) (w, h int, ok bool) {
 }
 
 // newTerminal is New in a browser: a page is truecolor whatever mode was asked
-func newTerminal(ColorMode) Terminal { return &pageTerm{} }
+func newTerminal(ColorMode) Terminal { return &pageTerm{newTerm(noPage{}, ColorModeTrueColor)} }
 
-// pageTerm is a Terminal over the page its Init opens; until then Init and Fini
-// alone may be called
+// pageTerm is a Terminal over the page its Init opens. Until then, and after an
+// Init that failed, it is a tty's not yet opened: the page's grid in truecolor,
+// drawing nothing.
 type pageTerm struct{ Terminal }
 
 func (t *pageTerm) Init() error {
-	if t.Terminal == nil {
+	if _, open := t.Terminal.(*hostTerm); !open {
 		p, err := OpenPage(PageConfig{})
 		if err != nil {
 			return err
@@ -320,8 +317,21 @@ func (t *pageTerm) Init() error {
 	return t.Terminal.Init()
 }
 
-func (t *pageTerm) Fini() {
-	if t.Terminal != nil {
-		t.Terminal.Fini()
+// noPage is the backend of a Terminal whose page is not open, of which a tty's
+// Terminal reads the size alone before Init
+type noPage struct{}
+
+// Size is the grid the page measured, 80x24 with no page, as a tty that reports none
+func (noPage) Size() (cols, rows int) {
+	if cols, rows, ok := WindowSize(nil); ok {
+		return cols, rows
 	}
+	return 80, 24
 }
+
+func (noPage) Init() error                        { return errors.New("terminal: no page") }
+func (noPage) Fini()                              {}
+func (noPage) Write([]byte) error                 { return nil }
+func (noPage) Read(time.Duration) ([]byte, error) { return nil, nil }
+func (noPage) Wake()                              {}
+func (noPage) SetResizeHandler(func(int, int))    {}
