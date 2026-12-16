@@ -268,6 +268,9 @@ func TestAScaleChangeRescalesTheCellAndKeepsTheGrid(t *testing.T) {
 		t.Skip(err)
 	}
 	defer w.release()
+	for len(w.events) > 0 {
+		<-w.events // what opening the window posted, the focus the system may give it
+	}
 	w.Flush(make([]terminal.Cell, cfg.Cols*cfg.Rows), cfg.Cols, cfg.Rows)
 	w.present()
 
@@ -317,10 +320,10 @@ func TestAWindowOpensHoldingTheGridOnScreen(t *testing.T) {
 		if cols, rows := w.Size(); cols != wantCols || rows != wantRows {
 			t.Errorf("full screen %v: opened at %dx%d, want %dx%d", full, cols, rows, wantCols, wantRows)
 		}
-		select {
-		case ev := <-w.Events():
-			t.Errorf("full screen %v: posted %+v for the size it opened at", full, ev)
-		default:
+		for len(w.Events()) > 0 { // the system may focus the window as it opens
+			if ev := <-w.Events(); ev.Type != terminal.EventFocus {
+				t.Errorf("full screen %v: posted %+v for the size it opened at", full, ev)
+			}
 		}
 		w.Close()
 	}
