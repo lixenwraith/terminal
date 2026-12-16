@@ -167,22 +167,6 @@ func scaledFrame() ([]terminal.Cell, int, int) {
 	}, 3, 2
 }
 
-// TestAGlyphScaledToItsOwnSizeIsDrawnAsItIs: a glyph's coverage of a cell of the
-// strike's own size is its pixels, set or not, so the raster that scales draws
-// there, byte for byte, what the raster that does not draws
-func TestAGlyphScaledToItsOwnSizeIsDrawnAsItIs(t *testing.T) {
-	cells, cols, rows := scaledFrame()
-	for _, a := range parse(t, twoFile).Strikes() {
-		own, scaled := NewRaster(a), NewRaster(a)
-		scaled.masks = make([][]byte, a.font.Len()) // as SetCell leaves a raster of another size
-		own.Flush(cells, cols, rows)
-		scaled.Flush(cells, cols, rows)
-		if !bytes.Equal(own.pix, scaled.pix) {
-			t.Errorf("the %dx%d strike scaled to its own size differs from itself", a.Width, a.Height)
-		}
-	}
-}
-
 // TestAWholeMultipleOfTheStrikeIsItsPixelsAsBlocks: a cell a whole number of the
 // strike's each way is the strike's frame with each pixel a block of that many, as
 // nearest scaling gives it, whatever size the raster drew at before

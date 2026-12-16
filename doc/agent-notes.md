@@ -119,10 +119,9 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   it with `import -window <id>` of the window's client area.
 - `go vet` refuses `unsafe.Pointer(lParam)`: read a pointer parameter through
   `*(**T)(unsafe.Pointer(&p))` (`at`).
-- `Raster.draw`'s loop is sensitive to where it sits: a branch added at its top
-  cost 5 to 10 % on `BenchmarkRasterFlush`. Compare two builds in turn, pinned
-  (`taskset -c 2`, `-cpu 1`), fifteen runs each, and read the minimum: one run
-  on a shared machine swings by 15 %.
+- `BenchmarkRasterFlush` swings by 15 % from run to run on a shared machine:
+  compare two builds in turn, pinned (`taskset -c 2`, `-cpu 1`), fifteen runs
+  each, and read the minimum.
 - A sub-benchmark's name is split at each `/`, and so is `-bench`: `-bench
   'Present/.*/cell=18x36'`, not `'Present/.*18x36'`.
 - Two agents on one machine collide on a hard-coded X display number: start

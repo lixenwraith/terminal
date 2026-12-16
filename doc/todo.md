@@ -72,18 +72,6 @@ a `Raster` and in a `Texture`, a window's and an Android view's, the spinner of
 `canvas.Braille`. A page is not affected: its fallback fonts draw them. Closes with the tool drawing the 256 patterns in each strike,
 dots on a grid of two by four, as it draws block elements.
 
-## The raster has two painters
-
-- Priority: P2
-- Affected files: `glyph/raster.go` (`draw`, `blend`)
-
-A cell of the strike's own size is painted by the older loop, a bit test and
-four byte stores a pixel; a cell of any other size by coverage masks and a table
-of mixes, which is the faster at the same pixels: a 1920x1080 frame of 12x24
-cells takes 0.83 and 5.5 ms (14 % and all cells changed) through `draw` and 0.51
-and 3.5 ms through `blend`. Closes with every size on `blend` and `draw`
-deleted, which speeds the X11 window and Android's raster as well.
-
 ## `tui`'s primitives cut with '…' in every theme
 
 - Priority: P3
@@ -135,6 +123,9 @@ acts on `disambiguate` alone, so `protoNeed` is met and a program in it is told
 answering the flags it implements, reported upstream; failing that, the
 protocol declined where `$NVIM` is set, which goes by the environment where the
 module goes by answers, and costs a terminal started from Neovim its releases.
+The report and that trade are the owner's to make. Whether a newer Neovim still
+answers so shows in one run of `cmd/example-keys` in its `:terminal`: releases
+from the protocol, and a held key that taps.
 
 ## The Windows window's icon is the system's
 
