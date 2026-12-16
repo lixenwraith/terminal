@@ -43,6 +43,7 @@ func TestAKeyMessageReportsWhatATerminalReports(t *testing.T) {
 		}
 		procSetKeyboardState.Call(uintptr(unsafe.Pointer(&state)))
 	}
+	defer hold() // the keyboard state is the OS thread's, which a later test may lock
 	// down is a key going down at a scan code, the characters queued behind it
 	// handled after it, as the window's loop would
 	down := func(message uint32, vk, scan uintptr, chars ...rune) {
@@ -224,8 +225,9 @@ func TestAButtonHeldAsFocusLeavesIsLetGo(t *testing.T) {
 			w.handle(wmEnterSizeMove, 0, 0)
 		}, []terminal.Event{button(middle, press), button(middle, release)}},
 	} {
-		if c.do(); !slices.Equal(posted(), c.want) {
-			t.Errorf("%s: posted other than %+v", c.name, c.want)
+		c.do()
+		if got := posted(); !slices.Equal(got, c.want) {
+			t.Errorf("%s: posted %+v, want %+v", c.name, got, c.want)
 		}
 	}
 }
@@ -268,6 +270,9 @@ func TestAScaleChangeRescalesTheCellAndKeepsTheGrid(t *testing.T) {
 		t.Skip(err)
 	}
 	defer w.release()
+	for len(w.events) > 0 {
+		<-w.events // what opening the window posted, the focus the system may give it
+	}
 	w.Flush(make([]terminal.Cell, cfg.Cols*cfg.Rows), cfg.Cols, cfg.Rows)
 	w.present()
 
@@ -317,10 +322,10 @@ func TestAWindowOpensHoldingTheGridOnScreen(t *testing.T) {
 		if cols, rows := w.Size(); cols != wantCols || rows != wantRows {
 			t.Errorf("full screen %v: opened at %dx%d, want %dx%d", full, cols, rows, wantCols, wantRows)
 		}
-		select {
-		case ev := <-w.Events():
-			t.Errorf("full screen %v: posted %+v for the size it opened at", full, ev)
-		default:
+		for len(w.Events()) > 0 { // the system may focus the window as it opens
+			if ev := <-w.Events(); ev.Type != terminal.EventFocus {
+				t.Errorf("full screen %v: posted %+v for the size it opened at", full, ev)
+			}
 		}
 		w.Close()
 	}

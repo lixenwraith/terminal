@@ -113,10 +113,9 @@ techniques, a bullet each. Delete a note the code has since made impossible.
 - Under Wine a button's own release still reaches the window after focus left
   it, as X's grab sends it: a let-go is checked end to end there with xdotool's
   `mousedown`, another window activated, then `mouseup`.
-- Under Wine 9.0 `TestAScaleChangeRescalesTheCellAndKeepsTheGrid` and
-  `TestAWindowOpensHoldingTheGridOnScreen` fail at HEAD as well, with or without
-  openbox: Wine focuses the window as it opens, and its focus event reads as an
-  event posted.
+- `SetKeyboardState` sets the keys of the calling OS thread, which Go hands the
+  next test that locks one: a test that holds keys lets go of them as it returns,
+  or `held()` reads them into that test's events, as one run in three did.
 - What a 1:1 blit must show is checked without a screen: draw the frame with
   `glyph.Raster` at the cell's size, write it as a PNG, and `compare -metric AE`
   it with `import -window <id>` of the window's client area.
