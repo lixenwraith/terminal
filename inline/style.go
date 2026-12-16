@@ -76,7 +76,7 @@ func (s Style) Reverse() Style { s.attr |= Reverse; return s }
 // Paint returns s styled for the detected terminal, unchanged when color
 // is disabled. Composes with Log: p.Log("%s %s", p.Paint("ok", st), name)
 func (p *Printer) Paint(s string, st Style) string {
-	if !p.color {
+	if !p.color.Load() {
 		return s
 	}
 	var b strings.Builder

@@ -166,6 +166,70 @@ func TestFocusLeavingAndComingBackIsPosted(t *testing.T) {
 	}
 }
 
+// TestAButtonHeldAsFocusLeavesIsLetGo: as focus leaves, or a loop of the system's
+// takes the pointer, each button whose press was posted is let go where the
+// pointer was, its own release going elsewhere; should it come back, it and a move
+// with the button held post nothing more of it
+func TestAButtonHeldAsFocusLeavesIsLetGo(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if err := load(); err != nil {
+		t.Skip(err)
+	}
+	cfg := Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 10}
+	w := newWindow(cfg)
+	if err := w.open(cfg); err != nil {
+		t.Skip(err)
+	}
+	defer w.release()
+	w.SetPointerMode(true, false)
+	posted := func() (mouse []terminal.Event) {
+		for {
+			select {
+			case ev := <-w.events:
+				if ev.Type == terminal.EventMouse {
+					mouse = append(mouse, ev)
+				}
+			default:
+				return mouse
+			}
+		}
+	}
+	px, py := 2*w.cw+1, 3*w.ch+1
+	x, y := w.cellAt(px, py)
+	at := uintptr(py)<<16 | uintptr(px)
+	button := func(b terminal.MouseButton, a terminal.MouseAction) terminal.Event {
+		return terminal.Event{Type: terminal.EventMouse, MouseX: x, MouseY: y, MouseBtn: b, MouseAction: a}
+	}
+	const left, right, middle = terminal.MouseBtnLeft, terminal.MouseBtnRight, terminal.MouseBtnMiddle
+	const press, release = terminal.MouseActionPress, terminal.MouseActionRelease
+	for _, c := range []struct {
+		name string
+		do   func()
+		want []terminal.Event
+	}{
+		{"two pressed, one let go, then focus leaves", func() {
+			w.handle(wmLButtonDown, mkLButton, at)
+			w.handle(wmRButtonDown, mkLButton|mkRButton, at)
+			w.handle(wmRButtonUp, mkLButton, at)
+			w.handle(wmKillFocus, 0, 0)
+		}, []terminal.Event{button(left, press), button(right, press), button(right, release), button(left, release)}},
+		{"focus leaves again", func() { w.handle(wmKillFocus, 0, 0) }, nil},
+		{"the left one moved and let go after", func() {
+			w.handle(wmMouseMove, mkLButton, at+uintptr(2*w.ch)<<16)
+			w.handle(wmLButtonUp, 0, at)
+		}, nil},
+		{"the system's size loop", func() {
+			w.handle(wmMButtonDown, mkMButton, at)
+			w.handle(wmEnterSizeMove, 0, 0)
+		}, []terminal.Event{button(middle, press), button(middle, release)}},
+	} {
+		if c.do(); !slices.Equal(posted(), c.want) {
+			t.Errorf("%s: posted other than %+v", c.name, c.want)
+		}
+	}
+}
+
 // TestOnlyAWholeMultipleOfTheStrikeIsStretched: where a cell is a whole number of
 // its strike's each way the raster draws at the strike's size, for GDI to stretch
 // to blocks; any other cell it draws at the cell's own size, shown as it is

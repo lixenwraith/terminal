@@ -76,6 +76,9 @@ techniques, a bullet each. Delete a note the code has since made impossible.
 - Pillow rounds a fractional text position to a whole pixel and cuts a size to
   64ths of one: a line is moved in the font's units (a strike's `shift`), and the
   sizes are exact binary fractions.
+- Python 3.13 (Unicode 15.1) with the README's Pillow, fontTools and brotli,
+  installed by pip in a venv, bakes `atlas/` byte for byte: bake the tool as it
+  is first, and any difference after a change is the change's.
 
 ## The window
 
@@ -84,7 +87,7 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   `libOpenGL.so.0`, `libGL.so.1`; Debian's `xvfb`, `libegl1`, `libgles2`,
   `libgl1-mesa-dri`): the package then reports `ok` with the window never
   opened. `TestTheWindowOpensWithEachGLLibraryThatLoads` logs the libraries a
-  machine lacks. Read `-v`.
+  machine lacks, and the paste test skips without `xclip`. Read `-v`.
 - Desktop GLSL of a context made with no version has no precision line: without
   `#ifdef GL_ES` around it Mesa does not fail the compile, it crashes in
   `glLinkProgram`.
@@ -107,15 +110,21 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   layout; dead keys arrive as input-method text; it has one DPI, so no
   `WM_DPICHANGED` (a test hands the handler one); and its GDI's timings are its
   own.
+- Under Wine a button's own release still reaches the window after focus left
+  it, as X's grab sends it: a let-go is checked end to end there with xdotool's
+  `mousedown`, another window activated, then `mouseup`.
+- Under Wine 9.0 `TestAScaleChangeRescalesTheCellAndKeepsTheGrid` and
+  `TestAWindowOpensHoldingTheGridOnScreen` fail at HEAD as well, with or without
+  openbox: Wine focuses the window as it opens, and its focus event reads as an
+  event posted.
 - What a 1:1 blit must show is checked without a screen: draw the frame with
   `glyph.Raster` at the cell's size, write it as a PNG, and `compare -metric AE`
   it with `import -window <id>` of the window's client area.
 - `go vet` refuses `unsafe.Pointer(lParam)`: read a pointer parameter through
   `*(**T)(unsafe.Pointer(&p))` (`at`).
-- `Raster.draw`'s loop is sensitive to where it sits: a branch added at its top
-  cost 5 to 10 % on `BenchmarkRasterFlush`. Compare two builds in turn, pinned
-  (`taskset -c 2`, `-cpu 1`), fifteen runs each, and read the minimum: one run
-  on a shared machine swings by 15 %.
+- `BenchmarkRasterFlush` swings by 15 % from run to run on a shared machine:
+  compare two builds in turn, pinned (`taskset -c 2`, `-cpu 1`), fifteen runs
+  each, and read the minimum.
 - A sub-benchmark's name is split at each `/`, and so is `-bench`: `-bench
   'Present/.*/cell=18x36'`, not `'Present/.*18x36'`.
 - Two agents on one machine collide on a hard-coded X display number: start

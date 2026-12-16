@@ -27,12 +27,36 @@ func TestEveryRuneIsOneColumnAndPrintableASCIIIsThere(t *testing.T) {
 }
 
 // A window shows a widget as a terminal does: the face holds every rune of
-// tui's Unicode set, the tool drawing those Hack lacks
+// tui's Unicode set and every braille pattern, its spinners' and a canvas's, the
+// tool drawing those Hack lacks
 func TestTheFaceHoldsEveryRuneOfTheUnicodeSet(t *testing.T) {
 	set := reflect.ValueOf(tui.GlyphsUnicode)
 	for i := range set.NumField() {
 		if f := set.Field(i); f.Kind() == reflect.Int32 && !Hack().Strikes()[0].Has(rune(f.Int())) {
 			t.Errorf("%s: %U is not in the face", set.Type().Field(i).Name, f.Int())
+		}
+	}
+	for r := rune(0x2800); r <= 0x28ff; r++ {
+		if !Hack().Strikes()[0].Has(r) {
+			t.Errorf("the braille pattern %U is not in the face", r)
+		}
+	}
+}
+
+// A raster and a texture draw a cell as a terminal's Flush does: a rune it
+// draws as U+FFFD (a combining mark, a wide or emoji rune) as the face's U+FFFD,
+// one cell wide
+func TestACellDrawsTheRuneFlushWould(t *testing.T) {
+	for _, a := range Hack().Strikes() {
+		tex := glyph.NewTexture(a)
+		fffd := tex.Slot(0xfffd)
+		frame := func(r rune) []byte {
+			return glyph.NewRaster(a).Frame(nil, []terminal.Cell{{Rune: r}}, 1, 1, nil)
+		}
+		for _, r := range "\u0301漢😀" {
+			if tex.Slot(r) != fffd || fffd < 0 || string(frame(r)) != string(frame(0xfffd)) {
+				t.Errorf("%dx%d: %U is drawn otherwise than U+FFFD, slot %d of %d", a.Width, a.Height, r, tex.Slot(r), fffd)
+			}
 		}
 	}
 }

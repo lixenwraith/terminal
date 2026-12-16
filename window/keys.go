@@ -75,6 +75,18 @@ func zoomKey(keysym uint64, state uint32) (by float64, ok bool) {
 	return 0, false
 }
 
+// pasteKey reports a press of Ctrl-Shift-V or Shift-Insert, which pastes the
+// clipboard's text, as in the Windows window
+func pasteKey(keysym uint64, state uint32) bool {
+	switch mods := modifiers(state); keysym {
+	case 'V', 'v':
+		return mods == terminal.ModCtrl|terminal.ModShift
+	case 0xff63: // Insert
+		return mods == terminal.ModShift
+	}
+	return false
+}
+
 // zoomWheel is the zoom step of a wheel step with Ctrl held, as on a page, whose
 // pointer mode it takes no part in
 func zoomWheel(button int32, state uint32) (by float64, ok bool) {
@@ -89,11 +101,14 @@ func zoomWheel(button int32, state uint32) (by float64, ok bool) {
 }
 
 // keysymRune is the character of a printing keysym: Latin-1 keysyms are their
-// code points and the Unicode block is offset by 0x01000000
+// code points, the keypad's characters ASCII's offset by 0xff80 and the Unicode
+// block offset by 0x01000000
 func keysymRune(keysym uint64) rune {
 	switch {
 	case keysym >= 0x20 && keysym <= 0x7e, keysym >= 0xa0 && keysym <= 0xff:
 		return rune(keysym)
+	case keysym >= 0xffaa && keysym <= 0xffb9, keysym == 0xffbd, keysym == 0xff80: // KP_Multiply to KP_9, KP_Equal, KP_Space
+		return rune(keysym - 0xff80)
 	case keysym >= 0x01000100 && keysym <= 0x0110ffff:
 		return rune(keysym - 0x01000000)
 	}

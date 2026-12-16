@@ -18,6 +18,13 @@ type native struct {
 	deleteAtom uintptr
 	gpu        *gpu
 	detectable bool // the server repeats a held key as presses alone
+
+	// A paste: the atoms it reads the clipboard by, the paste chord's key while it
+	// is down, and a large clipboard's text as its pieces come
+	clipboard, utf8, incr, pasteAtom uintptr
+	pasteKey                         uint32
+	pieces                           bool
+	pasted                           []byte
 }
 
 // pollWake bounds how long the X watcher takes to notice Close
@@ -43,11 +50,15 @@ const (
 	xExpose          = 12
 	xMapNotify       = 19
 	xConfigureNotify = 22
+	xPropertyNotify  = 28
+	xSelectionNotify = 31
 	xClientMessage   = 33
-	xEventMask       = 1<<0 | 1<<1 | 1<<2 | 1<<3 | 1<<6 | 1<<15 | 1<<17 | 1<<21
+	xEventMask       = 1<<0 | 1<<1 | 1<<2 | 1<<3 | 1<<6 | 1<<15 | 1<<17 | 1<<21 | 1<<22
 	xaAtom           = 4 // the ATOM property type
 	propModeReplace  = 0
-	notifyInferior   = 2 // focus event details
+	propNewValue     = 0         // a PropertyNotify's state
+	propWhole        = 1<<29 - 1 // in 32-bit units: whatever a property holds
+	notifyInferior   = 2         // focus event details
 	notifyPointer    = 5
 )
 
@@ -124,6 +135,8 @@ func (w *Window) open(cfg Config) error {
 	}
 	xStoreName(w.dpy, w.win, cfg.Title)
 	w.deleteAtom = xInternAtom(w.dpy, "WM_DELETE_WINDOW", 0)
+	w.clipboard, w.utf8 = xInternAtom(w.dpy, "CLIPBOARD", 0), xInternAtom(w.dpy, "UTF8_STRING", 0)
+	w.incr, w.pasteAtom = xInternAtom(w.dpy, "INCR", 0), xInternAtom(w.dpy, "TERMINAL_PASTE", 0)
 	xSetWMProtocols(w.dpy, w.win, &w.deleteAtom, 1)
 	xSetWMNormalHints(w.dpy, w.win, &sizeHints{flags: hintMinSize | hintResizeInc | hintBaseSize,
 		minW: int32(cw), minH: int32(ch), incW: int32(cw), incH: int32(ch)})
@@ -259,8 +272,16 @@ func (w *Window) handle(ev *xEvent) bool {
 		if by, ok := zoomKey(keysym, state); ok {
 			return w.zoom(by)
 		}
+		code := uint32(ev.int32At(84))
+		if pasteKey(keysym, state) {
+			if code != w.pasteKey { // a repeat pastes nothing
+				w.pasteKey = code
+				xConvertSelection(w.dpy, w.clipboard, w.utf8, w.pasteAtom, w.win, ev.uint64At(56))
+				xFlush(w.dpy)
+			}
+			return true
+		}
 		if k, ok := keyEvent(keysymKeys[keysym], keysymRune(keysym), modifiers(state)); ok {
-			code := uint32(ev.int32At(84))
 			w.keys.Down(code, k, w.keys.Held(code))
 		}
 	case xKeyRelease:
@@ -271,7 +292,11 @@ func (w *Window) handle(ev *xEvent) bool {
 			state := uint32(ev.int32At(80))
 			w.modified(heldButton(state), modifiers(state&^mask))
 		}
-		w.keys.Up(uint32(ev.int32At(84)))
+		code := uint32(ev.int32At(84))
+		if code == w.pasteKey {
+			w.pasteKey = 0
+		}
+		w.keys.Up(code)
 	case xFocusIn, xFocusOut:
 		// Focus gone to a child, or the pointer's part in a change to the pointer
 		// root, leaves the keys here; any other change takes their releases away
@@ -301,8 +326,46 @@ func (w *Window) handle(ev *xEvent) bool {
 		if uintptr(ev.uint64At(56)) == w.deleteAtom {
 			return w.post(terminal.Event{Type: terminal.EventClosed})
 		}
+	case xSelectionNotify: // the property is None where the clipboard has no text
+		if uintptr(ev.uint64At(56)) == w.pasteAtom {
+			w.pieces, w.pasted = false, nil
+			return w.paste()
+		}
+	case xPropertyNotify:
+		if w.pieces && uintptr(ev.uint64At(40)) == w.pasteAtom && ev.int32At(56) == propNewValue {
+			return w.paste()
+		}
 	}
 	return true
+}
+
+// paste reads what the clipboard's owner wrote to the paste's property, deleting
+// it, and posts the text as one paste. A large text comes in pieces, INCR first:
+// each deletion asks for the next piece, and an empty one ends it.
+func (w *Window) paste() bool {
+	var kind uintptr
+	var format int32
+	var n, after uint64
+	var data *byte
+	xGetWindowProperty(w.dpy, w.win, w.pasteAtom, 0, propWhole, 1, 0, &kind, &format, &n, &after, &data)
+	if data != nil {
+		defer xFree(data)
+	}
+	var text []byte
+	if format == 8 {
+		text = unsafe.Slice(data, n)
+	}
+	switch {
+	case kind == w.incr:
+		w.pieces = true
+		return true
+	case w.pieces && len(text) > 0:
+		w.pasted = append(w.pasted, text...)
+		return true
+	case w.pieces:
+		text, w.pasted, w.pieces = w.pasted, nil, false
+	}
+	return len(text) == 0 || w.post(terminal.Event{Type: terminal.EventPaste, Text: string(text)})
 }
 
 // mouseEvent is the terminal event for a button or motion event, a motion carrying

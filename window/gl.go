@@ -59,6 +59,10 @@ var (
 	xLookupString       func(ev *xEvent, buf *byte, size int32, keysym *uint64, status uintptr) int32
 	xFlush              func(dpy uintptr) int32
 	xIconifyWindow      func(dpy, win uintptr, screen int32) int32
+	xConvertSelection   func(dpy, selection, target, property, requestor uintptr, time uint64) int32
+	xFree               func(data *byte) int32
+	xGetWindowProperty  func(dpy, win, property uintptr, offset, length int64, delete int32, reqType uintptr,
+		actualType *uintptr, actualFormat *int32, items, after *uint64, data **byte) int32
 
 	xkbSetDetectableAutoRepeat func(dpy uintptr, detectable int32, supported *int32) int32
 
@@ -164,6 +168,8 @@ func bind() error {
 			{"XMapWindow", &xMapWindow}, {"XConnectionNumber", &xConnectionNumber},
 			{"XPending", &xPending}, {"XNextEvent", &xNextEvent},
 			{"XLookupString", &xLookupString}, {"XFlush", &xFlush}, {"XIconifyWindow", &xIconifyWindow},
+			{"XConvertSelection", &xConvertSelection}, {"XGetWindowProperty", &xGetWindowProperty},
+			{"XFree", &xFree},
 		}, []symbol{{"XkbSetDetectableAutoRepeat", &xkbSetDetectableAutoRepeat}}},
 		{libEGL, []symbol{
 			{"eglGetDisplay", &eglGetDisplay}, {"eglInitialize", &eglInitialize},

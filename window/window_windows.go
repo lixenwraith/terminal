@@ -27,7 +27,8 @@ type native struct {
 	typed bool
 	high  rune // a surrogate pair's first half, its second to come
 
-	wheelV, wheelH int // wheel movement short of a step
+	wheelV, wheelH int    // wheel movement short of a step
+	buttons        uint16 // a bit by terminal.MouseButton for each press posted and not let go
 }
 
 // The system libraries, loaded from System32 alone, and every entry point taken
@@ -440,10 +441,11 @@ func (w *Window) handle(message uint32, wParam, lParam uintptr) uintptr {
 		procShowWindow.Call(w.hwnd, windows.SW_MINIMIZE)
 		return 0
 	case wmKillFocus, wmActivate, wmEnterMenuLoop, wmEnterSizeMove:
-		// The keys' releases go elsewhere from here: to another window, or to a loop
-		// of the system's that moves the window or runs its menu
+		// The keys' and the buttons' releases go elsewhere from here: to another
+		// window, or to a loop of the system's that moves the window or runs its menu
 		if message != wmActivate || wParam&0xffff == 0 {
 			w.keys.Lost()
+			w.letGo()
 		}
 		if message == wmKillFocus {
 			w.post(terminal.Event{Type: terminal.EventFocus})
@@ -526,7 +528,8 @@ var mouseButtons = [...]struct {
 }
 
 // mouse posts a button or a move message as a terminal reports it, a move carrying
-// the first button held
+// the first button held; a button is reported from its press posted until its
+// release or until letGo
 func (w *Window) mouse(message uint32, wParam, lParam uintptr) {
 	button, action := terminal.MouseBtnNone, terminal.MouseActionMove
 	switch {
@@ -541,6 +544,7 @@ func (w *Window) mouse(message uint32, wParam, lParam uintptr) {
 		} else if wParam&mkButtons == 0 {
 			procReleaseCapture.Call()
 		}
+	case w.buttons == 0: // no press posted, or each let go
 	case wParam&mkLButton != 0:
 		button = terminal.MouseBtnLeft
 	case wParam&mkMButton != 0:
@@ -548,8 +552,30 @@ func (w *Window) mouse(message uint32, wParam, lParam uintptr) {
 	case wParam&mkRButton != 0:
 		button = terminal.MouseBtnRight
 	}
-	if ev, ok := w.pointerEvent(int(int16(lParam)), int(int16(lParam>>16)), button, action, held()); ok {
+	ev, ok := w.pointerEvent(int(int16(lParam)), int(int16(lParam>>16)), button, action, held())
+	switch action {
+	case terminal.MouseActionPress:
+		if ok {
+			w.buttons |= 1 << button
+		}
+	case terminal.MouseActionRelease: // once, for a press posted
+		ok = ok && w.buttons&(1<<button) != 0
+		w.buttons &^= 1 << button
+	}
+	if ok {
 		w.post(ev)
+	}
+}
+
+// letGo posts the release of each button whose press was posted, where the pointer
+// was last reported, as a page lets go of the pointer it loses
+func (w *Window) letGo() {
+	for b := terminal.MouseBtnLeft; w.buttons != 0; b++ {
+		if w.buttons&(1<<b) != 0 && w.pointer.Load() != pointerOff {
+			w.post(terminal.Event{Type: terminal.EventMouse, MouseX: w.lastCell[0], MouseY: w.lastCell[1],
+				MouseBtn: b, MouseAction: terminal.MouseActionRelease})
+		}
+		w.buttons &^= 1 << b
 	}
 }
 

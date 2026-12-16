@@ -56,8 +56,9 @@ offset  size  field
 0       4     cols
 4       4     rows
 8       4     c, the count of records
-12      16*c  a record a cell, four words: its index, row-major; its glyph's
-              slot, 0xffffffff for background only; its foreground and its
+12      16*c  a record a cell, four words: its index, row-major; the slot of
+              the glyph a terminal's cell draws (`terminal.CellRune`),
+              0xffffffff for background only; its foreground and its
               background as 0xffRRGGBB
 ```
 
@@ -88,10 +89,10 @@ strike, the host makes that strike's `Texture` or `Raster`, and one whose drawer
 runs elsewhere hands its encoder to `Frames.SetEncoder`: the next frame is whole,
 in the new slots.
 
-A raster draws a cell at its strike's size. A host with nothing to scale its
-picture, as the Windows window, tells it the cell instead (`Raster.SetCell`):
-each glyph is then scaled once to its coverage of the cell, the share of each
-pixel its set pixels lie over, in 64 shades, and a changed cell is its two
-colors mixed by it. A whole multiple of the strike comes out as exact blocks,
-and a stem keeps one weight wherever it falls. The raster holds one such mask a
-glyph drawn, for the one size it is told.
+A raster draws a cell at its strike's size; a host with nothing to scale its
+picture, as the Windows window, tells it the cell instead (`Raster.SetCell`).
+Each glyph is scaled once to its coverage of the cell, the share of each pixel
+its set pixels lie over, in 64 shades, and a changed cell is its two colors
+mixed by it: the strike's own size is its pixels, a whole multiple of it exact
+blocks, and a stem keeps one weight wherever it falls. The raster holds one such
+mask a glyph drawn, for the one size it draws.

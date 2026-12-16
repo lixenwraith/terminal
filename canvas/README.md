@@ -43,7 +43,6 @@ for a loop over every pixel. No draw allocates once a canvas is sized, and a
 point outside a canvas is dropped.
 
 Colors are 24-bit: a terminal of fewer shows the nearest it has, and one
-without color shows a half-block canvas as a block. A window's built-in face
-has no braille (`doc/todo.md`).
+without color shows a half-block canvas as a block.
 
 `cmd/example-canvas` shows all three, each in a pane beside a docked panel.

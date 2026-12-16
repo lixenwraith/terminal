@@ -173,11 +173,11 @@ built for other targets too opens the window in a file under that constraint.
 - Windows 10 1703 and later, amd64 and arm64: a Win32 window on user32, gdi32
   and kernel32 alone, with no purego in the binary; `-ldflags=-H=windowsgui`
   builds a program with no console. A cell is `Config.Scale` times the
-  display's scale, F11 and Alt+Enter toggle a borderless full screen, and
-  Ctrl-Shift-V and Shift-Insert post the clipboard's text as one `EventPaste`.
+  display's scale, and F11 and Alt+Enter toggle a borderless full screen.
 - Ctrl with `=`, `-` or the wheel zooms once `Config.Zoom` names a range with a
   step, as `glyph.Zoom{Least: 4, Most: 40, Step: 0.5}` does, and Ctrl with `0`
-  goes back to the font's own size.
+  goes back to the font's own size. Ctrl-Shift-V and Shift-Insert post the
+  clipboard's text as one `EventPaste`.
 
 ### On Android
 
@@ -289,8 +289,8 @@ passes it to `Flush`, which diffs it against the frame flushed before:
   (a pasted escape, a bidi override, a line separator) is drawn as a space,
   and a rune a terminal draws in no column, in two or in its neighbor's
   cluster (a combining or spacing mark, a wide or emoji rune) as U+FFFD.
-  `OneColumn(r)` reports whether a cell draws `r` as itself, for a host that
-  escapes or replaces the others its own way.
+  `CellRune(r)` is the rune a cell draws for `r`, and `OneColumn(r)` whether
+  that is `r` itself, for a host that escapes or replaces the others its own way.
 
 `Sync()` has the next frame clear the screen and draw every cell, the clear
 inside that frame's synchronized update, so a terminal with the mode never shows
@@ -382,7 +382,8 @@ it gets true color; an older build gets 256. A console without VT processing
 
 `Init` and `Sync` clear the screen to the terminal's own background.
 `EmergencyReset(os.Stdout)` writes to the controlling terminal when stdout is
-redirected, so the reset never lands in the program's output.
+redirected, so the reset never lands in the program's output; in a browser it
+does nothing.
 
 ### RGB → 256 mapping
 
@@ -525,7 +526,8 @@ one, and the script API a page of one's own is written against.
 
 - `terminal.New()` returns a Terminal whose `Init` opens the page and whose color
   mode is true color whatever was asked; `Init` fails where there is no page, as
-  under Node. `WindowSize` reports the page's grid.
+  under Node. Until a page opens, it answers as a tty's before `Init`: the page's
+  grid, 80x24 with none, and no draw. `WindowSize` reports the page's grid.
 - `OpenPage(PageConfig)` is for a program that wants more of its page: a web
   font handed over as bytes (`Font`; `atlas.HackWeb()` is one), the cell it
   opens at and the range a zoom keeps to (`Cell`, `CellLeast`, `CellMost`,

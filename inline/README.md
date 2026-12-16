@@ -28,8 +28,7 @@ active live block erases, prints, and redraws in one flush.
 
 ### Printer
 
-- `New(w io.Writer) *Printer`: a printer, safe for concurrent use but for
-  `SetColor`, which races a `Paint` on another goroutine. Its output is
+- `New(w io.Writer) *Printer`: a printer, safe for concurrent use. Its output is
   a terminal when `w` is an `*os.File` on one; a terminal that reports no size,
   a serial line, is still one, at 80×24. Color defaults on for a terminal with
   `NO_COLOR` unset and `TERM` not `dumb`.
