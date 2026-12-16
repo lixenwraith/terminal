@@ -261,7 +261,7 @@ func (o *outputBuffer) span(b []byte, row []Cell, m []uint64, x, end, y int) []b
 			if r := row[x].Rune; r >= ' ' && r < 0x7f {
 				b = append(b, byte(r))
 			} else {
-				b = utf8.AppendRune(b, oneColumn(r))
+				b = utf8.AppendRune(b, CellRune(r))
 			}
 		}
 		o.cursorX = segEnd
@@ -282,13 +282,13 @@ func sameStyle(w []uint32, ref, j int) bool {
 	return true
 }
 
-// OneColumn reports whether a cell draws r as itself, in one column; Flush
-// draws any other rune as a space or U+FFFD
-func OneColumn(r rune) bool { return oneColumn(r) == r }
+// OneColumn reports whether a cell draws r as itself, in one column
+func OneColumn(r rune) bool { return CellRune(r) == r }
 
-// oneColumn is r as a cell draws it: one glyph in one column, where the
-// terminal draws ambiguous-width runes (box drawing, U+FFFD) narrow
-func oneColumn(r rune) rune {
+// CellRune is the rune a cell draws for r, one glyph in one column where the
+// terminal draws ambiguous-width runes (box drawing, U+FFFD) narrow: r itself, or
+// a space or U+FFFD in place of a rune that would not take one column
+func CellRune(r rune) rune {
 	if uint32(r) < 0x10000 && plain[r>>6]&(1<<(r&63)) != 0 {
 		return r
 	}

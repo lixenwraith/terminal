@@ -153,6 +153,39 @@ def icon(width: int, height: int, paint) -> bytes:
     return img.resize((width, height), Image.Resampling.BOX).point(lambda v: 255 * (v >= 128), "1").tobytes()
 
 
+def replacement(ttf: bytes, width: int, height: int) -> bytes:
+    """U+FFFD as the font's question mark cut out of a diamond, one cell wide, in
+    render's form: drawn SCALE times over and reduced to the cell"""
+    w, h = width * SCALE, height * SCALE
+    img = Image.new("L", (w, h), 0)
+    d = ImageDraw.Draw(img)
+    cx, cy, hw, hh = w / 2, h / 2, w / 2, 0.42 * h
+    d.polygon([(cx, cy - hh), (cx + hw, cy), (cx, cy + hh), (cx - hw, cy)], fill=255)
+    mark = face(ttf, 0.66 * 2 * hh)
+    left, top, right, bottom = d.textbbox((0, 0), "?", font=mark)
+    d.text((cx - (left + right) / 2, cy - (top + bottom) / 2), "?", font=mark, fill=0)
+    return img.resize((width, height), Image.Resampling.BOX).point(lambda v: 255 * (v >= 128), "1").tobytes()
+
+
+# The braille dots in bit order: dots 1 to 3 down the left column, 4 to 6 down the
+# right, then 7 and 8 across the foot
+BRAILLE_DOTS = ((0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2), (0, 3), (1, 3))
+
+
+def braille(dots: int, width: int, height: int) -> bytes:
+    """A braille pattern in render's form: each dot a square in its place on a grid of
+    two by four, at a pitch that runs on into the next cell, so a canvas of them keeps
+    one spacing across cells"""
+    img = Image.new("1", (width, height), 0)
+    px, py = width // 2, height // 4
+    dx, dy = max(1, px // 2), max(1, py // 2)
+    for bit, (col, row) in enumerate(BRAILLE_DOTS):
+        if dots >> bit & 1:
+            x, y = col * px + (px - dx) // 2, row * py + (py - dy) // 2
+            img.paste(1, (x, y, x + dx, y + dy))
+    return img.tobytes()
+
+
 def check(d: ImageDraw.ImageDraw, at, side: float) -> None:
     d.line([at(0.08, 0.55), at(0.38, 0.85), at(0.92, 0.2)], fill=255, width=round(0.2 * side), joint="curve")
 
@@ -175,14 +208,17 @@ def info(d: ImageDraw.ImageDraw, at, side: float) -> None:
 
 
 # The tool's own glyphs, drawn where Hack has none: the diamond suit, which a text
-# console's font holds, so a program's glyph can be one on every screen, and the
-# icons a tui toast shows by its severity
+# console's font holds, so a program's glyph can be one on every screen; the icons
+# a tui toast shows by its severity; U+FFFD, which a cell draws for a rune it cannot
+# draw in one column; and the braille patterns of a spinner and a canvas
 OWN = {
-    0x2666: diamond,
-    0x2139: lambda w, h: icon(w, h, info),
-    0x2713: lambda w, h: icon(w, h, check),
-    0x26A0: lambda w, h: icon(w, h, warning),
-    0x2717: lambda w, h: icon(w, h, ballot),
+    0x2666: lambda ttf, w, h: diamond(w, h),
+    0x2139: lambda ttf, w, h: icon(w, h, info),
+    0x2713: lambda ttf, w, h: icon(w, h, check),
+    0x26A0: lambda ttf, w, h: icon(w, h, warning),
+    0x2717: lambda ttf, w, h: icon(w, h, ballot),
+    0xFFFD: replacement,
+    **{0x2800 + dots: lambda ttf, w, h, dots=dots: braille(dots, w, h) for dots in range(256)},
 }
 
 
@@ -197,7 +233,7 @@ def pack(ttf: bytes, runes: list[int]) -> bytes:
         out += struct.pack("<HH", strike.width, strike.height)
         for c in runes:
             if c in OWN:
-                out += OWN[c](strike.width, strike.height)
+                out += OWN[c](ttf, strike.width, strike.height)
                 continue
             font, draw = (lines, strike.lines) if c in LINES else (text, strike.text)
             out += render(font, chr(c), strike.width, strike.height, draw.threshold)

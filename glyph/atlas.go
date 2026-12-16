@@ -227,9 +227,10 @@ func (t *Texture) Atlas() *Atlas { return t.atlas }
 // Bytes is the encoded texture, as NewTexture lays it out
 func (t *Texture) Bytes() []byte { return t.bytes }
 
-// Slot is a rune's slot, -1 for a glyph painted as background only
+// Slot is the slot of the glyph a cell of r draws (terminal.CellRune), -1 for a
+// glyph painted as background only
 func (t *Texture) Slot(r rune) int32 {
-	if i, ok := t.atlas.font.index(r); ok {
+	if i, ok := t.atlas.font.index(terminal.CellRune(r)); ok {
 		return t.slots[i]
 	}
 	return -1

@@ -46,32 +46,6 @@ Windows 11 (`go test -run '^$' -bench Present -benchtime 100x .`) a present took
 x2 stretch to 3840x2160 took 16.5 to 18.8 ms, so `recell` keeps it. Closes with
 a GPU present (Direct3D 11 or WGL), measured by the same benchmark.
 
-## U+FFFD has no glyph in the face
-
-- Priority: P2
-- Affected files: `tool/font-atlas/font-atlas.py`, `atlas/`, `glyph/raster.go`,
-  `glyph/atlas.go`, `output.go` (`oneColumn`)
-
-Hack has no U+FFFD, so `atlas.Hack()` has none, and `glyph` looks a cell's rune
-up as it is: a rune `Flush` draws as U+FFFD (a wide or emoji rune, a combining
-mark) is a blank cell on a `Raster` and has no slot in a `Texture`. A page is
-not affected: `RuneFrame` sends U+FFFD and its fallback fonts draw it. Closes
-with a glyph for U+FFFD made by the tool in each strike, and the raster and the
-texture drawing the rune `Flush` would: `OneColumn` says only whether a cell
-draws a rune as itself, and the rune drawn instead, a space or U+FFFD, is
-`oneColumn`'s, unexported.
-
-## The face holds no braille
-
-- Priority: P2
-- Affected files: `tool/font-atlas/font-atlas.py`, `atlas/`
-
-Hack has no braille patterns (U+2800 to U+28FF), so `atlas.Hack()` has none: on
-a `Raster` and in a `Texture`, a window's and an Android view's, the spinner of
-`tui`'s Unicode glyphs is a blank cell, and so is every cell of a
-`canvas.Braille`. A page is not affected: its fallback fonts draw them. Closes with the tool drawing the 256 patterns in each strike,
-dots on a grid of two by four, as it draws block elements.
-
 ## `tui`'s primitives cut with '…' in every theme
 
 - Priority: P3
@@ -174,7 +148,7 @@ slots.
 
 `BenchmarkRasterFlush` draws a packed fixture of 300 glyphs: a test in package
 `glyph` cannot import `atlas`, which imports it. A glyph is found by binary
-search, which over Hack's 1,538 runes takes 45 to 75 ns for a rune out of order
+search, which over Hack's 1,799 runes takes 45 to 75 ns for a rune out of order
 where the map it replaced took 7; a whole cell frame on a phone is not
 measured. Closes with a benchmark of a whole `Texture.Frame` on `atlas.Hack()`
 in `atlas`'s tests, and a map in `Texture` if the search shows there.

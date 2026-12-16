@@ -289,8 +289,8 @@ passes it to `Flush`, which diffs it against the frame flushed before:
   (a pasted escape, a bidi override, a line separator) is drawn as a space,
   and a rune a terminal draws in no column, in two or in its neighbor's
   cluster (a combining or spacing mark, a wide or emoji rune) as U+FFFD.
-  `OneColumn(r)` reports whether a cell draws `r` as itself, for a host that
-  escapes or replaces the others its own way.
+  `CellRune(r)` is the rune a cell draws for `r`, and `OneColumn(r)` whether
+  that is `r` itself, for a host that escapes or replaces the others its own way.
 
 `Sync()` has the next frame clear the screen and draw every cell, the clear
 inside that frame's synchronized update, so a terminal with the mode never shows

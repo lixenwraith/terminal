@@ -103,12 +103,13 @@ func (r *Raster) Frame(dst []byte, cells []terminal.Cell, cols, rows int, change
 // of it to shades for all: a power of two, so a mix is a shift
 const shades = 64
 
-// draw paints one cell: each pixel the cell's two colors mixed by the glyph's
-// coverage of it, the background alone where the font has no glyph or a blank one
+// draw paints one cell: each pixel the cell's two colors mixed by the coverage of
+// the glyph a terminal's cell draws, the background alone where the font has no
+// glyph or a blank one
 func (r *Raster) draw(cx, cy int, c terminal.Cell) {
 	fg, bg := terminal.CellColors(c)
 	var mask []byte
-	if i, ok := r.atlas.font.index(c.Rune); ok {
+	if i, ok := r.atlas.font.index(terminal.CellRune(c.Rune)); ok {
 		place := r.placed[i]
 		if place == 0 {
 			place = r.cover(i)
@@ -200,7 +201,7 @@ type Probe struct {
 func NewProbe(tex *Texture, cols int) *Probe {
 	attrs := [...]terminal.Attr{0, terminal.AttrReverse, terminal.AttrDim,
 		terminal.AttrFg256 | terminal.AttrBg256, terminal.AttrFgDefault | terminal.AttrBgDefault}
-	runes := append(tex.atlas.font.Runes(), ' ', '一') // blank, and a rune the font lacks
+	runes := append(tex.atlas.font.Runes(), ' ', '一') // blank, and a wide rune: U+FFFD's glyph, if any
 	p := &Probe{tex: tex, cols: max(1, cols)}
 	p.rows = (len(runes) + p.cols - 1) / p.cols
 	p.cells = make([]terminal.Cell, p.cols*p.rows)

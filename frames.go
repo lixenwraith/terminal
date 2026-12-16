@@ -141,7 +141,7 @@ func CellFrame(dst []byte, cells []Cell, cols, rows int, changed []uint64, id fu
 // RuneFrame is a CellFrame whose ids are the runes a Terminal's Flush would draw,
 // for a drawer that keeps glyphs of its own
 func RuneFrame(dst []byte, cells []Cell, cols, rows int, changed []uint64) []byte {
-	return CellFrame(dst, cells, cols, rows, changed, func(r rune) uint32 { return uint32(oneColumn(r)) })
+	return CellFrame(dst, cells, cols, rows, changed, func(r rune) uint32 { return uint32(CellRune(r)) })
 }
 
 func appendCell(dst []byte, i int, c Cell, id func(rune) uint32) []byte {
