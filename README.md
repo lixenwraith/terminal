@@ -382,7 +382,8 @@ it gets true color; an older build gets 256. A console without VT processing
 
 `Init` and `Sync` clear the screen to the terminal's own background.
 `EmergencyReset(os.Stdout)` writes to the controlling terminal when stdout is
-redirected, so the reset never lands in the program's output.
+redirected, so the reset never lands in the program's output; in a browser it
+does nothing.
 
 ### RGB → 256 mapping
 

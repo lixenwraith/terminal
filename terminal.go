@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -824,8 +825,12 @@ func (t *termImpl) SetKeyReport(report KeyReport, allow KeySource) error {
 
 // EmergencyReset attempts to restore terminal to sane state
 // Call this from panic recovery if Fini() cannot be called normally. Given a
-// redirected stdout, it writes to the controlling terminal instead.
+// redirected stdout, it writes to the controlling terminal instead. In a browser
+// it does nothing: a page keeps no terminal state, and stdout is its console.
 func EmergencyReset(w io.Writer) {
+	if runtime.GOOS == "js" {
+		return
+	}
 	// A console keyboard left raw types nothing a player can use
 	restoreConsoleKeys()
 

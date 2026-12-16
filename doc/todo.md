@@ -227,14 +227,6 @@ where the map it replaced took 7; a whole cell frame on a phone is not
 measured. Closes with a benchmark of a whole `Texture.Frame` on `atlas.Hack()`
 in `atlas`'s tests, and a map in `Texture` if the search shows there.
 
-## `EmergencyReset` in a browser writes escape sequences
-
-- Priority: P3
-- Affected files: `terminal.go` (`EmergencyReset`)
-
-Built for js/wasm, `EmergencyReset(os.Stdout)` still writes its sequences, which
-`wasm_exec.js` prints to the console as text. Closes with it doing nothing there.
-
 ## `cmd/example-keys` asks no host for releases
 
 - Priority: P3
