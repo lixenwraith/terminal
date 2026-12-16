@@ -22,7 +22,8 @@ func TestPaintEmitsANSIIndicesInEveryMode(t *testing.T) {
 		{colorModeTrueColor, Fg(color.RGB{R: 1, G: 2, B: 3}), "\x1b[0;38;2;1;2;3mx\x1b[0m"},
 	}
 	for _, c := range cases {
-		p := &Printer{color: true, mode: c.mode}
+		p := &Printer{mode: c.mode}
+		p.SetColor(true)
 		if got := p.Paint("x", c.st); got != c.want {
 			t.Errorf("mode %d: %q, want %q", c.mode, got, c.want)
 		}

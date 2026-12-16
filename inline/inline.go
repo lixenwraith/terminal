@@ -20,6 +20,7 @@ import (
 	"io"
 	"os"
 	"sync"
+	"sync/atomic"
 
 	"github.com/lixenwraith/color"
 	"github.com/lixenwraith/terminal/internal/env"
@@ -46,13 +47,12 @@ func detectColorMode() colorMode {
 	return colorMode256
 }
 
-// Printer manages styled output and the live block. Safe for concurrent use but
-// for SetColor, which races a Paint on another goroutine.
+// Printer manages styled output and the live block. Safe for concurrent use.
 type Printer struct {
 	mu    sync.Mutex
 	w     *bufio.Writer
 	tty   *os.File // non-nil when output is a terminal
-	color bool
+	color atomic.Bool
 	mode  colorMode
 	live  []string // desired live block content
 	drawn int      // lines currently on screen (may be clamped below len(live))
@@ -66,10 +66,10 @@ func New(w io.Writer) *Printer {
 	if f, isFile := w.(*os.File); isFile && term.IsTerminal(int(f.Fd())) {
 		p.tty = f
 	}
-	p.color = p.tty != nil && os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb"
+	p.color.Store(p.tty != nil && os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb")
 	p.mode = detectColorMode()
 	// Keep the LUT build out of the first Paint call
-	if p.color && p.mode == colorMode256 {
+	if p.color.Load() && p.mode == colorMode256 {
 		color.WarmXterm256()
 	}
 	return p
@@ -80,11 +80,7 @@ func (p *Printer) IsTerminal() bool { return p.tty != nil }
 
 // SetColor overrides style detection. Affects Paint only; live-block
 // updates remain terminal-gated.
-func (p *Printer) SetColor(on bool) {
-	p.mu.Lock()
-	p.color = on
-	p.mu.Unlock()
-}
+func (p *Printer) SetColor(on bool) { p.color.Store(on) }
 
 // Size returns terminal dimensions, 80×24 when unknown
 func (p *Printer) Size() (w, h int) {

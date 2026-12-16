@@ -245,17 +245,6 @@ Its ask for releases, at start and on F2, names
 presses. Closes with `KeySourceHost` in the ask and a browser page in its
 header's list.
 
-## `inline`'s `SetColor` races `Paint`
-
-- Priority: P2
-- Affected files: `inline/inline.go` (`Printer.color`), `inline/style.go`
-  (`Paint`)
-
-`SetColor` writes the setting under the printer's lock and `Paint` reads it
-without, so the two on different goroutines race (`go run -race` reports it);
-the README and the `Printer` doc say so. Closes with `color` an `atomic.Bool`
-and that exception dropped from both.
-
 ## Nerd Fonts icon sets
 
 - Priority: P3, after the owner's review
