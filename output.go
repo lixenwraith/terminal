@@ -416,6 +416,15 @@ func (o *outputBuffer) moveCursorTo(b []byte, x, y int) []byte {
 func (o *outputBuffer) appendStyle(b []byte, fg, bg color.RGB, attr Attr) []byte {
 	if o.colorMode == ColorModeNone {
 		fg, bg, attr = color.RGB{}, color.RGB{}, attr&AttrStyle
+	} else if o.colorMode != ColorModeTrueColor {
+		// An RGB color as the palette entry it is reduced to, so two the
+		// terminal draws alike compare equal
+		if attr&AttrFgColor == 0 {
+			fg, attr = o.reduced(fg), attr|AttrFg256
+		}
+		if attr&AttrBgColor == 0 {
+			bg, attr = o.reduced(bg), attr|AttrBg256
+		}
 	}
 	fgChanged := !o.lastValid || fg != o.lastFg || (attr&AttrFgColor) != (o.lastAttr&AttrFgColor)
 	bgChanged := !o.lastValid || bg != o.lastBg || (attr&AttrBgColor) != (o.lastAttr&AttrBgColor)
@@ -454,6 +463,14 @@ func (o *outputBuffer) appendStyle(b []byte, fg, bg color.RGB, attr Attr) []byte
 	o.lastAttr = attr
 	o.lastValid = true
 	return append(b, 'm')
+}
+
+// reduced is c as the palette index the mode draws it by, in R
+func (o *outputBuffer) reduced(c color.RGB) color.RGB {
+	if o.colorMode == ColorMode16 {
+		return color.RGB{R: color.RGBTo16(c)}
+	}
+	return color.RGB{R: RGBTo256(c)}
 }
 
 // attrCodes pairs each style bit with its SGR parameter, in emission order

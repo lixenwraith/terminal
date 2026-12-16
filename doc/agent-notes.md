@@ -28,6 +28,9 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   requires no untagged version, which would be fetched and fail, and names the
   root's `go 1.27.4`: `go 1.27` makes an older installed Go select go1.27.0,
   which the root refuses.
+- `go get` or `go mod tidy` in `termbench/` under a `replace` of the untagged
+  root drops the root's lines from `go.sum`: put its two lines back where they
+  sorted, from the hash above.
 - `go build` of one command leaves the binary in the working directory
   (`example-tui.exe` for `GOOS=windows`): build `./...`, or pass `-o /dev/null`.
 
@@ -147,6 +150,19 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   every row every frame, 47 % of `idle`), a `Put` of many styles under one lock.
   `GOGC=off` is worth 9 to 15 % to tcell and 1 to 2 % to Bubble Tea, `-procs 4`
   nothing.
+
+- On a shared VM two binaries compare only run in turn: alternate them five
+  times, each pinned to one core (`taskset -c 1`), and take the median of the
+  medians. One after the other, a 10 % change is noise.
+- ncurses' `setcchar` clears its target before it reads the characters, so a
+  `cchar_t` cannot take its own `chars`: set `ext_color` and the pair bits of
+  `attr` by hand, as `setpair` in `native/ncurses.c` does.
+- ncurses without its scroll search: a terminfo entry with `csr`, `ind`, `ri`,
+  `il` and `dl` taken out (`infocmp -x`, edit, `tic -x -o DIR`), run with
+  `TERMINFO=DIR`.
+- A native harness's `-rec` stream ends each frame with the APC
+  `ESC _ TBF ESC \`, which emulators ignore: `check` splits on it to compare
+  frame by frame.
 
 ## Tests
 

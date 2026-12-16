@@ -1,7 +1,8 @@
 # termbench
 
 How `termbench encode` keeps its rows comparable, what they do not say, where
-the other libraries' time goes, and what it measured.
+the other libraries' time goes, how the C, C++ and Rust rows run, and what it
+measured.
 
 ## What every row is given
 
@@ -62,6 +63,40 @@ of each, as shares of the process's samples:
   as a string alone. With the collector off tcell runs 9 to 15 % faster and
   Bubble Tea 1 to 2 %; `-procs 4` gains neither anything.
 
+## C, C++ and Rust
+
+`native/` holds the setups for notcurses v3.0.18, ncurses (the system's),
+termbox2 v2.7.0, FTXUI v7.0.3, ratatui v0.30.2 and crossterm v0.29.0. Linux
+only, for the libc symbols the harness takes over:
+
+```
+native/build.sh /tmp/nb                fetches, builds, writes bench-* into /tmp/nb
+go run . check -native /tmp/nb         each library's screen against each scene's
+go run . encode -native /tmp/nb -libs terminal,tcell,tcell-full,ncurses,ncurses-full
+```
+
+- `harness.h` is encode's loop in C: the frames termbench writes, interned to
+  the scene's distinct cells and built in the library's form before timing, 60
+  frames of warm-up, `write` and `malloc` counted in the process. The Rust
+  binary runs the same loop with a counting allocator.
+- A row without `-full` hands over the cells that changed, as `tcell` does; a
+  `-full` row hands over every cell and leaves the diff to the library, as the
+  module and `tcell-full` are used. ratatui has no diffed row: `draw` gives it a
+  cleared buffer each frame, so it is always handed the whole frame, as Bubble
+  Tea is.
+- In 256 mode ncurses, termbox2, ratatui and crossterm take palette indexes, so
+  their frames are reduced before timing as the module reduces them; notcurses
+  and FTXUI reduce RGB themselves.
+- `check` replays each library's bytes, frame by frame, into the emulator: runes
+  always, colors and bold in truecolor and where 256 frames come reduced. All
+  draw every scene's screen but notcurses, which leaves a stale background on
+  0.1 % of `pal256` cells in truecolor.
+- Tuned to each library's best use: ncurses gets its color pairs set up once and
+  runs of cells by `mvadd_wchnstr`, crossterm prints runs of one style as one
+  string and sets both colors in one SGR, C builds at `-O3` and Rust with fat
+  LTO. ncurses still spends 40 % of `sparse` in terminfo's `tiparm`, formatting
+  each color through its capability string.
+
 ## Measured
 
 v0.12.3 against v0.12.2's harness, which ran tcell v2.13.10, converted the
@@ -103,3 +138,23 @@ microseconds, and the bytes Bubble Tea writes:
 The module writes 5,035 bytes on that frame at 120x40: it redraws what Bubble
 Tea scrolls. Over `terminal-paced` Bubble Tea's `text` reads 4.6 to 4.8, from
 7.0 to 8.0. tcell's `idle` frame went from 54 to 48 us; no other row moved.
+
+v0.13.1 against v0.13.0, one VM of that kind, the two binaries in turn five
+times, pinned, medians of `-runs 7`. In 256 colors an RGB color goes to the
+palette entry it is drawn as before it is compared with the last one, so two
+colors drawn alike send no second SGR. A frame in microseconds, and its bytes:
+
+```
+                  before  after   before   after
+plasma 120x40        163    128   94,753  26,318
+plasma 240x66        543    429  317,000  89,130
+sparse 120x40         52     57   13,843  11,385
+sparse 240x66        187    204   45,962  37,672
+```
+
+`sparse` pays the reduction for each changed cell and saves fewer bytes: 10 %
+slower for 18 % fewer bytes. No other row moved, truecolor's included.
+
+v0.13.1 also adds the C, C++ and Rust rows. Their times, bytes, which way of
+handing frames over suits which scene, and what each library asks of the
+terminal are in `termbench/REPORT.md`.
