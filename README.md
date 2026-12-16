@@ -173,11 +173,11 @@ built for other targets too opens the window in a file under that constraint.
 - Windows 10 1703 and later, amd64 and arm64: a Win32 window on user32, gdi32
   and kernel32 alone, with no purego in the binary; `-ldflags=-H=windowsgui`
   builds a program with no console. A cell is `Config.Scale` times the
-  display's scale, F11 and Alt+Enter toggle a borderless full screen, and
-  Ctrl-Shift-V and Shift-Insert post the clipboard's text as one `EventPaste`.
+  display's scale, and F11 and Alt+Enter toggle a borderless full screen.
 - Ctrl with `=`, `-` or the wheel zooms once `Config.Zoom` names a range with a
   step, as `glyph.Zoom{Least: 4, Most: 40, Step: 0.5}` does, and Ctrl with `0`
-  goes back to the font's own size.
+  goes back to the font's own size. Ctrl-Shift-V and Shift-Insert post the
+  clipboard's text as one `EventPaste`.
 
 ### On Android
 

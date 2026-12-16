@@ -75,6 +75,18 @@ func zoomKey(keysym uint64, state uint32) (by float64, ok bool) {
 	return 0, false
 }
 
+// pasteKey reports a press of Ctrl-Shift-V or Shift-Insert, which pastes the
+// clipboard's text, as in the Windows window
+func pasteKey(keysym uint64, state uint32) bool {
+	switch mods := modifiers(state); keysym {
+	case 'V', 'v':
+		return mods == terminal.ModCtrl|terminal.ModShift
+	case 0xff63: // Insert
+		return mods == terminal.ModShift
+	}
+	return false
+}
+
 // zoomWheel is the zoom step of a wheel step with Ctrl held, as on a page, whose
 // pointer mode it takes no part in
 func zoomWheel(button int32, state uint32) (by float64, ok bool) {

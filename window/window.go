@@ -41,8 +41,8 @@ type Config struct {
 // Window is a terminal.Host over a window of the platform's. Frames, Sync and the
 // pointer mode may be set from any goroutine; one locked OS thread owns the window
 // and what draws in it. Its close button posts terminal.EventClosed and leaves it
-// open: Close, which the Fini of NewWithHost's Terminal calls, closes it. On
-// Windows Ctrl-Shift-V and Shift-Insert post the clipboard's text as a paste.
+// open: Close, which the Fini of NewWithHost's Terminal calls, closes it.
+// Ctrl-Shift-V and Shift-Insert post the clipboard's text as a paste.
 type Window struct {
 	font    *glyph.Font
 	own     float64 // the font's own cell height, its largest strike's

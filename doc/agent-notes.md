@@ -84,7 +84,7 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   `libOpenGL.so.0`, `libGL.so.1`; Debian's `xvfb`, `libegl1`, `libgles2`,
   `libgl1-mesa-dri`): the package then reports `ok` with the window never
   opened. `TestTheWindowOpensWithEachGLLibraryThatLoads` logs the libraries a
-  machine lacks. Read `-v`.
+  machine lacks, and the paste test skips without `xclip`. Read `-v`.
 - Desktop GLSL of a context made with no version has no precision line: without
   `#ifdef GL_ES` around it Mesa does not fail the compile, it crashes in
   `glLinkProgram`.

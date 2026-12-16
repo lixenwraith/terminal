@@ -261,6 +261,78 @@ func TestAWindowOpensAtTheSizeItsManagerGivesIt(t *testing.T) {
 	w.Close()
 }
 
+// TestCtrlShiftVOrShiftInsertPastesTheClipboard: either chord posts the
+// clipboard's text as one paste and no key, a text larger than a piece read in
+// pieces. The clipboard's owner is xclip, on an X server of the test's own.
+func TestCtrlShiftVOrShiftInsertPastesTheClipboard(t *testing.T) {
+	xvfb(t)
+	xclip, err := exec.LookPath("xclip")
+	if err != nil {
+		t.Skip("no xclip to own the clipboard")
+	}
+	lib, err := purego.Dlopen(libX11, purego.RTLD_NOW|purego.RTLD_GLOBAL)
+	if err != nil {
+		t.Skip(err)
+	}
+	var xKeysymToKeycode func(dpy uintptr, keysym uint64) uint8
+	purego.RegisterLibFunc(&xKeysymToKeycode, lib, "XKeysymToKeycode")
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	cfg := Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 10}
+	w := newWindow(cfg)
+	if err := w.open(cfg); err != nil {
+		t.Skip(err)
+	}
+	defer w.release()
+	// chord hands the window a press and a release of keysym's key, as the server would
+	chord := func(keysym uint64, state uint32) {
+		for _, kind := range []int32{xKeyPress, xKeyRelease} {
+			var ev xEvent
+			at := func(off uintptr) unsafe.Pointer { return unsafe.Add(unsafe.Pointer(&ev), off) }
+			*(*int32)(at(0)), *(*uintptr)(at(24)), *(*uintptr)(at(32)) = kind, w.dpy, w.win
+			*(*uint32)(at(80)), *(*uint32)(at(84)) = state, uint32(xKeysymToKeycode(w.dpy, keysym))
+			w.handle(&ev)
+		}
+	}
+	for _, c := range []struct {
+		name   string
+		keysym uint64
+		state  uint32
+		text   string
+	}{
+		{"Ctrl-Shift-V", 'v', stateControl | stateShift, "héllo\nworld ✓"},
+		{"Shift-Insert, a text of pieces", 0xff63, stateShift, strings.Repeat("0123456789abcdef", 3<<16)},
+	} {
+		owner := exec.Command(xclip, "-selection", "clipboard", "-quiet")
+		owner.Stdin = strings.NewReader(c.text)
+		if err := owner.Start(); err != nil {
+			t.Fatal(err)
+		}
+		// Asked again until the paste is this owner's, which takes the clipboard at its own pace
+		var got []terminal.Event
+		for until := time.Now().Add(10 * time.Second); time.Now().Before(until); {
+			got = got[:0]
+			chord(c.keysym, c.state)
+			for wait := time.Now().Add(time.Second); len(got) == 0 && time.Now().Before(wait); time.Sleep(10 * time.Millisecond) {
+				w.pump()
+				for len(w.events) > 0 {
+					got = append(got, <-w.events)
+				}
+			}
+			if len(got) > 0 && (got[0].Type != terminal.EventPaste || got[0].Text == c.text) {
+				break
+			}
+		}
+		owner.Process.Kill()
+		owner.Wait()
+		if len(got) != 1 || got[0].Type != terminal.EventPaste || got[0].Text != c.text {
+			first := append(got, terminal.Event{})[0]
+			t.Errorf("%s: posted %d events, the first of type %d, key %s and %d bytes of text; want one paste of %d",
+				c.name, len(got), first.Type, terminal.KeyName(first.Key), len(first.Text), len(c.text))
+		}
+	}
+}
+
 // TestTheWindowOpensWithEachGLLibraryThatLoads: desktop OpenGL takes the context
 // and the shaders GLES 2 takes, so the window opens on a system that has it and no
 // GLES, as a Steam Linux Runtime

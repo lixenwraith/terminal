@@ -98,16 +98,6 @@ bar where the app names a set, are Unicode in every theme. An app on a text
 console rewrites those cells still. Closes with the cut and the blocks reaching
 each of them from a `Glyphs`.
 
-## The X11 window has no paste
-
-- Priority: P2
-- Affected files: `window/window_x11.go`
-
-The Windows window posts the clipboard as an `EventPaste` on Ctrl-Shift-V and
-Shift-Insert; on X11 both reach the program as keys. Closes with the CLIPBOARD
-selection read as UTF8_STRING (`XConvertSelection`, `SelectionNotify`, INCR for
-a large one) on the same chords.
-
 ## A page and a phone's view post no focus event
 
 - Priority: P2
