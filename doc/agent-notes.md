@@ -76,6 +76,9 @@ techniques, a bullet each. Delete a note the code has since made impossible.
 - Pillow rounds a fractional text position to a whole pixel and cuts a size to
   64ths of one: a line is moved in the font's units (a strike's `shift`), and the
   sizes are exact binary fractions.
+- Python 3.13 (Unicode 15.1) with the README's Pillow, fontTools and brotli,
+  installed by pip in a venv, bakes `atlas/` byte for byte: bake the tool as it
+  is first, and any difference after a change is the change's.
 
 ## The window
 
