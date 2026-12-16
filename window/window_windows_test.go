@@ -43,6 +43,7 @@ func TestAKeyMessageReportsWhatATerminalReports(t *testing.T) {
 		}
 		procSetKeyboardState.Call(uintptr(unsafe.Pointer(&state)))
 	}
+	defer hold() // the keyboard state is the OS thread's, which a later test may lock
 	// down is a key going down at a scan code, the characters queued behind it
 	// handled after it, as the window's loop would
 	down := func(message uint32, vk, scan uintptr, chars ...rune) {
@@ -224,8 +225,9 @@ func TestAButtonHeldAsFocusLeavesIsLetGo(t *testing.T) {
 			w.handle(wmEnterSizeMove, 0, 0)
 		}, []terminal.Event{button(middle, press), button(middle, release)}},
 	} {
-		if c.do(); !slices.Equal(posted(), c.want) {
-			t.Errorf("%s: posted other than %+v", c.name, c.want)
+		c.do()
+		if got := posted(); !slices.Equal(got, c.want) {
+			t.Errorf("%s: posted %+v, want %+v", c.name, got, c.want)
 		}
 	}
 }
