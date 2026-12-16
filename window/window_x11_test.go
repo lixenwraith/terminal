@@ -20,7 +20,8 @@ import (
 )
 
 // TestAKeysymIsTheKeyOrTheCharacterItNames: a keysym is the non-printing key it
-// names or the character of a Latin-1 or Unicode one, and neither for a modifier's
+// names or the character of a Latin-1, keypad or Unicode one, and neither for a
+// modifier's
 func TestAKeysymIsTheKeyOrTheCharacterItNames(t *testing.T) {
 	for _, c := range []struct {
 		keysym uint64
@@ -28,6 +29,8 @@ func TestAKeysymIsTheKeyOrTheCharacterItNames(t *testing.T) {
 		r      rune
 	}{
 		{'a', terminal.KeyNone, 'a'}, {0xe9, terminal.KeyNone, 'é'}, {0x010003bb, terminal.KeyNone, 'λ'},
+		{0xffb7, terminal.KeyNone, '7'}, {0xffab, terminal.KeyNone, '+'}, {0xffae, terminal.KeyNone, '.'},
+		{0xffaf, terminal.KeyNone, '/'}, {0xffbd, terminal.KeyNone, '='}, // KP_7, KP_Add, KP_Decimal, KP_Divide, KP_Equal
 		{0xff0d, terminal.KeyEnter, 0}, {0xfe20, terminal.KeyBacktab, 0}, {0xff9f, terminal.KeyDelete, 0},
 		{0xffe1, terminal.KeyNone, 0}, // Shift_L
 	} {

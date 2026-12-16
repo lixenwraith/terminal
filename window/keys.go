@@ -89,11 +89,14 @@ func zoomWheel(button int32, state uint32) (by float64, ok bool) {
 }
 
 // keysymRune is the character of a printing keysym: Latin-1 keysyms are their
-// code points and the Unicode block is offset by 0x01000000
+// code points, the keypad's characters ASCII's offset by 0xff80 and the Unicode
+// block offset by 0x01000000
 func keysymRune(keysym uint64) rune {
 	switch {
 	case keysym >= 0x20 && keysym <= 0x7e, keysym >= 0xa0 && keysym <= 0xff:
 		return rune(keysym)
+	case keysym >= 0xffaa && keysym <= 0xffb9, keysym == 0xffbd, keysym == 0xff80: // KP_Multiply to KP_9, KP_Equal, KP_Space
+		return rune(keysym - 0xff80)
 	case keysym >= 0x01000100 && keysym <= 0x0110ffff:
 		return rune(keysym - 0x01000000)
 	}

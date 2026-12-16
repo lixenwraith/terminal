@@ -146,16 +146,6 @@ answering the flags it implements, reported upstream; failing that, the
 protocol declined where `$NVIM` is set, which goes by the environment where the
 module goes by answers, and costs a terminal started from Neovim its releases.
 
-## The X11 window's keypad types nothing
-
-- Priority: P3
-- Affected files: `window/keys.go` (`keysymRune`)
-
-KP_0 to KP_9, KP_Add, KP_Subtract, KP_Multiply, KP_Divide and KP_Decimal are
-neither in `keysymKeys` nor Latin-1, so with Num Lock on the keypad posts no
-event, where a terminal, and the Windows window, report the character. Closes
-with those keysyms mapped to their characters.
-
 ## The Windows window's icon is the system's
 
 - Priority: P3
