@@ -99,7 +99,8 @@ func synced(s string) string {
 // colors as SGR 30-37/90-97 and 40-47/100-107, restated from a reset since a
 // console's bright colors set bold, and a palette index below 16 by those codes
 // in every mode but under bold below 8; the terminal's own as 39/49, no color in
-// ColorModeNone, and elsewhere only what changed from one cell to the next
+// ColorModeNone, and elsewhere only what changed from one cell to the next as
+// the terminal draws it: RGB colors reduced to one palette entry are one color
 func TestColorModesWriteWhatTheTerminalReads(t *testing.T) {
 	red, yellow := color.RGB{R: 205}, color.RGB{R: 255, G: 255}
 	for _, c := range []struct {
@@ -116,6 +117,8 @@ func TestColorModesWriteWhatTheTerminalReads(t *testing.T) {
 			{Rune: 'z', Fg: color.RGB{R: 3}, Bg: color.RGB{R: 4}, Attrs: AttrFg256 | AttrBg256}}, "\x1b[0;31;48;5;16mx\x1b[42my\x1b[33;44mz"},
 		{ColorMode256, []Cell{{Rune: 'x', Fg: color.RGB{R: 1}, Bg: color.RGB{R: 12}, Attrs: AttrFg256 | AttrBg256 | AttrBold},
 			{Rune: 'y', Fg: color.RGB{R: 9}, Bg: color.RGB{R: 196}, Attrs: AttrFg256 | AttrBg256 | AttrBold}}, "\x1b[0;1;38;5;1;104mx\x1b[91;48;5;196my"},
+		{ColorMode16, []Cell{{Rune: 'x', Fg: red}, {Rune: 'y', Fg: color.RGB{R: 200, G: 10}}}, "\x1b[0;31;40mxy"},
+		{ColorMode256, []Cell{{Rune: 'x', Fg: color.RGB{R: 255}}, {Rune: 'y', Fg: color.RGB{R: 250, G: 2, B: 3}}}, "\x1b[0;38;5;196;48;5;16mxy"},
 		{ColorModeTrueColor, []Cell{{Rune: 'x', Fg: color.RGB{R: 1, G: 2, B: 3}, Attrs: AttrBgDefault}}, "\x1b[0;38;2;1;2;3;49mx"},
 		{ColorModeNone, []Cell{{Rune: 'x', Fg: red, Bg: yellow, Attrs: AttrFg256 | AttrUnderline}, {Rune: 'y', Fg: yellow, Attrs: AttrUnderline}}, "\x1b[0;4mxy"},
 	} {
