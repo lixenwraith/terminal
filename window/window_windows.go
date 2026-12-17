@@ -52,8 +52,8 @@ var (
 	procGetWindowRect                 = proc(user32, "GetWindowRect")
 	procGetClientRect                 = proc(user32, "GetClientRect")
 	procScreenToClient                = proc(user32, "ScreenToClient")
-	procGetWindowLongPtrW             = proc(user32, "GetWindowLongPtrW")
-	procSetWindowLongPtrW             = proc(user32, "SetWindowLongPtrW")
+	procGetWindowLongPtrW             = proc(user32, "GetWindow"+longPtr())
+	procSetWindowLongPtrW             = proc(user32, "SetWindow"+longPtr())
 	procGetWindowPlacement            = proc(user32, "GetWindowPlacement")
 	procSetWindowPlacement            = proc(user32, "SetWindowPlacement")
 	procMonitorFromWindow             = proc(user32, "MonitorFromWindow")
@@ -86,6 +86,16 @@ func proc(dll *windows.LazyDLL, name string) *windows.LazyProc {
 	p := dll.NewProc(name)
 	procs = append(procs, p)
 	return p
+}
+
+// longPtr ends the names of GetWindowLongPtrW and SetWindowLongPtrW, which 32-bit
+// user32 exports as GetWindowLongW and SetWindowLongW, the header mapping one to
+// the other
+func longPtr() string {
+	if unsafe.Sizeof(uintptr(0)) == 4 {
+		return "LongW"
+	}
+	return "LongPtrW"
 }
 
 // Window messages, wmStop the window's own, which Close posts
