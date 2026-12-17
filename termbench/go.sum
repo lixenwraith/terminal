@@ -32,8 +32,8 @@ github.com/gdamore/tcell/v3 v3.6.0 h1:jW20qS6Tm38KVDqLHq9KWSvyjNl00FbhbD8rIAnHBw
 github.com/gdamore/tcell/v3 v3.6.0/go.mod h1:CBZxkl2T+XxEyuBfOh4zaahqm27dngvhfBfCCZxJsgc=
 github.com/lixenwraith/color v0.1.9 h1:NqL09rn2jg3bIF3L6nxi84+sW90iW79i81Up3TfphFk=
 github.com/lixenwraith/color v0.1.9/go.mod h1:L/I3Vxp6pqslAIzWyZGgKCm2lyStHCA4vKaUoMUm7bU=
-github.com/lixenwraith/terminal v0.14.1 h1:lQiBYlDMh0h96nnOvuy3gY89U8Zkqc2/tjwiJ8bl3sU=
-github.com/lixenwraith/terminal v0.14.1/go.mod h1:gILVOwlrpnjQ8PT2xCXAUsrpM+9iskQzHTzRz+N2AA4=
+github.com/lixenwraith/terminal v0.15.0 h1:LJ7xIe8fhZqr9sn4v7cGvaZInkb8wBE6IUV8aFEMcs8=
+github.com/lixenwraith/terminal v0.15.0/go.mod h1:gILVOwlrpnjQ8PT2xCXAUsrpM+9iskQzHTzRz+N2AA4=
 github.com/lucasb-eyer/go-colorful v1.4.1 h1:1EO+WB73+EH8EVbzlrG3KLAfEypQWVHIBqlTf+2hNss=
 github.com/lucasb-eyer/go-colorful v1.4.1/go.mod h1:R4dSotOR9KMtayYi1e77YzuveK+i7ruzyGqttikkLy0=
 github.com/mattn/go-runewidth v0.0.30 h1:+KUuiDA4fF0R1p5FeueHefjDm+GIM+kWfFnDjybOPgk=

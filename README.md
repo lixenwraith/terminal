@@ -387,10 +387,10 @@ does nothing.
 
 ### RGB → 256 mapping
 
-`RGBTo256` maps any `RGB` to the nearest xterm-256 index using perceptually
-weighted Redmean distance. The full mapping is pre-computed at init into a
-6-bit-quantized LUT (256KB, L2-resident), making per-cell conversion a single
-array load. Applications targeting 256-color terminals can render in RGB
+`color.RGBTo256` maps any `RGB` to the nearest xterm-256 index using
+perceptually weighted Redmean distance, through a 6-bit-quantized LUT (256KB,
+L2-resident) that color builds on first use. A Terminal in 256-color mode builds
+it in `Init`, so each cell's conversion is a single array load. Applications targeting 256-color terminals can render in RGB
 throughout; degradation is automatic.
 
 Palette helpers: `Cube256(r,g,b)` / `CubeRGB256(idx)` for 6×6×6 cube math,

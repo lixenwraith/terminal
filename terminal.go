@@ -264,7 +264,7 @@ func (t *termImpl) Init() error {
 
 	// Build the LUT at startup, not on the first frame under t.mu
 	if t.output.colorMode == ColorMode256 {
-		WarmPalette256()
+		color.WarmXterm256()
 	}
 
 	t.output.clear(color.RGB{}, AttrBgDefault)

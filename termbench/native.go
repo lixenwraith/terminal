@@ -82,10 +82,10 @@ func toPalette(cells []terminal.Cell) {
 	for i := range cells {
 		c := &cells[i]
 		if c.Attrs&(terminal.AttrFg256|terminal.AttrFgDefault) == 0 {
-			c.Fg, c.Attrs = color.RGB{R: terminal.RGBTo256(c.Fg)}, c.Attrs|terminal.AttrFg256
+			c.Fg, c.Attrs = color.RGB{R: color.RGBTo256(c.Fg)}, c.Attrs|terminal.AttrFg256
 		}
 		if c.Attrs&(terminal.AttrBg256|terminal.AttrBgDefault) == 0 {
-			c.Bg, c.Attrs = color.RGB{R: terminal.RGBTo256(c.Bg)}, c.Attrs|terminal.AttrBg256
+			c.Bg, c.Attrs = color.RGB{R: color.RGBTo256(c.Bg)}, c.Attrs|terminal.AttrBg256
 		}
 	}
 }

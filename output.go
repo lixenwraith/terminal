@@ -315,25 +315,9 @@ var drawnAs = [...]struct {
 	{utf8.RuneError, []*unicode.RangeTable{wideOrJoining, unicode.Mn, unicode.Me, unicode.Mc}},
 }
 
-// plain has a bit set for each BMP rune a cell draws as itself, so most text
-// skips drawnAs's searches
-var plain = func() (p [0x10000 >> 6]uint64) {
-	for i := range p {
-		if i < 0xD800>>6 || i >= 0xE000>>6 {
-			p[i] = ^uint64(0)
-		}
-	}
-	for _, k := range drawnAs {
-		for _, t := range k.runes {
-			for _, r := range t.R16 {
-				for c := int(r.Lo); c <= int(r.Hi); c += int(r.Stride) {
-					p[c>>6] &^= 1 << (c & 63)
-				}
-			}
-		}
-	}
-	return p
-}()
+// plain, the BMP runes a cell draws as themselves, is written out from drawnAs in
+// plain_table.go, so a start builds nothing
+//go:generate go test -run ^TestPlainMarksEachRuneACellDrawsAsItself$ -update
 
 // wideOrJoining is what a terminal draws in two columns, East Asian wide and
 // fullwidth and emoji presentation as of Unicode 17, and the letters a
@@ -470,7 +454,7 @@ func (o *outputBuffer) reduced(c color.RGB) color.RGB {
 	if o.colorMode == ColorMode16 {
 		return color.RGB{R: color.RGBTo16(c)}
 	}
-	return color.RGB{R: RGBTo256(c)}
+	return color.RGB{R: color.RGBTo256(c)}
 }
 
 // attrCodes pairs each style bit with its SGR parameter, in emission order
@@ -515,7 +499,7 @@ func (o *outputBuffer) appendColor(b []byte, c color.RGB, attr Attr, base uint8,
 		return appendU8(b, c.B)
 	}
 	b = append(appendU8(b, base+8), ";5;"...)
-	return appendU8(b, RGBTo256(c))
+	return appendU8(b, color.RGBTo256(c))
 }
 
 // appendANSI16 appends ANSI 16 index i as its SGR code over base: 30-37 and

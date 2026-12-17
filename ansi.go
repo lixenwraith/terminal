@@ -50,8 +50,7 @@ var (
 // byte, so a value appends as one store of three bytes, with no branch
 var decimal = func() (t [256][4]byte) {
 	for v := range t {
-		n := copy(t[v][:3], strconv.Itoa(v))
-		t[v][3] = byte(n)
+		t[v][3] = byte(len(strconv.AppendUint(t[v][:0:3], uint64(v), 10)))
 	}
 	return t
 }()
