@@ -238,6 +238,10 @@ func (t *termImpl) Init() error {
 		return err
 	}
 
+	// Resizes are caught before the size is read, so none falls between the two
+	t.backend.SetResizeHandler(func(w, h int) {
+		postResize(t.resizeCh, ResizeEvent{Width: w, Height: h})
+	})
 	w, h := t.backend.Size()
 	t.output.resize(w, h)
 
@@ -247,10 +251,6 @@ func (t *termImpl) Init() error {
 	if t.input.console = backendConsole(t.backend); t.input.console != nil {
 		t.input.keysRaw, t.input.keysCooked = t.keysRaw, t.keysCooked
 	}
-
-	t.backend.SetResizeHandler(func(w, h int) {
-		postResize(t.resizeCh, ResizeEvent{Width: w, Height: h})
-	})
 
 	go t.writeLoop()
 

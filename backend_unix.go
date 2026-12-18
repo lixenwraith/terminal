@@ -266,10 +266,12 @@ func (b *unixBackend) SetResizeHandler(handler func(width, height int)) {
 	b.resizeStopCh = make(chan struct{})
 	b.resizeDoneCh = make(chan struct{})
 
+	// Caught from here on, not once the goroutine runs: a resize as Init returns
+	// would otherwise be lost
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGWINCH)
 	go func() {
 		defer close(b.resizeDoneCh)
-		sigCh := make(chan os.Signal, 1)
-		signal.Notify(sigCh, syscall.SIGWINCH)
 		defer signal.Stop(sigCh)
 
 		for {
