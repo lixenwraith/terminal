@@ -1,0 +1,200 @@
+// The library on a pseudo-terminal, the parent playing the terminal: the child
+// draws a frame, reads a key, follows a resize through the hook and the queue,
+// watches the ready descriptor, and restores the screen. The child runs this
+// program again rather than going on after the fork, which the library refuses.
+#define _DEFAULT_SOURCE
+#define _DARWIN_C_SOURCE
+#include <errno.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+#if defined(__linux__)
+#include <pty.h>
+#elif defined(__APPLE__)
+#include <util.h>
+#else
+#include <libutil.h>
+#endif
+#include "lxt.h"
+
+static int out = -1; // the child's report to the parent
+
+static void say(const char *fmt, ...) {
+	char b[512];
+	va_list ap;
+	va_start(ap, fmt);
+	int n = vsnprintf(b, sizeof b, fmt, ap);
+	va_end(ap);
+	if (write(out, b, (size_t)n) < 0)
+		_exit(3);
+}
+
+#define REQUIRE(c, ...)          \
+	do {                         \
+		if (!(c)) {              \
+			say("fail " __VA_ARGS__); \
+			_exit(1);            \
+		}                        \
+	} while (0)
+
+static volatile int seen_cols, seen_rows;
+
+static void hook(void *ctx, int cols, int rows) {
+	(void)ctx;
+	seen_cols = cols;
+	seen_rows = rows;
+}
+
+// next is the first event of type within ten seconds
+static lxt_event next(lxt_terminal *t, int type) {
+	lxt_event ev[8];
+	for (int tries = 0; tries < 100; tries++) {
+		int n = lxt_poll(t, ev, 8, 100000000);
+		REQUIRE(n >= 0, "poll: %d %s\n", n, lxt_error(t));
+		for (int i = 0; i < n; i++)
+			if (ev[i].type == type)
+				return ev[i];
+	}
+	say("fail no event of type %d\n", type);
+	_exit(1);
+}
+
+static int child(void) {
+	setenv("TERM", "xterm-256color", 1);
+	lxt_terminal *t = lxt_new(LXT_COLOR_MODE_TRUE_COLOR);
+	REQUIRE(t && lxt_init(t) == LXT_OK, "init: %s\n", lxt_error(t));
+	REQUIRE(lxt_on_resize(t, hook, NULL) == LXT_OK, "hook\n");
+
+	int cols = 0, rows = 0;
+	REQUIRE(lxt_size(t, &cols, &rows) == LXT_OK && cols == 80 && rows == 24, "size %dx%d\n", cols, rows);
+	static lxt_cell cells[80 * 24];
+	for (int i = 0; i < cols * rows; i++)
+		cells[i] = (lxt_cell){' ', {200, 200, 200}, {0, 0, 0}, 0};
+	cells[0].rune = 'X';
+	REQUIRE(lxt_flush(t, cells, cols, rows) == LXT_OK, "flush\n");
+	say("drawn\n");
+
+	lxt_event ev = next(t, LXT_EVENT_KEY);
+	REQUIRE(ev.key == LXT_KEY_RUNE && ev.rune == 'q' && ev.action == LXT_KEY_PRESS, "key %d %d\n", ev.key, ev.rune);
+	say("key\n");
+
+	ev = next(t, LXT_EVENT_RESIZE);
+	REQUIRE(ev.x == 100 && ev.y == 30, "resize %dx%d\n", ev.x, ev.y);
+	REQUIRE(seen_cols == 100 && seen_rows == 30, "hook saw %dx%d\n", seen_cols, seen_rows);
+	say("resized\n");
+
+	struct pollfd pf = {(int)lxt_ready(t), POLLIN, 0};
+	REQUIRE(pf.fd >= 0 && poll(&pf, 1, 10000) == 1, "ready never readable\n");
+	lxt_event evs[8];
+	REQUIRE(lxt_poll(t, evs, 8, 0) >= 1 && evs[0].rune == 'r', "ready: no key\n");
+	REQUIRE(poll(&pf, 1, 0) == 0, "ready still readable with nothing queued\n");
+	say("ready\n");
+
+	REQUIRE(lxt_fini(t) == LXT_OK, "fini\n");
+	REQUIRE(lxt_poll(t, evs, 8, 0) >= 1 && evs[0].type == LXT_EVENT_CLOSED, "no close after fini\n");
+	lxt_free(t);
+	say("done\n");
+	return 0;
+}
+
+// The parent: a terminal that answers each step of the child's
+static int parent(const char *self) {
+	int rep[2];
+	if (pipe(rep) != 0)
+		return perror("pipe"), 1;
+	struct winsize ws = {.ws_row = 24, .ws_col = 80};
+	int master;
+	pid_t pid = forkpty(&master, NULL, NULL, &ws);
+	if (pid < 0)
+		return perror("forkpty"), 1;
+	if (pid == 0) {
+		close(rep[0]);
+		char fd[16];
+		snprintf(fd, sizeof fd, "%d", rep[1]);
+		execl(self, self, "--child", fd, (char *)NULL);
+		_exit(2);
+	}
+	close(rep[1]);
+
+	static char screen[1 << 20], lines[4096];
+	size_t got = 0, have = 0;
+	int step = 0;
+	const char *steps[] = {"drawn\n", "key\n", "resized\n", "ready\n", "done\n"};
+	time_t deadline = time(NULL) + 30;
+	while (step < 5 && time(NULL) < deadline) {
+		struct pollfd pf[2] = {{master, POLLIN, 0}, {rep[0], POLLIN, 0}};
+		if (poll(pf, 2, 200) < 0 && errno != EINTR)
+			return perror("poll"), 1;
+		if (pf[0].revents & POLLIN) {
+			ssize_t n = read(master, screen + got, sizeof screen - got - 1);
+			if (n > 0)
+				got += (size_t)n;
+		}
+		if (pf[1].revents & (POLLIN | POLLHUP)) {
+			ssize_t n = read(rep[0], lines + have, sizeof lines - have - 1);
+			if (n <= 0)
+				break;
+			have += (size_t)n;
+			lines[have] = 0;
+		}
+		if (strstr(lines, "fail")) {
+			fprintf(stderr, "child: %s", strstr(lines, "fail"));
+			return 1;
+		}
+		if (!strstr(lines, steps[step]))
+			continue;
+		switch (step++) {
+		case 0:
+			if (write(master, "q", 1) != 1)
+				return perror("write"), 1;
+			break;
+		case 1:
+			ws.ws_col = 100, ws.ws_row = 30;
+			if (ioctl(master, TIOCSWINSZ, &ws) != 0)
+				return perror("TIOCSWINSZ"), 1;
+			break;
+		case 2:
+			if (write(master, "r", 1) != 1)
+				return perror("write"), 1;
+			break;
+		}
+	}
+	for (time_t end = time(NULL) + 2; time(NULL) < end;) { // what the child wrote last
+		struct pollfd pf = {master, POLLIN, 0};
+		if (poll(&pf, 1, 100) < 1)
+			break;
+		ssize_t n = read(master, screen + got, sizeof screen - got - 1);
+		if (n <= 0)
+			break;
+		got += (size_t)n;
+	}
+	screen[got] = 0;
+	int status = 0;
+	if (step < 5) {
+		kill(pid, SIGKILL);
+		waitpid(pid, &status, 0);
+		fprintf(stderr, "stopped before %s", steps[step]);
+		return 1;
+	}
+	if (waitpid(pid, &status, 0) != pid || !WIFEXITED(status) || WEXITSTATUS(status) != 0)
+		return fprintf(stderr, "child status %d\n", status), 1;
+	if (!strstr(screen, "\x1b[?1049h") || !strchr(screen, 'X') || !strstr(screen, "\x1b[?1049l"))
+		return fprintf(stderr, "the screen was not entered, drawn and left: %zu bytes\n", got), 1;
+	puts("ok");
+	return 0;
+}
+
+int main(int argc, char **argv) {
+	if (argc == 3 && strcmp(argv[1], "--child") == 0) {
+		out = atoi(argv[2]);
+		return child();
+	}
+	return parent(argv[0]);
+}

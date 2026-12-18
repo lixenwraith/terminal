@@ -1,0 +1,110 @@
+#include <limits.h>
+#include <stddef.h>
+#include "lxt.h"
+#include "_cgo_export.h"
+
+#ifndef _WIN32
+#include <pthread.h>
+
+// A child forked after the library loaded has none of Go's threads, and a call
+// that enters Go there hangs: every call in it fails here instead
+static volatile int forked;
+static void in_child(void) { forked = 1; }
+__attribute__((constructor)) static void watch_fork(void) { pthread_atfork(NULL, NULL, in_child); }
+#define FORKED forked
+#else
+#define FORKED 0
+#endif
+
+#define CHECK(t)                \
+	do {                        \
+		if (FORKED)             \
+			return LXT_EFORK;   \
+		if (!(t))               \
+			return LXT_EINVAL;  \
+	} while (0)
+#define H(t) ((uintptr_t)(t))
+
+#ifndef _WIN32
+__attribute__((visibility("hidden")))
+#endif
+void lxt__call_resize(lxt_resize_fn fn, void *ctx, int cols, int rows) { fn(ctx, cols, rows); }
+
+LXT_API uint32_t lxt_abi(void) { return (uint32_t)LXT_ABI_MAJOR << 16 | LXT_ABI_MINOR; }
+
+LXT_API lxt_terminal *lxt_new(int color_mode) {
+	if (FORKED || color_mode < -1 || color_mode > LXT_COLOR_MODE_NONE)
+		return NULL;
+	return (lxt_terminal *)lxtgo_new(color_mode);
+}
+
+LXT_API int lxt_init(lxt_terminal *t) { CHECK(t); return lxtgo_init(H(t)); }
+LXT_API int lxt_fini(lxt_terminal *t) { CHECK(t); return lxtgo_fini(H(t)); }
+
+LXT_API void lxt_free(lxt_terminal *t) {
+	if (!FORKED && t)
+		lxtgo_free(H(t));
+}
+
+LXT_API const char *lxt_error(lxt_terminal *t) {
+	if (FORKED)
+		return "lxt: called in a child forked after the library loaded";
+	if (!t)
+		return "lxt: no handle";
+	return lxtgo_error(H(t));
+}
+
+LXT_API int lxt_size(lxt_terminal *t, int *cols, int *rows) {
+	CHECK(t);
+	if (!cols || !rows)
+		return LXT_EINVAL;
+	return lxtgo_size(H(t), cols, rows);
+}
+
+LXT_API int lxt_color_mode(lxt_terminal *t) { CHECK(t); return lxtgo_color_mode(H(t)); }
+
+LXT_API int lxt_flush(lxt_terminal *t, const lxt_cell *cells, int cols, int rows) {
+	CHECK(t);
+	if (cols < 0 || rows < 0 || (cols > 0 && rows > INT_MAX / cols) || (!cells && cols && rows))
+		return LXT_EINVAL;
+	return lxtgo_flush(H(t), (lxt_cell *)cells, cols, rows);
+}
+
+LXT_API int lxt_sync(lxt_terminal *t) { CHECK(t); return lxtgo_sync(H(t)); }
+LXT_API int lxt_clear(lxt_terminal *t, uint32_t rgb) { CHECK(t); return lxtgo_clear(H(t), rgb); }
+LXT_API int lxt_show_cursor(lxt_terminal *t, int visible) { CHECK(t); return lxtgo_show_cursor(H(t), visible != 0); }
+LXT_API int lxt_move_cursor(lxt_terminal *t, int x, int y) { CHECK(t); return lxtgo_move_cursor(H(t), x, y); }
+LXT_API int64_t lxt_blocked_ns(lxt_terminal *t) { CHECK(t); return lxtgo_blocked_ns(H(t)); }
+
+LXT_API int lxt_poll(lxt_terminal *t, lxt_event *out, int cap, int64_t timeout_ns) {
+	CHECK(t);
+	if (!out || cap < 1)
+		return LXT_EINVAL;
+	return lxtgo_poll(H(t), out, cap, timeout_ns);
+}
+
+LXT_API int lxt_wake(lxt_terminal *t) { CHECK(t); return lxtgo_wake(H(t)); }
+LXT_API intptr_t lxt_ready(lxt_terminal *t) { CHECK(t); return lxtgo_ready(H(t)); }
+
+LXT_API int lxt_on_resize(lxt_terminal *t, lxt_resize_fn fn, void *ctx) {
+	CHECK(t);
+	return lxtgo_on_resize(H(t), fn, ctx);
+}
+
+LXT_API int lxt_set_mouse(lxt_terminal *t, int mode) { CHECK(t); return lxtgo_set_mouse(H(t), mode); }
+LXT_API int lxt_set_paste(lxt_terminal *t, int on) { CHECK(t); return lxtgo_set_paste(H(t), on != 0); }
+LXT_API int lxt_set_focus(lxt_terminal *t, int on) { CHECK(t); return lxtgo_set_focus(H(t), on != 0); }
+
+LXT_API int lxt_set_key_report(lxt_terminal *t, int report, int allow) {
+	CHECK(t);
+	return lxtgo_set_key_report(H(t), report, allow);
+}
+
+LXT_API int lxt_suspend(lxt_terminal *t) { CHECK(t); return lxtgo_suspend(H(t)); }
+
+LXT_API int32_t lxt_cell_rune(int32_t r) { return FORKED ? LXT_EFORK : lxtgo_cell_rune(r); }
+
+LXT_API void lxt_emergency_reset(void) {
+	if (!FORKED)
+		lxtgo_emergency_reset();
+}

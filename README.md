@@ -586,3 +586,8 @@ one, and the script API a page of one's own is written against.
   drawn by the raster at the cell's own size (`Raster.SetCell`), so a display at
   125 or 150 % filters nothing on the way. [In a desktop
   window](#in-a-desktop-window) builds it.
+- [`capi`](capi/README.md) — liblxt, the Terminal as a C library for C, C++,
+  Rust and any language with a C FFI, a frame one call over the caller's cells:
+  `lxt.h`, `lxt.hpp` for C++20 and the Rust crates, in a nested module built with
+  cgo, so the root keeps its imports. A release carries it built for Linux,
+  FreeBSD, macOS and Windows.

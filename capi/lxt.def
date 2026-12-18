@@ -1,0 +1,27 @@
+LIBRARY lxt.dll
+EXPORTS
+	lxt_abi
+	lxt_new
+	lxt_init
+	lxt_fini
+	lxt_free
+	lxt_error
+	lxt_size
+	lxt_color_mode
+	lxt_flush
+	lxt_sync
+	lxt_clear
+	lxt_show_cursor
+	lxt_move_cursor
+	lxt_blocked_ns
+	lxt_poll
+	lxt_wake
+	lxt_ready
+	lxt_on_resize
+	lxt_set_mouse
+	lxt_set_paste
+	lxt_set_focus
+	lxt_set_key_report
+	lxt_suspend
+	lxt_cell_rune
+	lxt_emergency_reset

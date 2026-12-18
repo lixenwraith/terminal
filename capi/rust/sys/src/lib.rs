@@ -1,0 +1,128 @@
+//! liblxt's calls, types and constants as lxt.h declares them: the C ABI of the Go
+//! module github.com/lixenwraith/terminal. Its README states the contract these
+//! bindings inherit; `lixenwraith-terminal` is the safe API over them.
+#![cfg_attr(not(test), no_std)]
+#![allow(non_camel_case_types)]
+
+use core::ffi::{c_char, c_int, c_void};
+use core::marker::{PhantomData, PhantomPinned};
+
+pub const LXT_ABI_MAJOR: u32 = 1;
+pub const LXT_ABI_MINOR: u32 = 0;
+
+pub const LXT_OK: c_int = 0;
+pub const LXT_EFAIL: c_int = -1;
+pub const LXT_EINVAL: c_int = -2;
+pub const LXT_EFORK: c_int = -3;
+
+pub const LXT_FLAG_LOST: u8 = 1;
+pub const LXT_FLAG_FOCUSED: u8 = 2;
+pub const LXT_FLAG_TOUCH: u8 = 4;
+
+include!("consts.rs");
+
+/// A Terminal, opaque: only ever behind a pointer from `lxt_new`
+#[repr(C)]
+pub struct lxt_terminal {
+    _private: [u8; 0],
+    _marker: PhantomData<(*mut u8, PhantomPinned)>,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct lxt_cell {
+    pub rune: u32,
+    pub fg: [u8; 3],
+    pub bg: [u8; 3],
+    pub attrs: u16,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct lxt_event {
+    pub type_: u8,
+    pub mods: u8,
+    pub action: u8,
+    pub flags: u8,
+    pub key: u16,
+    pub mouse_button: u8,
+    pub mouse_action: u8,
+    pub rune: i32,
+    pub x: i32,
+    pub y: i32,
+    pub report: u8,
+    pub source: u8,
+    pub reserved: u16,
+    pub text_len: u32,
+    pub text: *const c_char,
+}
+
+pub type lxt_resize_fn = Option<unsafe extern "C" fn(ctx: *mut c_void, cols: c_int, rows: c_int)>;
+
+extern "C" {
+    pub fn lxt_abi() -> u32;
+    pub fn lxt_new(color_mode: c_int) -> *mut lxt_terminal;
+    pub fn lxt_init(t: *mut lxt_terminal) -> c_int;
+    pub fn lxt_fini(t: *mut lxt_terminal) -> c_int;
+    pub fn lxt_free(t: *mut lxt_terminal);
+    pub fn lxt_error(t: *mut lxt_terminal) -> *const c_char;
+    pub fn lxt_size(t: *mut lxt_terminal, cols: *mut c_int, rows: *mut c_int) -> c_int;
+    pub fn lxt_color_mode(t: *mut lxt_terminal) -> c_int;
+    pub fn lxt_flush(
+        t: *mut lxt_terminal,
+        cells: *const lxt_cell,
+        cols: c_int,
+        rows: c_int,
+    ) -> c_int;
+    pub fn lxt_sync(t: *mut lxt_terminal) -> c_int;
+    pub fn lxt_clear(t: *mut lxt_terminal, rgb: u32) -> c_int;
+    pub fn lxt_show_cursor(t: *mut lxt_terminal, visible: c_int) -> c_int;
+    pub fn lxt_move_cursor(t: *mut lxt_terminal, x: c_int, y: c_int) -> c_int;
+    pub fn lxt_blocked_ns(t: *mut lxt_terminal) -> i64;
+    pub fn lxt_poll(
+        t: *mut lxt_terminal,
+        out: *mut lxt_event,
+        cap: c_int,
+        timeout_ns: i64,
+    ) -> c_int;
+    pub fn lxt_wake(t: *mut lxt_terminal) -> c_int;
+    pub fn lxt_ready(t: *mut lxt_terminal) -> isize;
+    pub fn lxt_on_resize(t: *mut lxt_terminal, fn_: lxt_resize_fn, ctx: *mut c_void) -> c_int;
+    pub fn lxt_set_mouse(t: *mut lxt_terminal, mode: c_int) -> c_int;
+    pub fn lxt_set_paste(t: *mut lxt_terminal, on: c_int) -> c_int;
+    pub fn lxt_set_focus(t: *mut lxt_terminal, on: c_int) -> c_int;
+    pub fn lxt_set_key_report(t: *mut lxt_terminal, report: c_int, allow: c_int) -> c_int;
+    pub fn lxt_suspend(t: *mut lxt_terminal) -> c_int;
+    pub fn lxt_cell_rune(r: i32) -> i32;
+    pub fn lxt_emergency_reset();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::mem::{align_of, offset_of, size_of};
+
+    // The structs are lxt.h's, field for field, on every target
+    #[test]
+    fn layouts_are_the_c_ones() {
+        assert_eq!((size_of::<lxt_cell>(), align_of::<lxt_cell>()), (12, 4));
+        assert_eq!(
+            (
+                offset_of!(lxt_cell, fg),
+                offset_of!(lxt_cell, bg),
+                offset_of!(lxt_cell, attrs)
+            ),
+            (4, 7, 10)
+        );
+        assert_eq!(
+            (offset_of!(lxt_event, rune), offset_of!(lxt_event, text_len)),
+            (8, 24)
+        );
+        let text = if size_of::<usize>() == 8 { 32 } else { 28 };
+        assert_eq!(
+            (offset_of!(lxt_event, text), size_of::<lxt_event>()),
+            (text, text + size_of::<usize>())
+        );
+        assert_eq!(unsafe { lxt_abi() } >> 16, LXT_ABI_MAJOR);
+    }
+}

@@ -6,3 +6,5 @@ log/
 examples/
 catalog.txt
 combined.txt
+dist/
+capi/rust/target/
