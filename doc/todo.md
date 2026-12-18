@@ -33,18 +33,19 @@ and of a program in the window on a desktop, on FreeBSD and on Windows 10 and
 11 (`go test -v ./...` in `window\` first), zoomed across the strikes; what a
 run finds becomes its own item.
 
-## The Windows window's copy takes most of a frame on Windows
+## The Windows window's copy is not measured on Windows
 
-- Priority: P1
+- Priority: P3
 - Affected files: `window/window_windows.go` (`draw`, `recell`)
 
-Its present is the raster, which is Go's (0.4 to 2.7 ms a frame at 1908x1080
-with 18x36 cells, 1.7 to 11.2 ms at 3834x2160), and one `StretchDIBits`. On
-Windows 11 (`go test -run '^$' -bench Present -benchtime 100x .`) a present took
-16.4 to 18.7 ms at 1920x1080 and 1908x1080 and 33.6 to 40.9 ms at 3840x2160 and
-3834x2160, the copy about 15 ms of a 1080p frame where Wine's took 4.5 ms; the
-x2 stretch to 3840x2160 took 16.5 to 18.8 ms, so `recell` keeps it. Closes with
-a GPU present (Direct3D 11 or WGL), measured by the same benchmark.
+On Windows 11 (`go test -run '^$' -bench Present -benchtime 100x .`) a present
+took 16.4 to 18.7 ms at 1920x1080 and 33.6 to 40.9 ms at 3840x2160, the copy
+about 15 ms of a 1080p frame, while `StretchDIBits` converted each pixel of an
+RGBA frame named by color masks, which under Wine was most of the copy. Closes
+with that benchmark on Windows 10 and 11, the frame now in GDI's own order;
+should the copy still take most of a frame, a GPU present measured by it:
+Direct3D 11, which has WARP where there is no GPU, before WGL, which has only
+Microsoft's GL 1.1 there.
 
 ## `tui`'s primitives cut with '…' in every theme
 

@@ -68,8 +68,9 @@ offset  size  field
 offset  size             field
 0       4                cols
 4       4                rows
-8       cols*w*rows*h*4  RGBA, rows top first, w by h the raster's cell: the
-                         strike's, unless `SetCell` named another
+8       cols*w*rows*h*4  RGBA (BGRA after `SetBGRA`), rows top first, w by h
+                         the raster's cell: the strike's, unless `SetCell`
+                         named another
 ```
 
 A cell drawer is checked with `NewProbe(tex, cols)`: `Probe.Frame`, every glyph
@@ -90,7 +91,9 @@ runs elsewhere hands its encoder to `Frames.SetEncoder`: the next frame is whole
 in the new slots.
 
 A raster draws a cell at its strike's size; a host with nothing to scale its
-picture, as the Windows window, tells it the cell instead (`Raster.SetCell`).
+picture, as the Windows window, tells it the cell instead (`Raster.SetCell`),
+and the byte order of a screen that takes B, G, R, A (`Raster.SetBGRA`), so its
+copy converts nothing.
 Each glyph is scaled once to its coverage of the cell, the share of each pixel
 its set pixels lie over, in 64 shades, and a changed cell is its two colors
 mixed by it: the strike's own size is its pixels, a whole multiple of it exact

@@ -576,8 +576,8 @@ one, and the script API a page of one's own is written against.
 - `window` — a desktop window as a `Host`, in a nested module,
   `github.com/lixenwraith/terminal/window`, so the root keeps its imports. On
   Linux and FreeBSD EGL shows what `glyph.Raster` drew, through GLES 2 or
-  desktop OpenGL; on Windows GDI copies each frame, a cell that is a whole
-  multiple of its strike stretched to blocks and any other drawn by the raster
-  at the cell's own size (`Raster.SetCell`), so a display at 125 or 150 %
-  filters nothing on the way. [In a desktop window](#in-a-desktop-window)
-  builds it.
+  desktop OpenGL; on Windows GDI copies each frame in its own byte order, a
+  cell that is a whole multiple of its strike stretched to blocks and any other
+  drawn by the raster at the cell's own size (`Raster.SetCell`), so a display at
+  125 or 150 % filters nothing on the way. [In a desktop
+  window](#in-a-desktop-window) builds it.

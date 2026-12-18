@@ -156,6 +156,19 @@ func TestARasterDrawsTheAtlasInTheCellsColors(t *testing.T) {
 	}
 }
 
+// TestABGRARasterLaysAPixelOutBlueFirst: once SetBGRA asked, a pixel's bytes are
+// its color's blue, green, red and alpha, the frame after it drawn whole
+func TestABGRARasterLaysAPixelOutBlueFirst(t *testing.T) {
+	r := NewRaster(parse(t, twoFile).Strike(2)) // x's top row is #..#
+	frame := []terminal.Cell{{Rune: 'x', Fg: color.RGB{R: 1, G: 2, B: 3}, Bg: color.RGB{R: 4, G: 5, B: 6}}}
+	r.Flush(frame, 1, 1)
+	r.SetBGRA(true)
+	r.Flush(frame, 1, 1)
+	if got := r.Pix()[:8]; !bytes.Equal(got, []byte{3, 2, 1, 0xff, 6, 5, 4, 0xff}) {
+		t.Fatalf("a set pixel and a clear one are % x, want the foreground's and the background's blue first", got)
+	}
+}
+
 // scaledFrame is a frame of the fixture's every glyph, one reversed, a blank and a
 // rune the font lacks, in colors no two channels of which blend alike
 func scaledFrame() ([]terminal.Cell, int, int) {

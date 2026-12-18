@@ -121,7 +121,7 @@ const (
 	pmNoRemove, mapvkVKToChar, wheelDelta = 0, 2, 120
 	mkLButton, mkRButton, mkMButton       = 0x0001, 0x0002, 0x0010
 	mkButtons                             = mkLButton | mkRButton | mkMButton | 0x0020 | 0x0040 // and the X buttons
-	cfUnicodeText, biBitfields, srcCopy   = 13, 3, 0x00CC0020
+	cfUnicodeText, srcCopy                = 13, 0x00CC0020
 	blackness, colorOnColor               = 0x00000042, 3
 	gwlStyle                              = ^uintptr(15) // -16
 	dpiPerMonitorV2                       = ^uintptr(3)  // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, -4
@@ -165,8 +165,8 @@ type windowPlacement struct {
 	normal                 windows.Rect
 }
 
-// bitmapInfo is BITMAPINFOHEADER and the color masks that follow it: they name the
-// raster's bytes, R, G, B, A, so GDI reads its frame where it lies
+// bitmapInfo is BITMAPINFOHEADER: of a frame of 32 bits a pixel, BI_RGB, the bytes B,
+// G, R and one unused, which GDI copies as they are
 type bitmapInfo struct {
 	size          uint32
 	width, height int32
@@ -174,7 +174,6 @@ type bitmapInfo struct {
 	compression   uint32
 	sizeImage     uint32
 	_             [4]uint32 // resolution and palette counts
-	masks         [3]uint32
 }
 
 // at is what a message's parameter or a call's result points to
@@ -280,7 +279,7 @@ func (w *Window) open(cfg Config) error {
 	w.hwnd, w.down, w.scale = hwnd, noKey, w.density
 	w.dc, _, _ = procGetDC.Call(hwnd)
 	procSetStretchBltMode.Call(w.dc, colorOnColor) // a pixel stretched is a block of itself
-	w.info = bitmapInfo{size: 40, planes: 1, bits: 32, compression: biBitfields, masks: [3]uint32{0xff, 0xff00, 0xff0000}}
+	w.info = bitmapInfo{size: uint32(unsafe.Sizeof(w.info)), planes: 1, bits: 32}
 	live.Lock()
 	live.windows[hwnd] = w
 	live.Unlock()
@@ -390,13 +389,14 @@ func (w *Window) draw() {
 
 // recell has the raster draw a whole multiple of the strike's cell at the strike's
 // size, for GDI to stretch, and any other cell at its own, so that nothing is
-// filtered on the way to the screen
+// filtered on the way to the screen; in GDI's own byte order, which a copy keeps
 func (w *Window) recell() {
 	rw, rh := w.atlas.Width, w.atlas.Height
 	if w.cw%rw != 0 || w.ch%rh != 0 {
 		rw, rh = w.cw, w.ch
 	}
 	w.raster.SetCell(rw, rh)
+	w.raster.SetBGRA(true)
 }
 
 // wndProc is the window procedure of the class: a message of a window's making

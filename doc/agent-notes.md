@@ -121,6 +121,15 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   it with `import -window <id>` of the window's client area.
 - `go vet` refuses `unsafe.Pointer(lParam)`: read a pointer parameter through
   `*(**T)(unsafe.Pointer(&p))` (`at`).
+- `StretchDIBits` converts each pixel of a frame in any order but GDI's own: an
+  RGBA frame named by `BI_BITFIELDS` masks took 3.7 ms of a 1080p copy under
+  Wine, and 26 ms at 4K, where `BI_RGB` of B, G, R took 0.8 and 3.2.
+- Under Wine on Xvfb, `BenchmarkPresent` takes about 20 ms a frame more than its
+  work unless `-test.cpuprofile` runs: compare two builds both ways, in turn, and
+  read the work from the profiled runs.
+- Go's Windows syscalls on arm64 load no float register (`asmstdcall`), so a call
+  through `windows.LazyProc` takes no float argument there, as GL's
+  `glClearColor` would; amd64 copies the first four to XMM0-3 too.
 - `BenchmarkRasterFlush` swings by 15 % from run to run on a shared machine:
   compare two builds in turn, pinned (`taskset -c 2`, `-cpu 1`), fifteen runs
   each, and read the minimum.
