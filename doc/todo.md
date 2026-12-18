@@ -57,28 +57,16 @@ The shared library loads in Python and Node as it is; each runtime owes its own:
 Closes with a wheel and an addon for each tier-1 target, each drawing and closing
 a session from its event loop, and the page package drawing a frame it encoded.
 
-## liblxt on tier-2 systems
+## liblxt on musl and on freebsd-arm64
 
-- Priority: P2
+- Priority: P3, after Go's
 - Affected files: `.github/workflows/capi.yml`, `capi/release.sh`,
   `capi/README.md`
 
-A release builds liblxt for the tier-1 systems alone. Owed, built every release
-and tested where a runner exists: `linux-amd64` and `linux-arm64` on musl,
-`darwin-amd64` (or one universal2 library with `darwin-arm64`), `windows-arm64`
-(its `lxt.lib` made with `-m arm64`) and `freebsd-arm64`. Closes with a job for
-each in the workflow and its name in the README's list.
-
-## liblxt on tier-3 systems
-
-- Priority: P3
-- Affected files: `.github/workflows/capi.yml`, `capi/release.sh`,
-  `capi/README.md`
-
-Built when asked for: `linux-386` and `windows-386`, as vif ships 32-bit;
-`linux-arm` (v7); `android-arm64` through the NDK, a C library a Kotlin view could
-load in place of a gomobile binding. Closes with each as tier 2's are, once a user
-asks.
+Go's library start (`_rt0_amd64_lib`) takes `argc` and `argv` from its
+constructor's arguments, which musl does not pass: on Alpine every call into Go
+crashes in `runtime.sysargs`. Go builds no `c-archive` or `c-shared` for
+`freebsd/arm64`. Closes with a Go release that does either, and a job for each.
 
 ## The Rust crates on crates.io
 

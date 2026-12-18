@@ -594,4 +594,4 @@ script, which draws them, rather than as a module a page calls into.
   Rust and any language with a C FFI, a frame one call over the caller's cells:
   `lxt.h`, `lxt.hpp` for C++20 and the Rust crates, in a nested module built with
   cgo, so the root keeps its imports. A release carries it built for Linux,
-  FreeBSD, macOS and Windows.
+  FreeBSD, macOS, Windows and Android.
