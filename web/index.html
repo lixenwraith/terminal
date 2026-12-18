@@ -34,6 +34,7 @@
         canvas: document.getElementById('screen'),
         input: document.getElementById('input'),
         strip: document.getElementById('strip'),
+        extend: window.TerminalExtra && TerminalExtra(),
         wasm: 'app.wasm',
         on: {
             progress: function(received, total) {

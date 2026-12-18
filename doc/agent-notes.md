@@ -69,6 +69,18 @@ techniques, a bullet each. Delete a note the code has since made impossible.
 - A lost context is played by keeping the canvas's WebGL context as an init
   script wraps `getContext`, then `WEBGL_lose_context`'s `loseContext` and
   `restoreContext` from the test.
+- `extra.js` takes input with capture listeners on the container and stops what
+  it takes, so `page.js`'s listeners on the canvas and the field never see it: a
+  test that listens on `window` for such an event listens in the capture phase.
+- A pointer event's `detail` is 0, as Pointer Events has it: `extra.js` counts a
+  double or triple click by time and cell.
+- Firefox sends a page no `contextmenu` for a right press with Shift: it shows
+  its own menu, over whatever is under the pointer. Over BiDi it grants no
+  clipboard permission, so a test there reads, in a `copy` listener, the field's
+  selected text and whether the copy was prevented; Chromium grants
+  `clipboard-read` and `clipboard-write` to the page's origin.
+- `performance.now()` resolves 0.1 ms on a page that is not cross-origin
+  isolated: time a loop of calls, not one.
 
 ## The font bake
 

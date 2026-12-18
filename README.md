@@ -138,7 +138,9 @@ python3 -m http.server -d site
 `index.html` runs `app.wasm` at once. `wasm_exec.js` must come from the Go that
 built the binary: copy it at each build. [Browser](#browser) has what a program
 can ask of its page, and [`web/`](web/README.md) the script API of a page of one's
-own.
+own. `web/extra.js`, installed with them and loaded after `page.js`, is opt-in: a
+mouse selects the screen's text, and the copy keys and the browser's own menu
+copy it ([extra.js](web/README.md#extrajs)).
 
 ### In a desktop window
 
