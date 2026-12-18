@@ -32,6 +32,86 @@ Closes with one run of `cmd/example-tui`'s page in Safari and on a phone, its
 window on a desktop with a GPU and on FreeBSD, zoomed across the strikes; what a
 run finds becomes its own item.
 
+## Python and JavaScript packages
+
+- Priority: P1
+- Affected files: `capi/` (calls for text and fill), `web/`, packages beside
+  `capi/rust/`
+
+The shared library loads in Python and Node as it is; each runtime owes its own:
+
+- Python: a cffi ABI-mode module, wheels `py3-none-<platform>` from the release
+  archives, a frame as a numpy-optional view of the 12-byte cell, asyncio through
+  `lxt_ready`; a finalizer that takes a forked child's `LXT_EFORK` as nothing to
+  finish, and Ctrl+C a key, not `KeyboardInterrupt`.
+- Node: an N-API addon prebuilt per platform under `optionalDependencies`, events
+  through `uv_poll` on `lxt_ready`, never a blocking poll on the loop; libuv's and
+  V8's signal handlers lack `SA_ONSTACK`, which 30,000 SIGWINCH did not turn into
+  a crash under Bun. Bun's `bun:ffi` and Deno's `Deno.dlopen` load it as it is.
+- Both: calls that write text and fill a region of the caller's cells
+  (`tui.Region`), since a cell written from an interpreter costs more than the
+  frame.
+- A browser: no liblxt, the drawer being JavaScript already: `web/page.js` as a
+  package with a `RuneFrame` encoder in JavaScript, for a page that runs no Go.
+
+Closes with a wheel and an addon for each tier-1 target, each drawing and closing
+a session from its event loop, and the page package drawing a frame it encoded.
+
+## liblxt on tier-2 systems
+
+- Priority: P2
+- Affected files: `.github/workflows/capi.yml`, `capi/release.sh`,
+  `capi/README.md`
+
+A release builds liblxt for the tier-1 systems alone. Owed, built every release
+and tested where a runner exists: `linux-amd64` and `linux-arm64` on musl,
+`darwin-amd64` (or one universal2 library with `darwin-arm64`), `windows-arm64`
+(its `lxt.lib` made with `-m arm64`) and `freebsd-arm64`. Closes with a job for
+each in the workflow and its name in the README's list.
+
+## liblxt on tier-3 systems
+
+- Priority: P3
+- Affected files: `.github/workflows/capi.yml`, `capi/release.sh`,
+  `capi/README.md`
+
+Built when asked for: `linux-386` and `windows-386`, as vif ships 32-bit;
+`linux-arm` (v7); `android-arm64` through the NDK, a C library a Kotlin view could
+load in place of a gomobile binding. Closes with each as tier 2's are, once a user
+asks.
+
+## The Rust crates on crates.io
+
+- Priority: P2
+- Affected files: `capi/rust/sys/build.rs`, `.github/workflows/capi.yml`
+
+`lixenwraith-terminal-sys` links `LXT_LIB_DIR` or builds liblxt from the
+checkout's `capi/`: a crate from crates.io has no checkout, and an MSVC target
+needs `LXT_LIB_DIR` always. Closes with `build.rs` fetching the release archive of
+its version, checked against a SHA-256 the crate pins, and the release workflow
+publishing both crates with a `CARGO_REGISTRY_TOKEN` secret.
+
+## A console source for a library
+
+- Priority: P3
+- Affected files: `keyguard.go`, `capi/`
+
+A library runs no console guard, its binary being the program that loaded it, so
+a C program on a Linux VT or FreeBSD's vt(4) takes key releases from the protocol
+alone. Closes with a `console-guard` command, the root package and nothing else,
+in the release archives, and a call that names its path for the guard.
+
+## liblxt has no termbench row
+
+- Priority: P3
+- Affected files: `termbench/native/`, `capi/`
+
+A prototype of the C ABI took a Go `Flush`'s time a frame, within noise, and
+40 ns a call from C; termbench has no row for it, since the library writes with
+its own system calls, past the `write` the harness interposes. Closes with a call
+that opens a Terminal over a descriptor (the harness's sink, a pty, an ssh
+channel) and a row over it.
+
 ## Run the Windows window on Windows 10 and arm64
 
 - Priority: P3

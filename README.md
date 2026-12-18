@@ -532,6 +532,10 @@ and its size as the events a terminal would. The page's scripts are in
 [`web/`](web/README.md), with a minimal page any program runs in, how to build
 one, and the script API a page of one's own is written against.
 
+WASI (`GOOS=wasip1`) is no target: it has no terminal to drive, and a browser
+runs the program as `js/wasm`, its frames handed by the Worker to the page's
+script, which draws them, rather than as a module a page calls into.
+
 - `terminal.New()` returns a Terminal whose `Init` opens the page and whose color
   mode is true color whatever was asked; `Init` fails where there is no page, as
   under Node. Until a page opens, it answers as a tty's before `Init`: the page's
