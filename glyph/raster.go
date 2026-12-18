@@ -23,6 +23,7 @@ type Raster struct {
 	placed     []int32         // by glyph, 1 past where masks holds it: 0 until drawn, -1 when blank
 	fg, bg     color.RGB       // the colors mix holds, the last cell's that mixed any
 	mix        [256]uint32     // a pixel of bg and fg at each level of coverage, indexed by a byte unchecked
+	bgra       bool            // a pixel's bytes are B, G, R, A
 }
 
 // NewRaster draws with a at its own size, a cell a.Width by a.Height pixels
@@ -44,6 +45,14 @@ func (r *Raster) SetCell(width, height int) {
 	r.cols, r.rows, r.pix, r.prev = 0, 0, nil, r.prev[:0]
 }
 
+// SetBGRA lays each pixel out B, G, R, A from the next frame on, drawn whole, as a
+// Windows bitmap is, so a copy to one converts nothing; false is R, G, B, A
+func (r *Raster) SetBGRA(on bool) {
+	if on != r.bgra {
+		r.bgra, r.prev = on, r.prev[:0]
+	}
+}
+
 // Cell is the pixels a cell is drawn at
 func (r *Raster) Cell() (width, height int) { return r.cw, r.ch }
 
@@ -53,7 +62,8 @@ func (r *Raster) ColorMode() terminal.ColorMode { return terminal.ColorModeTrueC
 // Sync forgets the frame drawn, so the next one is drawn whole
 func (r *Raster) Sync() { r.prev = r.prev[:0] }
 
-// Pix is the framebuffer: RGBA rows of Bounds' width, top row first
+// Pix is the framebuffer: RGBA rows of Bounds' width, top row first, BGRA once
+// SetBGRA asked
 func (r *Raster) Pix() []byte { return r.pix }
 
 // Bounds is the framebuffer size in pixels
@@ -108,6 +118,9 @@ const shades = 64
 // glyph or a blank one
 func (r *Raster) draw(cx, cy int, c terminal.Cell) {
 	fg, bg := terminal.CellColors(c)
+	if r.bgra { // written as R, G, B from here, which lays them out B, G, R
+		fg.R, fg.B, bg.R, bg.B = fg.B, fg.R, bg.B, bg.R
+	}
 	var mask []byte
 	if i, ok := r.atlas.font.index(terminal.CellRune(c.Rune)); ok {
 		place := r.placed[i]

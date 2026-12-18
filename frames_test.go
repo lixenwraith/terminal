@@ -66,6 +66,45 @@ func TestTheDrawerTakesTheNewestFrameAsChangesFromTheOneItHolds(t *testing.T) {
 	}
 }
 
+// TestTheCursorIsItsCellInReverseVideo: a visible cursor's cell is taken with its
+// colors swapped, as the program's frame and every frame after it; a move alone
+// makes a take of the cell it leaves and the one it lands on, and a cursor hidden
+// or outside the frame draws none
+func TestTheCursorIsItsCellInReverseVideo(t *testing.T) {
+	red, blue := color.RGB{R: 0xff}, color.RGB{B: 0xff}
+	f := NewFrames(nil)
+	f.Flush(slices.Repeat([]Cell{{Rune: 'x', Fg: red, Bg: blue}}, 3*2), 3, 2)
+	f.Take()
+	// cells is a take's records as index and foreground
+	cells := func(frame []byte) (got [][2]uint32) {
+		for i := range records(t, frame) {
+			got = append(got, [2]uint32{binary.LittleEndian.Uint32(frame[12+16*i:]), binary.LittleEndian.Uint32(frame[20+16*i:])})
+		}
+		return got
+	}
+	const fg, swapped = 0xffff0000, 0xff0000ff
+	for _, c := range []struct {
+		name   string
+		cursor Cursor
+		want   [][2]uint32
+	}{
+		{"shown", Cursor{X: 1, Y: 1, Visible: true}, [][2]uint32{{4, swapped}}},
+		{"moved", Cursor{X: 2, Y: 0, Visible: true}, [][2]uint32{{2, swapped}, {4, fg}}},
+		{"hidden", Cursor{X: 2, Y: 0}, [][2]uint32{{2, fg}}},
+		{"outside the frame", Cursor{X: 3, Y: 0, Visible: true}, nil},
+	} {
+		f.SetCursor(c.cursor)
+		if got := f.Take(); c.want == nil && got != nil || c.want != nil && !slices.Equal(cells(got), c.want) {
+			t.Fatalf("%s: took %v, want %v", c.name, cells(got), c.want)
+		}
+	}
+	f.SetCursor(Cursor{X: 0, Y: 0, Visible: true})
+	f.Flush(slices.Repeat([]Cell{{Rune: 'y', Fg: red, Bg: blue}}, 3*2), 3, 2)
+	if got := cells(f.Take()); len(got) != 6 || got[0] != [2]uint32{0, swapped} || got[1] != [2]uint32{1, fg} {
+		t.Fatalf("a new frame under the cursor took %v, want every cell, the first swapped", got)
+	}
+}
+
 func records(t *testing.T, frame []byte) int {
 	t.Helper()
 	if len(frame) < 12 {

@@ -25,6 +25,23 @@ type Host interface {
 	SetKeyReport(report KeyReport, allow KeySource) error
 }
 
+// Cursor is a Terminal's cursor as a host draws it: the cell at X, Y in reverse
+// video while Visible, as a terminal draws its block. A Terminal over a host with
+// a SetCursor(Cursor) method hands it the whole cursor at each SetCursorVisible
+// and MoveCursor.
+type Cursor struct {
+	X, Y    int
+	Visible bool
+}
+
+// Reverse swaps the colors of the cursor's cell in a frame of width by height
+// cells where it is visible and within it; a second call puts them back
+func (c Cursor) Reverse(cells []Cell, width, height int) {
+	if c.Visible && c.X >= 0 && c.Y >= 0 && c.X < width && c.Y < height {
+		cells[c.Y*width+c.X].Attrs ^= AttrReverse
+	}
+}
+
 // hostTerm is a Host as a Terminal: Size, ColorMode, Blocked, Flush, Sync and
 // SetKeyReport are the embedded host's
 type hostTerm struct {
@@ -41,11 +58,12 @@ type hostTerm struct {
 	mu        sync.Mutex
 	pumping   bool
 	finalized bool
+	cursor    Cursor
 }
 
-// NewWithHost creates a Terminal over h, open already: Init opens nothing, and
-// Fini calls h's Close when it has one. A host draws no cursor of its own, and
-// its paste is one EventPaste whatever the paste mode
+// NewWithHost creates a Terminal over h, open already: Init opens nothing, Fini
+// calls h's Close when it has one, and the cursor calls reach its SetCursor. Its
+// paste is one EventPaste whatever the paste mode
 func NewWithHost(h Host) Terminal {
 	return &hostTerm{
 		Host:        h,
@@ -95,7 +113,6 @@ func (t *hostTerm) pump() {
 	}
 }
 
-// Fini stops taking the host's events, then closes a host that can be closed
 // Suspend has the host give its screen back, as a window minimizing; a host
 // without the means says so
 func (t *hostTerm) Suspend() error {
@@ -105,6 +122,7 @@ func (t *hostTerm) Suspend() error {
 	return errors.New("terminal: no suspend on this host")
 }
 
+// Fini stops taking the host's events, then closes a host that can be closed
 func (t *hostTerm) Fini() {
 	t.mu.Lock()
 	if t.finalized {
@@ -132,9 +150,29 @@ func (t *hostTerm) Clear(bg color.RGB) {
 	t.Flush(slices.Repeat([]Cell{{Rune: ' ', Bg: bg}}, max(cols*rows, 0)), cols, rows)
 }
 
-func (t *hostTerm) SetCursorVisible(bool) {}
+// SetCursorVisible shows or hides the cursor of a host that draws one
+func (t *hostTerm) SetCursorVisible(visible bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.cursor.Visible = visible
+	t.setCursor()
+}
 
-func (t *hostTerm) MoveCursor(int, int) {}
+// MoveCursor places the cursor of a host that draws one, within its grid
+func (t *hostTerm) MoveCursor(x, y int) {
+	cols, rows := t.Size()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.cursor.X, t.cursor.Y = max(min(x, cols-1), 0), max(min(y, rows-1), 0)
+	t.setCursor()
+}
+
+// setCursor hands the cursor to a host that draws one, until Fini; mu held
+func (t *hostTerm) setCursor() {
+	if c, ok := t.Host.(interface{ SetCursor(Cursor) }); ok && !t.finalized {
+		c.SetCursor(t.cursor)
+	}
+}
 
 // PollEvent blocks until the next event, a synthetic one first; once Fini has
 // begun or the host's events have ended it is EventClosed, after those queued

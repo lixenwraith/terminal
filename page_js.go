@@ -106,6 +106,12 @@ func (p *Page) Flush(cells []Cell, width, height int) {
 	p.present()
 }
 
+// SetCursor draws c in the frames the page is handed, the newest again for it
+func (p *Page) SetCursor(c Cursor) {
+	p.Frames.SetCursor(c)
+	p.present()
+}
+
 // SetKeyReport asks for each key's release, which the page's keyups give; a key
 // the page has no keyup for, typed on a soft keyboard or the key strip, lets go as
 // it presses

@@ -66,6 +66,7 @@ type Window struct {
 	frameW, frameH int
 	posted         time.Time // when the waiting frame was posted, zero once it is taken
 	sync           bool
+	cursor         terminal.Cursor
 
 	// Owned by the window's thread
 	native
@@ -168,6 +169,20 @@ func (w *Window) Flush(cells []terminal.Cell, width, height int) {
 	}
 }
 
+// SetCursor draws c in each frame from the next, the newest again for it
+func (w *Window) SetCursor(c terminal.Cursor) {
+	w.mu.Lock()
+	moved := c != w.cursor
+	w.cursor = c
+	w.mu.Unlock()
+	if moved {
+		select {
+		case w.ready <- struct{}{}:
+		default:
+		}
+	}
+}
+
 // Sync draws the next frame whole
 func (w *Window) Sync() {
 	w.mu.Lock()
@@ -234,16 +249,18 @@ func (w *Window) setCell(dp float64) {
 // cell is a cell's size in window pixels
 func (w *Window) cell() (int, int) { return w.cw, w.ch }
 
-// rasterize takes the newest frame posted and draws its changed cells in the raster
+// rasterize takes the newest frame posted and draws its changed cells in the raster,
+// the cursor's among them
 func (w *Window) rasterize() {
 	w.mu.Lock()
 	w.cells = append(w.cells[:0], w.frame...)
-	width, height, sync := w.frameW, w.frameH, w.sync
+	width, height, sync, cursor := w.frameW, w.frameH, w.sync, w.cursor
 	w.posted, w.sync = time.Time{}, false
 	w.mu.Unlock()
 	if sync {
 		w.raster.Sync()
 	}
+	cursor.Reverse(w.cells, width, height)
 	w.raster.Flush(w.cells, width, height)
 }
 

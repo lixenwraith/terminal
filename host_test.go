@@ -16,6 +16,7 @@ type fakeHost struct {
 	width, height   int
 	enabled, motion bool
 	closed          int
+	cursors         []Cursor
 }
 
 func (h *fakeHost) ColorMode() ColorMode                    { return ColorModeTrueColor }
@@ -31,6 +32,28 @@ func (h *fakeHost) Flush(cells []Cell, width, height int) {
 }
 
 func (h *fakeHost) SetPointerMode(enabled, motion bool) { h.enabled, h.motion = enabled, motion }
+
+func (h *fakeHost) SetCursor(c Cursor) { h.cursors = append(h.cursors, c) }
+
+// TestTheCursorCallsReachTheHostAsTheWholeCursor: each call hands a host that
+// draws a cursor the whole of it, a move kept within the host's grid; after Fini
+// nothing reaches the host
+func TestTheCursorCallsReachTheHostAsTheWholeCursor(t *testing.T) {
+	h := &fakeHost{events: make(chan Event)}
+	term := NewWithHost(h)
+	term.Init()
+	term.MoveCursor(1, 1)
+	term.SetCursorVisible(true)
+	term.MoveCursor(-4, 9)
+	term.SetCursorVisible(false)
+	term.Fini()
+	term.MoveCursor(2, 0)
+	term.SetCursorVisible(true)
+	want := []Cursor{{X: 1, Y: 1}, {X: 1, Y: 1, Visible: true}, {X: 0, Y: 1, Visible: true}, {X: 0, Y: 1}}
+	if !slices.Equal(h.cursors, want) {
+		t.Fatalf("the host was handed %+v, want %+v", h.cursors, want)
+	}
+}
 
 // A host posts its focus events whenever it can tell, as it posts its keys;
 // they reach an application that asked with SetFocusMode, and no other

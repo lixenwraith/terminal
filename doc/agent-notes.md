@@ -62,6 +62,13 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   returns null gives the 2D painter, and a `MAX_TEXTURE_SIZE` of 256 a full mask.
 - `cmd/example-tui` pulses its focused pane's border, so two screenshots of it
   differ by the phase: compare drawers on a program that stands still.
+- Firefox from Mozilla's tarball is driven by puppeteer-core over WebDriver BiDi
+  (`browser: 'firefox'`); on Ubuntu it needs `libgtk-3-0`, `libdbus-glib-1-2`,
+  `libasound2t64` and `libxtst6`. Headless it has no WebGL and the page draws in
+  2D; with `headless: false` on Xvfb its WebGL is Mesa's.
+- A lost context is played by keeping the canvas's WebGL context as an init
+  script wraps `getContext`, then `WEBGL_lose_context`'s `loseContext` and
+  `restoreContext` from the test.
 
 ## The font bake
 
@@ -103,7 +110,8 @@ techniques, a bullet each. Delete a note the code has since made impossible.
 - The Windows host runs under Wine: `GOOS=windows go test -c -o w.exe .` and
   `wine w.exe -test.v` under an Xvfb, with openbox for a managed window; a
   program is driven with xdotool as on X11. Ubuntu's Wine aborts with `free():
-  invalid pointer` unless `/run/user/<uid>` exists.
+  invalid pointer` unless `/run/user/<uid>` exists. Without `wine32`, `wineboot`
+  reports no `syswow64\rundll32.exe`, and a 64-bit test runs all the same.
 - Wine 9.0 is not Windows where it matters to this host: `WM_MOUSEHWHEEL`
   carries window coordinates; its size loop adds mouse steps to the rectangle
   `WM_SIZING` returned; its virtual keys follow a US table under another X
@@ -121,6 +129,15 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   it with `import -window <id>` of the window's client area.
 - `go vet` refuses `unsafe.Pointer(lParam)`: read a pointer parameter through
   `*(**T)(unsafe.Pointer(&p))` (`at`).
+- `StretchDIBits` converts each pixel of a frame in any order but GDI's own: an
+  RGBA frame named by `BI_BITFIELDS` masks took 3.7 ms of a 1080p copy under
+  Wine, and 26 ms at 4K, where `BI_RGB` of B, G, R took 0.8 and 3.2.
+- Under Wine on Xvfb, `BenchmarkPresent` takes about 20 ms a frame more than its
+  work unless `-test.cpuprofile` runs: compare two builds both ways, in turn, and
+  read the work from the profiled runs.
+- Go's Windows syscalls on arm64 load no float register (`asmstdcall`), so a call
+  through `windows.LazyProc` takes no float argument there, as GL's
+  `glClearColor` would; amd64 copies the first four to XMM0-3 too.
 - `BenchmarkRasterFlush` swings by 15 % from run to run on a shared machine:
   compare two builds in turn, pinned (`taskset -c 2`, `-cpu 1`), fifteen runs
   each, and read the minimum.

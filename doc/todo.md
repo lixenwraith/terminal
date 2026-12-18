@@ -10,41 +10,50 @@ Priorities: P1 is wanted next, P2 is convenient follow-up, P3 is an idea.
 - Priority: P1
 - Affected files: `web/page.js`, `page_js.go`, `window/`, `android/`
 
-Each host that draws was run in simulation only:
+Each host that draws was run without its real hardware:
 
-- The page: headless Chromium. Not run: Firefox, Safari, iOS (the 4096 px a
-  canvas holds, which `MASK_MOST` rests on, is from memory), a real soft
-  keyboard, a real pinch, an input method's composition, a GPU that loses its
-  context, holds textures under 4096 px or has no `highp` in a fragment shader.
-- The window on X11: Xvfb with Mesa's software GL, through GLES 2, and through
-  desktop OpenGL in a Steam Linux Runtime 4 tree. Not run: a GPU, a vendor's
-  `libOpenGL.so.0`, a window manager (`Maximized`, `Fullscreen`), FreeBSD, a
-  `Scale` above 1 outside its unit test.
-- The window on Windows: Wine 9.0 under Xvfb, and Windows 11 on amd64: its
-  tests, `BenchmarkPresent` and a program in it, a border dragged under Windows'
-  own size loop. Not run: Windows 10, arm64, a DPI change between monitors, an
-  input method, dead keys and left Ctrl+Alt as Windows delivers them, a touch
-  screen, a high-refresh display.
+- The page: headless Chromium, and Firefox on Xvfb, its WebGL Mesa's software
+  GL, a context lost and restored (`WEBGL_lose_context`). Not run: Safari, iOS
+  (the 4096 px a canvas holds, which `MASK_MOST` rests on, is from memory), a
+  real soft keyboard, a real pinch, an input method's composition, a GPU that
+  holds textures under 4096 px or has no `highp` in a fragment shader.
+- The window on X11: Xvfb with Mesa's software GL, through GLES 2 and through
+  desktop OpenGL (glvnd's `libOpenGL.so.0`, a Steam Linux Runtime 4 tree), under
+  openbox: `Maximized`, `Fullscreen`, `Scale` 2 and a zoom across the strikes.
+  Not run: a GPU, a vendor's `libOpenGL.so.0`, FreeBSD.
 - The Android view: its tests. A strike swap under a drawer's own thread needs an
   app on a device.
 
-Closes with one run of `cmd/example-tui`'s page in each browser and on a phone,
-and of a program in the window on a desktop, on FreeBSD and on Windows 10 and
-11 (`go test -v ./...` in `window\` first), zoomed across the strikes; what a
-run finds becomes its own item.
+Closes with one run of `cmd/example-tui`'s page in Safari and on a phone, and of
+a program in the window on a desktop with a GPU and on FreeBSD, zoomed across
+the strikes; what a run finds becomes its own item.
 
-## The Windows window's copy takes most of a frame on Windows
+## Run the Windows window on Windows 10 and arm64
 
-- Priority: P1
+- Priority: P3
+- Affected files: `window/window_windows.go`, `window/keys_windows.go`
+
+Run under Wine 9.0 on Xvfb and on Windows 11 on amd64: its tests,
+`BenchmarkPresent` and a program in it, a border dragged under Windows' own size
+loop. Not run: Windows 10, arm64, a DPI change between monitors, an input
+method, dead keys and left Ctrl+Alt as Windows delivers them, a touch screen, a
+high-refresh display. Closes with `go test -v ./...` in `window\` and a program
+zoomed across the strikes on Windows 10 and 11, amd64 and arm64; what a run
+finds becomes its own item.
+
+## The Windows window's copy is not measured on Windows
+
+- Priority: P3
 - Affected files: `window/window_windows.go` (`draw`, `recell`)
 
-Its present is the raster, which is Go's (0.4 to 2.7 ms a frame at 1908x1080
-with 18x36 cells, 1.7 to 11.2 ms at 3834x2160), and one `StretchDIBits`. On
-Windows 11 (`go test -run '^$' -bench Present -benchtime 100x .`) a present took
-16.4 to 18.7 ms at 1920x1080 and 1908x1080 and 33.6 to 40.9 ms at 3840x2160 and
-3834x2160, the copy about 15 ms of a 1080p frame where Wine's took 4.5 ms; the
-x2 stretch to 3840x2160 took 16.5 to 18.8 ms, so `recell` keeps it. Closes with
-a GPU present (Direct3D 11 or WGL), measured by the same benchmark.
+On Windows 11 (`go test -run '^$' -bench Present -benchtime 100x .`) a present
+took 16.4 to 18.7 ms at 1920x1080 and 33.6 to 40.9 ms at 3840x2160, the copy
+about 15 ms of a 1080p frame, while `StretchDIBits` converted each pixel of an
+RGBA frame named by color masks, which under Wine was most of the copy. Closes
+with that benchmark on Windows 10 and 11, the frame now in GDI's own order;
+should the copy still take most of a frame, a GPU present measured by it:
+Direct3D 11, which has WARP where there is no GPU, before WGL, which has only
+Microsoft's GL 1.1 there.
 
 ## `tui`'s primitives cut with '…' in every theme
 
@@ -73,18 +82,6 @@ back.
 
 Closes with both posting `EventFocus` where focus leaves the program, and where
 it comes back.
-
-## A host draws no cursor
-
-- Priority: P2
-- Affected files: `host.go`, `page_js.go`, `web/page.js`, `android/view.go`,
-  `window/window.go`
-
-Over `NewWithHost`, `SetCursorVisible` and `MoveCursor` do nothing, so a program
-that shows the terminal's own cursor has none on a page, in a window or on a
-view. `tui` draws its cursor as a cell and is not affected. Closes with a method
-a host may have, as it may have `Close`, that `hostTerm` hands both calls to,
-and one host drawing the cursor from it.
 
 ## Neovim's terminal confirms key flags it does not act on
 
