@@ -165,8 +165,8 @@ type windowPlacement struct {
 	normal                 windows.Rect
 }
 
-// bitmapInfo is BITMAPINFOHEADER: of a frame of 32 bits a pixel, BI_RGB, the bytes B,
-// G, R and one unused, which GDI copies as they are
+// bitmapInfo is BITMAPINFOHEADER of a frame in GDI's own order, BI_RGB of 32 bits
+// a pixel: B, G, R and a byte unused, which a copy takes as they are
 type bitmapInfo struct {
 	size          uint32
 	width, height int32
