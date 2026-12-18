@@ -104,11 +104,10 @@ library.
 
 ## Rust
 
-`lixenwraith-terminal-sys` declares the calls; `lixenwraith-terminal` is the API:
-a `Terminal` that is `Send` and `Sync`, `Cell`, an `Event` enum, `on_resize` with
-a closure. Its build links `LXT_LIB_DIR` (a release archive's `lib/`) or, without
-it, an archive `go build` makes from this checkout; an MSVC target links the DLL
-and takes `LXT_LIB_DIR`.
+`lxt-sys` declares the calls; `lxt` is the API: a `Terminal` that is `Send` and
+`Sync`, `Cell`, an `Event` enum, `on_resize` with a closure. Its build links
+`LXT_LIB_DIR` (a release archive's `lib/`) or, without it, an archive `go build`
+makes from this checkout; an MSVC target links the DLL and takes `LXT_LIB_DIR`.
 
 ## Changing it
 

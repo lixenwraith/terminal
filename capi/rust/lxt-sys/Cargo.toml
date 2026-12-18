@@ -1,5 +1,5 @@
 [package]
-name = "lixenwraith-terminal-sys"
+name = "lxt-sys"
 description = "liblxt's calls as lxt.h declares them: the C ABI of the Go module github.com/lixenwraith/terminal"
 version.workspace = true
 edition.workspace = true
@@ -10,4 +10,4 @@ links = "lxt"
 build = "build.rs"
 
 [lib]
-name = "lixenwraith_terminal_sys"
+name = "lxt_sys"

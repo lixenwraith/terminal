@@ -3,12 +3,12 @@
 version = 3
 
 [[package]]
-name = "lixenwraith-terminal"
+name = "lxt"
 version = "0.18.0"
 dependencies = [
- "lixenwraith-terminal-sys",
+ "lxt-sys",
 ]
 
 [[package]]
-name = "lixenwraith-terminal-sys"
+name = "lxt-sys"
 version = "0.18.0"

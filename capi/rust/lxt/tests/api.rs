@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use lixenwraith_terminal::{cell_rune, Attr, Cell, ColorMode, Event, Key, Terminal};
+use lxt::{cell_rune, Attr, Cell, ColorMode, Event, Key, Terminal};
 
 #[test]
 fn a_cell_is_the_c_cell() {

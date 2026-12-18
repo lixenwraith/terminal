@@ -13,30 +13,35 @@ fn main() {
         return;
     }
     let os = env::var("CARGO_CFG_TARGET_OS").unwrap();
-    let msvc = env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
-
-    if let Some(dir) = env::var_os("LXT_LIB_DIR") {
-        println!(
-            "cargo:rustc-link-search=native={}",
-            PathBuf::from(dir).display()
-        );
-    } else {
-        let capi = Path::new(&env::var("CARGO_MANIFEST_DIR").unwrap()).join("../..");
-        if msvc {
-            panic!("an MSVC target links lxt.dll through lxt.lib: set LXT_LIB_DIR to a release archive's lib/");
-        }
-        if !capi.join("lxt.h").exists() {
-            panic!("set LXT_LIB_DIR to a release archive's lib/: no capi/ checkout to build liblxt from");
-        }
-        let out = PathBuf::from(env::var("OUT_DIR").unwrap());
-        build(&capi, &out.join("liblxt.a"), &os);
-        println!("cargo:rustc-link-search=native={}", out.display());
-    }
-
-    if msvc {
+    let lib_dir = env::var_os("LXT_LIB_DIR").map(PathBuf::from);
+    if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        let dir = lib_dir.unwrap_or_else(|| {
+            panic!("an MSVC target links lxt.dll through lxt.lib: set LXT_LIB_DIR to a release archive's lib/")
+        });
+        println!("cargo:rustc-link-search=native={}", dir.display());
         println!("cargo:rustc-link-lib=dylib=lxt");
         return;
     }
+
+    // The archive is linked from OUT_DIR, alone: beside a shared library of the
+    // same name, a linker such as macOS's takes that one instead
+    let out = PathBuf::from(env::var("OUT_DIR").unwrap());
+    let archive = out.join("liblxt.a");
+    match lib_dir {
+        Some(dir) => {
+            let from = dir.join("liblxt.a");
+            println!("cargo:rerun-if-changed={}", from.display());
+            fs::copy(&from, &archive).unwrap_or_else(|e| panic!("{}: {e}", from.display()));
+        }
+        None => {
+            let capi = Path::new(&env::var("CARGO_MANIFEST_DIR").unwrap()).join("../..");
+            if !capi.join("lxt.h").exists() {
+                panic!("set LXT_LIB_DIR to a release archive's lib/: no capi/ checkout to build liblxt from");
+            }
+            build(&capi, &archive, &os);
+        }
+    }
+    println!("cargo:rustc-link-search=native={}", out.display());
     println!("cargo:rustc-link-lib=static=lxt");
     match os.as_str() {
         "windows" => ["winmm", "ntdll", "ws2_32"]
@@ -75,7 +80,13 @@ fn build(capi: &Path, lib: &Path, os: &str) {
     let go = env::var("GO").unwrap_or_else(|_| "go".into());
     let status = Command::new(&go)
         .current_dir(capi)
-        .args(["build", "-buildmode=c-archive", "-trimpath", "-o"])
+        .args([
+            "build",
+            "-buildmode=c-archive",
+            "-trimpath",
+            "-buildvcs=false",
+            "-o",
+        ])
         .arg(lib)
         .arg(".")
         .env("GOOS", goos)

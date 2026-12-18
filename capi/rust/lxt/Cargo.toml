@@ -1,5 +1,5 @@
 [package]
-name = "lixenwraith-terminal"
+name = "lxt"
 description = "A terminal of cell frames diffed and written without allocation, with keys, mouse and resizes as events, over liblxt"
 version.workspace = true
 edition.workspace = true
@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 
 [lib]
-name = "lixenwraith_terminal"
+name = "lxt"
 
 [dependencies]
-lixenwraith-terminal-sys = { path = "../sys", version = "0.18.0" }
+lxt-sys = { path = "../lxt-sys", version = "0.18.0" }

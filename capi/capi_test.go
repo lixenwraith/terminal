@@ -158,10 +158,10 @@ func generatedFiles(t *testing.T) map[string]string {
 		def += "\t" + m[1] + "\n"
 	}
 	return map[string]string{
-		"lxt.h":                       h,
-		"lxt.def":                     def,
-		"rust/sys/src/consts.rs":      sys.String(),
-		"rust/terminal/src/consts.rs": safe.String(),
+		"lxt.h":                      h,
+		"lxt.def":                    def,
+		"rust/lxt-sys/src/consts.rs": sys.String(),
+		"rust/lxt/src/consts.rs":     safe.String(),
 	}
 }
 
@@ -193,7 +193,7 @@ func library(t *testing.T, mode, dir string) string {
 		name = "liblxt.dylib"
 	}
 	out := filepath.Join(dir, name)
-	cmd := exec.Command("go", "build", "-buildmode="+mode, "-o", out, ".")
+	cmd := exec.Command("go", "build", "-buildmode="+mode, "-buildvcs=false", "-o", out, ".")
 	if b, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("go build -buildmode=%s: %v\n%s", mode, err, b)
 	}
@@ -287,7 +287,8 @@ func TestTheLibraryKeepsItsContract(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		names := strings.Fields(strings.TrimPrefix(string(def), "LIBRARY lxt.dll\nEXPORTS\n"))
+		names := strings.Fields(string(def))
+		names = names[slices.Index(names, "EXPORTS")+1:]
 		run(t, compile(t, cc, dir, "load.c", libs...), append([]string{shared}, names...)...)
 	})
 	t.Run("pty", func(t *testing.T) {

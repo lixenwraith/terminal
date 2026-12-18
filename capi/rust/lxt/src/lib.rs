@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use lixenwraith_terminal_sys as sys;
+use lxt_sys as sys;
 
 macro_rules! newtype {
     ($(#[$doc:meta] $name:ident($repr:ty);)*) => {$(

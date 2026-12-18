@@ -8,15 +8,19 @@ set -eu
 target=${1:?usage: capi/release.sh TARGET [VERSION]}
 version=${2:-dev}
 [ -f capi/lxt.h ] || { echo "release.sh: run it from the repository's root" >&2; exit 2; }
-root=$(pwd -W 2>/dev/null || pwd) # a Windows path where Go on Windows reads it
+# Go on Windows reads and writes Windows paths, and the shell takes POSIX ones
+win() { if command -v cygpath >/dev/null 2>&1; then cygpath -w "$1"; else echo "$1"; fi; }
+unx() { if command -v cygpath >/dev/null 2>&1; then cygpath -u "$1"; else echo "$1"; fi; }
+root=$(pwd)
 
-work=${RUNNER_TEMP:-${TMPDIR:-/tmp}}/lxt-$$
-if command -v cygpath >/dev/null 2>&1; then work=$(cygpath -m "$work"); fi
+work=$(unx "${RUNNER_TEMP:-${TMPDIR:-/tmp}}")/lxt-$$
 rm -rf "$work"
 mkdir -p "$work/build"
 trap 'rm -rf "$work"' EXIT
-printf 'go 1.27.4\n\nuse %s/capi\n\nreplace github.com/lixenwraith/terminal => %s\n' "$root" "$root" >"$work/go.work"
-export GOWORK="$work/go.work" CGO_ENABLED=1
+printf 'go 1.27.4\n\nuse %s\n\nreplace github.com/lixenwraith/terminal => %s\n' \
+	"$(win "$root/capi")" "$(win "$root")" >"$work/go.work"
+GOWORK=$(win "$work/go.work")
+export GOWORK CGO_ENABLED=1
 
 cd capi
 host=$(go env GOOS)-$(go env GOARCH)
@@ -54,9 +58,9 @@ esac
 cp lxt.h lxt.hpp "$stage/include/"
 cp README.md "$stage/"
 cp ../LICENSE "$stage/LICENSES/terminal"
-cp "$(go env GOROOT)/LICENSE" "$stage/LICENSES/go"
+cp "$(unx "$(go env GOROOT)")/LICENSE" "$stage/LICENSES/go"
 for m in github.com/lixenwraith/color golang.org/x/sys golang.org/x/term; do
-	cp "$(go list -m -f '{{.Dir}}' "$m")/LICENSE" "$stage/LICENSES/$(echo "$m" | sed 's|.*/x/|x-|; s|.*/||')"
+	cp "$(unx "$(go list -m -f '{{.Dir}}' "$m")")/LICENSE" "$stage/LICENSES/$(echo "$m" | sed 's|.*/x/|x-|; s|.*/||')"
 done
 
 # The library as it ships loads, and has every call lxt.h declares

@@ -128,7 +128,8 @@ static int parent(const char *self) {
 	int step = 0;
 	const char *steps[] = {"drawn\n", "key\n", "resized\n", "ready\n", "done\n"};
 	time_t deadline = time(NULL) + 30;
-	while (step < 5 && time(NULL) < deadline) {
+	int ended = 0; // the child closed its report
+	while (step < 5 && !ended && time(NULL) < deadline) {
 		struct pollfd pf[2] = {{master, POLLIN, 0}, {rep[0], POLLIN, 0}};
 		if (poll(pf, 2, 200) < 0 && errno != EINTR)
 			return perror("poll"), 1;
@@ -136,34 +137,39 @@ static int parent(const char *self) {
 			ssize_t n = read(master, screen + got, sizeof screen - got - 1);
 			if (n > 0)
 				got += (size_t)n;
+			screen[got] = 0;
 		}
 		if (pf[1].revents & (POLLIN | POLLHUP)) {
 			ssize_t n = read(rep[0], lines + have, sizeof lines - have - 1);
-			if (n <= 0)
-				break;
-			have += (size_t)n;
+			if (n > 0)
+				have += (size_t)n;
+			else
+				ended = 1;
 			lines[have] = 0;
 		}
 		if (strstr(lines, "fail")) {
 			fprintf(stderr, "child: %s", strstr(lines, "fail"));
 			return 1;
 		}
-		if (!strstr(lines, steps[step]))
-			continue;
-		switch (step++) {
-		case 0:
-			if (write(master, "q", 1) != 1)
-				return perror("write"), 1;
-			break;
-		case 1:
-			ws.ws_col = 100, ws.ws_row = 30;
-			if (ioctl(master, TIOCSWINSZ, &ws) != 0)
-				return perror("TIOCSWINSZ"), 1;
-			break;
-		case 2:
-			if (write(master, "r", 1) != 1)
-				return perror("write"), 1;
-			break;
+		// Every step the child reported, one read may hold several. The frame is
+		// on the screen before the size changes, as a frame held across a resize
+		// is dropped for the next.
+		while (step < 5 && strstr(lines, steps[step]) && (step != 0 || strchr(screen, 'X'))) {
+			switch (step++) {
+			case 0:
+				if (write(master, "q", 1) != 1)
+					return perror("write"), 1;
+				break;
+			case 1:
+				ws.ws_col = 100, ws.ws_row = 30;
+				if (ioctl(master, TIOCSWINSZ, &ws) != 0)
+					return perror("TIOCSWINSZ"), 1;
+				break;
+			case 2:
+				if (write(master, "r", 1) != 1)
+					return perror("write"), 1;
+				break;
+			}
 		}
 	}
 	for (time_t end = time(NULL) + 2; time(NULL) < end;) { // what the child wrote last

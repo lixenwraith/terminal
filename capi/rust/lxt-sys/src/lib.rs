@@ -1,6 +1,6 @@
 //! liblxt's calls, types and constants as lxt.h declares them: the C ABI of the Go
 //! module github.com/lixenwraith/terminal. Its README states the contract these
-//! bindings inherit; `lixenwraith-terminal` is the safe API over them.
+//! bindings inherit; `lxt` is the safe API over them.
 #![cfg_attr(not(test), no_std)]
 #![allow(non_camel_case_types)]
 

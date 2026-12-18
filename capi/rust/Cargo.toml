@@ -1,5 +1,5 @@
 [workspace]
-members = ["sys", "terminal"]
+members = ["lxt-sys", "lxt"]
 resolver = "2"
 
 [workspace.package]
