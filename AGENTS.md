@@ -43,8 +43,8 @@ sustained 60fps full-screen redraws in cell-based applications.
 touches, and the cross builds: `GOOS=freebsd GOARCH=amd64`,
 `GOOS=windows GOARCH=amd64` and `GOOS=js GOARCH=wasm` `go build ./...`, every
 package and command building for a browser. CI (`.github/workflows/capi.yml`)
-runs `capi/`'s tests on each tier-1 system and nothing else: the gates are the
-check of the rest.
+runs `capi/`'s tests on each system `capi/README.md` lists and nothing else: the
+gates are the check of the rest.
 - A change to the root package runs its browser tests under Node:
   `env -i PATH="$PATH" HOME="$HOME" GOOS=js GOARCH=wasm go test
   -exec="$(go env GOROOT)/lib/wasm/go_js_wasm_exec" -run Page .`

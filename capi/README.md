@@ -7,11 +7,23 @@ and [`rust/`](rust/) holds the crates.
 
 ## Getting it
 
-A release carries `lxt-VERSION-TARGET.tar.gz` (`.zip` on Windows) for
-`linux-amd64`, `linux-arm64`, `freebsd-amd64`, `darwin-arm64` and
-`windows-amd64`, and `SHA256SUMS`: `include/` holds the headers, `lib/` the
-shared library and the static archive, and `LICENSES/` what they carry, Go's
-runtime among it. The Linux library needs glibc 2.28 or later.
+A release carries `lxt-VERSION-TARGET.tar.gz` (`.zip` on Windows) and
+`SHA256SUMS`: `include/` holds the headers, `lib/` the shared library and the
+static archive, and `LICENSES/` what they carry, Go's runtime among it. The
+targets, by how far CI takes each:
+
+- Tier 1, tested on its system with the Rust crates: `linux-amd64`,
+  `linux-arm64`, `freebsd-amd64`, `darwin-arm64`, `windows-amd64`.
+- Tier 2, the same: `darwin-amd64`, `windows-arm64`.
+- Tier 3, tested without the crates: `linux-386`, `windows-386`. Built alone, for
+  want of a runner: `linux-arm` (ARMv7, hard float) and `android-arm64` (API 24,
+  the shared library alone, as Go builds no C archive for Android; for a program
+  in a terminal such as Termux).
+
+The Linux libraries need glibc 2.28 or later, 2.17 for `linux-386`. There is no
+musl build, since Go's library start reads `argc` and `argv` from its
+constructor's arguments, which musl does not pass, and none for `freebsd-arm64`,
+where Go builds neither library.
 
 Built from a checkout with Go 1.27.4 and a C compiler, in this directory:
 

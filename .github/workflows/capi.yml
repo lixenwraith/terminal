@@ -1,9 +1,10 @@
 name: C ABI
 
-# liblxt, its headers and the Rust crates over it, built and tested on each tier-1
-# system for every push to main and every pull request; a v* tag drafts a release
-# of the archives, which a person publishes. capi/release.sh does the work on each
-# system, and each job then tests the Rust crates against the archive it packed.
+# liblxt, its headers and the Rust crates over it, for every push to main and every
+# pull request; a v* tag drafts a release of the archives, which a person
+# publishes. capi/release.sh does the work: tiers 1 and 2 are tested on their own
+# system, the Rust crates against the archive packed; tier 3 is tested where a
+# runner runs it and built alone where none does (capi/README.md lists them).
 on:
   push:
     branches: [main]
@@ -20,6 +21,7 @@ permissions: {}
 
 env:
   VERSION: ${{ github.ref_type == 'tag' && github.ref_name || 'dev' }}
+  ZIG: '0.15.1'
 
 jobs:
   linux:
@@ -73,11 +75,19 @@ jobs:
           retention-days: 14
 
   macos:
-    name: macOS arm64
-    runs-on: macos-15
+    name: macOS ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-15
+          - arch: amd64
+            runner: macos-15-intel
     defaults:
       run:
         shell: bash
@@ -92,7 +102,7 @@ jobs:
           cache-dependency-path: capi/go.sum
 
       - name: Test and pack the library
-        run: capi/release.sh darwin-arm64 "${VERSION#v}"
+        run: capi/release.sh darwin-${{ matrix.arch }} "${VERSION#v}"
 
       - name: Test the Rust crates against the archive
         run: |
@@ -104,7 +114,7 @@ jobs:
       - name: Upload the archive
         uses: actions/upload-artifact@v6
         with:
-          name: lxt-darwin-arm64
+          name: lxt-darwin-${{ matrix.arch }}
           path: dist/
           if-no-files-found: error
           retention-days: 14
@@ -163,6 +173,192 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # Tier 3: a 32-bit userspace runs 386 binaries natively, manylinux2014's on glibc
+  # 2.17; its JavaScript actions cannot run there, so the host checks out and uploads
+  linux-386:
+    name: Linux 386
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: capi/go.mod
+          cache-dependency-path: capi/go.sum
+
+      - name: Test and pack the library in a 32-bit system
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src \
+            -v "$(go env GOROOT):/usr/local/go:ro" -v "$(go env GOMODCACHE):/gomod" \
+            -e GOMODCACHE=/gomod -e GOTOOLCHAIN=local -e VERSION \
+            quay.io/pypa/manylinux2014_i686 linux32 \
+            sh -c 'PATH=/usr/local/go/bin:$PATH capi/release.sh linux-386 "${VERSION#v}"'
+
+      - name: Upload the archive
+        uses: actions/upload-artifact@v6
+        with:
+          name: lxt-linux-386
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
+  # Tier 3 with no runner to run it: built alone, by zig for ARMv7 on glibc 2.28 and
+  # by the image's NDK for Android, where Go builds the shared library alone
+  cross:
+    name: ${{ matrix.target }}, built alone
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [linux-arm, android-arm64]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: capi/go.mod
+          cache-dependency-path: capi/go.sum
+
+      - name: Set up the cross compiler
+        run: |
+          set -euo pipefail
+          if [ "${{ matrix.target }}" = android-arm64 ]; then
+            bin=${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin
+            echo "CC=$bin/aarch64-linux-android24-clang" >>"$GITHUB_ENV"
+            echo "CXX=$bin/aarch64-linux-android24-clang++" >>"$GITHUB_ENV"
+            exit 0
+          fi
+          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "https://ziglang.org/download/$ZIG/zig-x86_64-linux-$ZIG.tar.xz"
+          echo "c61c5da6edeea14ca51ecd5e4520c6f4189ef5250383db33d01848293bfafe05  $RUNNER_TEMP/zig.tar.xz" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP"
+          zig=$RUNNER_TEMP/zig-x86_64-linux-$ZIG/zig
+          echo "CC=$zig cc -target arm-linux-gnueabihf.2.28" >>"$GITHUB_ENV"
+          echo "CXX=$zig c++ -target arm-linux-gnueabihf.2.28" >>"$GITHUB_ENV"
+
+      - name: Build and pack the library
+        env:
+          CROSS: '1'
+        run: capi/release.sh ${{ matrix.target }} "${VERSION#v}"
+
+      - name: Upload the archive
+        uses: actions/upload-artifact@v6
+        with:
+          name: lxt-${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
+  # zig is the C compiler where MinGW has none for the target: arm64 (tier 2) on an
+  # arm64 runner, and 386 (tier 3) on an amd64 one, which runs it as WoW64
+  windows-zig:
+    name: Windows ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: windows-11-arm
+            host: aarch64-windows
+            sha256: 1f1bf16228b0ffcc882b713dc5e11a6db4219cb30997e13c72e8e723c2104ec6
+            target: aarch64-windows-gnu
+            rust: true
+          - arch: '386'
+            runner: windows-2025
+            host: x86_64-windows
+            sha256: 91e69e887ca8c943ce9a515df3af013d95a66a190a3df3f89221277ebad29e34
+            target: x86-windows-gnu
+            rust: false
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: capi/go.mod
+          cache-dependency-path: capi/go.sum
+
+      # Go makes a C archive with `ar`, which must read the target's objects and
+      # index them: zig's, behind an ar.exe that Go builds here
+      - name: Set up zig and its ar
+        run: |
+          set -euo pipefail
+          zip=zig-${{ matrix.host }}-$ZIG.zip
+          curl -fsSL -o "$RUNNER_TEMP/$zip" "https://ziglang.org/download/$ZIG/$zip"
+          echo "${{ matrix.sha256 }}  $RUNNER_TEMP/$zip" | sha256sum -c -
+          /c/Windows/System32/tar.exe -xf "$(cygpath -w "$RUNNER_TEMP/$zip")" -C "$(cygpath -w "$RUNNER_TEMP")"
+          mkdir -p "$RUNNER_TEMP/ar"
+          cat >"$RUNNER_TEMP/ar/main.go" <<'EOF'
+          package main
+
+          import (
+          	"os"
+          	"os/exec"
+          )
+
+          func main() {
+          	cmd := exec.Command("zig", append([]string{"ar"}, os.Args[1:]...)...)
+          	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+          	if cmd.Run() != nil {
+          		os.Exit(1)
+          	}
+          }
+          EOF
+          (cd "$RUNNER_TEMP/ar" && go mod init ar && go build -o ar.exe .)
+          cygpath -w "$RUNNER_TEMP/zig-${{ matrix.host }}-$ZIG" >>"$GITHUB_PATH"
+          cygpath -w "$RUNNER_TEMP/ar" >>"$GITHUB_PATH"
+
+      - name: Test and pack the library
+        env:
+          CC: zig cc -target ${{ matrix.target }}
+          CXX: zig c++ -target ${{ matrix.target }}
+          DLLTOOL: zig dlltool
+        run: capi/release.sh windows-${{ matrix.arch }} "${VERSION#v}"
+
+      # MSVC's Rust, which links lxt.dll through lxt.lib and runs with the DLL on the path
+      - name: Test the Rust crates against the archive
+        if: matrix.rust
+        run: |
+          set -euo pipefail
+          if ! command -v cargo >/dev/null 2>&1; then
+            curl -fsSL -o "$RUNNER_TEMP/rustup-init.exe" https://static.rust-lang.org/rustup/dist/aarch64-pc-windows-msvc/rustup-init.exe
+            "$RUNNER_TEMP/rustup-init.exe" -y --profile minimal
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          mkdir -p "$RUNNER_TEMP/lxt"
+          /c/Windows/System32/tar.exe -xf "$(cygpath -w dist/lxt-*.zip)" -C "$(cygpath -w "$RUNNER_TEMP/lxt")"
+          lib=$(echo "$(cygpath -u "$RUNNER_TEMP")"/lxt/lxt-*/lib)
+          export PATH="$lib:$PATH"
+          LXT_LIB_DIR=$(cygpath -w "$lib") cargo test --manifest-path capi/rust/Cargo.toml
+
+      - name: Upload the archive
+        uses: actions/upload-artifact@v6
+        with:
+          name: lxt-windows-${{ matrix.arch }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
   freebsd:
     name: FreeBSD amd64
     runs-on: ubuntu-24.04
@@ -200,7 +396,7 @@ jobs:
 
   release:
     name: Draft the release
-    needs: [linux, macos, windows, freebsd]
+    needs: [linux, linux-386, cross, macos, windows, windows-zig, freebsd]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     permissions:

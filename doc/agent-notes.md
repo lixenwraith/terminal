@@ -118,6 +118,19 @@ techniques, a bullet each. Delete a note the code has since made impossible.
 - pkg builds a FreeBSD major's packages on its oldest supported release, and a
   binary that links libc (cargo) needs that release's: on a VM of an older one it
   fails with `version FBSD_1.9 ... not found`.
+- Go's `c-archive` and `c-shared` crash on musl as Go starts (`runtime.sysargs`
+  reads the `argc` musl never passed), so `release.sh` refuses musl: an Alpine
+  run that segfaults in every C test is that, not the library. Go builds neither
+  for `freebsd/arm64` (`internal/platform/supported.go`).
+- Go makes a C archive with the `-extar` it is linked with, `ar` by default: `AR`
+  steers gccgo alone. GNU ar cannot read ARM64 COFF and leaves the archive with no
+  index, so `lld-link` finds none of its calls; the workflow puts an `ar.exe` that
+  runs `zig ar` first on the path. zig has no `libresolv` for macOS, so a darwin
+  `c-shared` links only on a Mac.
+- A container here reaches the network only with `--network host`, `HTTPS_PROXY`
+  and `/root/.ccr/ca-bundle.crt` mounted as its own CA bundle (for `apk`); Docker
+  Hub may answer 429 where quay.io does not. `manylinux2014_i686` runs 386 natively
+  with the host's static Go mounted, `release.sh` setting `GOARCH` from the target.
 
 ## The font bake
 
