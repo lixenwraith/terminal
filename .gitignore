@@ -3,7 +3,7 @@ bin/
 dev/
 logs/
 log/
-examples/
+/examples/
 catalog.txt
 combined.txt
 dist/
