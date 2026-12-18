@@ -226,14 +226,14 @@ func archiveLibs() []string {
 	}
 }
 
-// compile builds a test program from testdata, returning its path
+// compile builds a program from src, a path in capi/, returning its path
 func compile(t *testing.T, compiler []string, dir, src string, args ...string) string {
 	t.Helper()
 	exe := filepath.Join(dir, strings.TrimSuffix(filepath.Base(src), filepath.Ext(src))+"-"+filepath.Ext(src)[1:])
 	if runtime.GOOS == "windows" {
 		exe += ".exe"
 	}
-	cmdArgs := append(compiler[1:], "-Wall", "-Wextra", "-Werror", "-I.", "-o", exe, filepath.Join("testdata", src))
+	cmdArgs := append(compiler[1:], "-Wall", "-Wextra", "-Werror", "-I.", "-o", exe, filepath.FromSlash(src))
 	cmd := exec.Command(compiler[0], append(cmdArgs, args...)...)
 	if b, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%s: %v\n%s", strings.Join(cmd.Args, " "), err, b)
@@ -272,11 +272,11 @@ func TestTheLibraryKeepsItsContract(t *testing.T) {
 	shared := library(t, "c-shared", dir)
 
 	t.Run("C", func(t *testing.T) {
-		run(t, compile(t, cc, dir, "abi.c", append([]string{archive}, archiveLibs()...)...))
+		run(t, compile(t, cc, dir, "testdata/abi.c", append([]string{archive}, archiveLibs()...)...))
 	})
 	t.Run("C++", func(t *testing.T) {
 		cxx := tool(t, "CXX")
-		run(t, compile(t, cxx, dir, "abi.cpp", append([]string{"-std=c++20", archive}, archiveLibs()...)...))
+		run(t, compile(t, cxx, dir, "testdata/abi.cpp", append([]string{"-std=c++20", archive}, archiveLibs()...)...))
 	})
 	t.Run("loaded", func(t *testing.T) {
 		var libs []string
@@ -289,7 +289,7 @@ func TestTheLibraryKeepsItsContract(t *testing.T) {
 		}
 		names := strings.Fields(string(def))
 		names = names[slices.Index(names, "EXPORTS")+1:]
-		run(t, compile(t, cc, dir, "load.c", libs...), append([]string{shared}, names...)...)
+		run(t, compile(t, cc, dir, "testdata/load.c", libs...), append([]string{shared}, names...)...)
 	})
 	t.Run("pty", func(t *testing.T) {
 		if runtime.GOOS == "windows" {
@@ -299,7 +299,14 @@ func TestTheLibraryKeepsItsContract(t *testing.T) {
 		if runtime.GOOS != "darwin" {
 			libs = []string{"-lutil"}
 		}
-		exe := compile(t, cc, dir, "pty.c", append(append([]string{archive}, archiveLibs()...), libs...)...)
+		exe := compile(t, cc, dir, "testdata/pty.c", append(append([]string{archive}, archiveLibs()...), libs...)...)
 		run(t, exe)
+	})
+	// lxt-play needs a terminal to run, so it is built alone, which keeps the
+	// examples from rotting
+	t.Run("examples", func(t *testing.T) {
+		compile(t, cc, dir, "examples/c/play.c", append([]string{archive}, archiveLibs()...)...)
+		cxx := tool(t, "CXX")
+		compile(t, cxx, dir, "examples/cpp/play.cpp", append([]string{"-std=c++20", archive}, archiveLibs()...)...)
 	})
 }

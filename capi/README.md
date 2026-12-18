@@ -3,7 +3,8 @@
 The module's `Terminal` as a C library, for C, C++, Rust and any language with a
 C FFI: a frame is one call over cells the caller owns, with no copy, and events
 arrive in batches. `lxt.h` declares every call, `lxt.hpp` wraps them for C++20,
-and [`rust/`](rust/) holds the crates.
+and [`rust/`](rust/) holds the crates. [`examples/`](examples/) holds lxt-play,
+one program in C, C++, Rust and Go to play the bindings side by side.
 
 ## Getting it
 

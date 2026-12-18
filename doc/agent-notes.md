@@ -127,6 +127,21 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   index, so `lld-link` finds none of its calls; the workflow puts an `ar.exe` that
   runs `zig ar` first on the path. zig has no `libresolv` for macOS, so a darwin
   `c-shared` links only on a Mac.
+- lxt-play is played for real in Alacritty and kitty under Xvfb (`apt install
+  alacritty kitty xdotool`, `LIBGL_ALWAYS_SOFTWARE=1`): both answer the key
+  protocol, so `xdotool keydown` and `keyup` play releases, and `import -window`
+  takes the screen. With no window manager the keyboard follows the pointer: move
+  it over the window and `windowfocus` it, or the keys go nowhere. xterm draws box
+  drawing as Latin-1 without a UTF-8 locale (`-u8`).
+- In tmux, `send-keys -l` types raw SGR mouse and focus reports, `paste-buffer
+  -p` a bracketed paste, `resize-window` a SIGWINCH: one script played into the
+  four and a diff of `capture-pane` shows where they differ. A pane's own command
+  has no shell to continue it, so suspend is played under an interactive bash.
+  A slow terminal is a pty whose master is read at a set rate (`os.openpty`,
+  `TIOCSWINSZ`, a `setsid` child in Python); RSS is in `/proc/PID/status`.
+- rustfmt's defaults lay Rust out long (arguments past 60 columns, an if-else
+  past 50 and a struct pattern past 18 go one item a line); a scoped
+  `use_small_heuristics = "Max"` shortened the Rust lxt-play by 7 % alone.
 - A container here reaches the network only with `--network host`, `HTTPS_PROXY`
   and `/root/.ccr/ca-bundle.crt` mounted as its own CA bundle (for `apk`); Docker
   Hub may answer 429 where quay.io does not. `manylinux2014_i686` runs 386 natively

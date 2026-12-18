@@ -32,6 +32,32 @@ Closes with one run of `cmd/example-tui`'s page in Safari and on a phone, its
 window on a desktop with a GPU and on FreeBSD, zoomed across the strikes; what a
 run finds becomes its own item.
 
+## A shown cursor queues every frame
+
+- Priority: P2
+- Affected files: `terminal.go` (`MoveCursor`, `releaseLocked`), `capi/`
+
+A frame `Flush` is handed while the terminal is still taking the last one waits,
+and a newer one replaces it; `MoveCursor` first renders the frame held, so a
+program that shows the cursor, placing it after each frame, queues every frame.
+lxt-play stressed with its cursor on, on a terminal taking 200 KB/s, grew from 6
+MB to 1.8 GB in 3 s (C over liblxt; 1 GB in Go), and the write in flight
+outlived `Fini`'s 2 s, holding the tty for what the program wrote next. Closes
+with a `MoveCursor` while a frame is held moving where that frame leaves the
+cursor, and a test that finds one frame queued after a frame held and a move.
+
+## liblxt has no key names, and Rust's paste is lossy
+
+- Priority: P3
+- Affected files: `capi/lxt.h`, `capi/lxt.hpp`, `capi/rust/lxt/src/lib.rs`
+
+`KeyName` has no call in the C ABI, so lxt-play in C, C++ and Rust each carries
+the names `keynames.go` holds; `lxt.hpp` leaves `lxt_emergency_reset` and
+`lxt_abi` to `lxt.h`. The `lxt` crate's `Event::Paste` is a `String` made with
+`from_utf8_lossy`: 7 bytes pasted, 3 not UTF-8, read as 13. Closes with
+`lxt_key_name` (or the names in the generated block), the two calls in
+`lxt.hpp`, and the paste's bytes as sent in Rust, at the next minor.
+
 ## Python and JavaScript packages
 
 - Priority: P1
