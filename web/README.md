@@ -9,6 +9,9 @@ What a program built on this module for js/wasm runs in. The Go half is
   program and is the bridge between Go and the page.
 - `index.html` and `page.css` are a minimal page that runs any program: a canvas
   filling the window, the hidden text field and, on a touch screen, a strip of keys.
+- `extra.js` is optional: `TerminalExtra`, an add-on a page opts into, with which
+  a mouse selects the screen's text and the copy keys and the browser's own menu
+  copy it ([extra.js](#extrajs)).
 
 ## Build a page
 
@@ -26,7 +29,9 @@ the Go that built the binary: copy it at each build, with `install -m 0644`,
 since a toolchain Go fetched keeps its files read-only. Any static server does,
 over HTTP: a `file:` page starts no Worker. `index.html` runs `app.wasm` at once
 and shows a failure or the program's exit as text. A browser has no files, so
-`cmd/example-tui` browses its own source there.
+`cmd/example-tui` browses its own source there. To add `extra.js`, install it
+with the others and load it after `page.js`, `<script src="extra.js"></script>`:
+`index.html` passes `TerminalExtra()` whenever it is loaded.
 
 A program needs nothing for this: `terminal.New()`'s Terminal opens the page at
 `Init`. `OpenPage` and the `Page*` functions ([Browser](../README.md#browser) in
@@ -61,6 +66,8 @@ document holds one page. `options`:
   The program's `PageConfig.Cell`, unless 0, replaces it.
 - `font`: the CSS stack glyphs are drawn in, a list of monospace families by
   default. A program's own font (`PageConfig.Font`) goes ahead of it.
+- `extend`: an add-on, `extra.js`'s `TerminalExtra(options)`; none by default.
+  What passes between the two is internal to one version of `web/`.
 - `on`: the callbacks, each optional.
 
 ### Callbacks
@@ -137,6 +144,40 @@ None runs before `open` has returned.
   rune the mask has no room for (the GPU's texture limit, 4096 px a side at most)
   draws as U+FFFD.
 - A hidden document: the program is told, and every key and button held is let go.
+
+## extra.js
+
+`TerminalExtra(options)` is the add-on `open` takes as `extend`. A page without it
+keeps every press, key and menu as above; with it:
+
+- Selection: a mouse's drag selects the text from the cell pressed to the cell let
+  go, with Alt the rectangle between them; a double click a word, ended by a space,
+  a bracket, a quote, one of `,;:|`, or a line or block glyph; a triple click rows.
+  Where the program takes the pointer only a press with Shift selects, and the
+  program gets none of it.
+- Copy: Ctrl+Insert and Ctrl+Shift+C copy the selection, as Cmd+C and the
+  browser's own menus do: the hidden field holds its text, selected. A copy is
+  what each cell draws, a line a row, its trailing blanks dropped.
+- Menu: a right press where a left one would select opens the browser's own menu,
+  with Copy and Paste, over the field moved under it. The page prevents any other.
+- A selection ends with a key for the program, a press of the program's, a click
+  that selects nothing, and a frame or a fit that moves its cells. A frame that
+  redraws cells under it keeps it, and a copy takes them as they are then.
+- It is drawn as boxes over the canvas inverting what they cover. A page sets
+  `--terminal-selection`, a color, and `--terminal-selection-blend`, a
+  `mix-blend-mode`, on the container for another look.
+
+`options.select` sets the selection, each field optional:
+
+- `force`: the modifier whose press selects where the program takes the pointer,
+  named as an event names it (`shiftKey`, `altKey`, `ctrlKey`, `metaKey`);
+  `shiftKey` by default.
+- `column`: the modifier that makes a drag a rectangle, `altKey` by default, null
+  for none. Many Linux desktops move a window on Alt and a drag.
+- `copyOnSelect`: true copies a selection as it is let go.
+
+A finger selects nothing, and a selection reaches no further than the frame on
+screen, which is all the page holds.
 
 ## The bridge
 

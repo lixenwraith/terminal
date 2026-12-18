@@ -25,6 +25,7 @@
     let program;            // the Worker running Go, see worker.js; null once stopped
     let drawer;             // the screen, below
     let cols = 0, rows = 0; // the grid the page reported to Go
+    let ext = null;         // an add-on's frame and fit (open's extend), null without one
 
     // Posts an event to Go; before the program starts, the start message carries the grid.
     function send(ev) {
@@ -469,6 +470,7 @@ void main() {
         drawer.draw();
         fitted();
         if (touch) layoutKeyboard();
+        if (ext) ext.fit();
     }
 
     // cellAt is the cell drawn under a pointer event, the nearest edge cell past the
@@ -587,6 +589,7 @@ void main() {
                 on.frame(first);
                 drawer.apply(msg.data);
                 drawer.draw();
+                if (ext) ext.frame();
             } finally {
                 send({ type: 'drawn' });
             }
@@ -1065,6 +1068,28 @@ void main() {
     }
 
     // === Entry point ===
+    /* What an add-on reads of the page (open's extend; extra.js is one): the frame
+       drawn, where its cells are, and whether the program takes the pointer. It takes
+       the input it wants with listeners of its own on the container, which run ahead
+       of the page's and keep from them what they take. */
+    function surface() {
+        return {
+            container: container, canvas: canvas, input: input, cellAt: cellAt,
+            gesture: function() { on.gesture(); },
+            pointer: function() { return pointer.enabled; },
+            // the frame's size in cells, and a cell's size and the frame's corner in CSS pixels
+            grid: function() {
+                const dpr = window.devicePixelRatio || 1, [ox, oy] = drawer.origin();
+                return { cols: drawer.cols, rows: drawer.rows, x: ox / dpr, y: oy / dpr, w: drawer.cw / dpr, h: drawer.ch / dpr };
+            },
+            // the character cell i draws, a space for a blank
+            text: function(i) {
+                const slot = drawer.fg[i * 4 + 3] + drawer.bg[i * 4 + 3] * 256 - 1;
+                return slot < 0 ? ' ' : glyphs.runes[slot];
+            },
+        };
+    }
+
     const page = {
         touch: touch,
         get running() { return !!program; },
@@ -1090,7 +1115,9 @@ void main() {
         for (const name of CALLBACKS) on[name] = (options.on && options.on[name]) || function() {};
         if (options.cell) cellBase = options.cell;
         if (options.font) font = stack = options.font;
-        if (initScreen()) loadWasm(options);
+        if (!initScreen()) return page;
+        if (options.extend) ext = options.extend(surface()) || null;
+        loadWasm(options);
         return page;
     }
 

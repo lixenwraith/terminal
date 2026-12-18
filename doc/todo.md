@@ -8,15 +8,18 @@ Priorities: P1 is wanted next, P2 is convenient follow-up, P3 is an idea.
 ## Run each host on the real thing
 
 - Priority: P1
-- Affected files: `web/page.js`, `page_js.go`, `window/`, `android/`
+- Affected files: `web/page.js`, `web/extra.js`, `page_js.go`, `window/`,
+  `android/`
 
 Each host that draws was run without its real hardware:
 
 - The page: headless Chromium, and Firefox on Xvfb, its WebGL Mesa's software
-  GL, a context lost and restored (`WEBGL_lose_context`). Not run: Safari, iOS
-  (the 4096 px a canvas holds, which `MASK_MOST` rests on, is from memory), a
-  real soft keyboard, a real pinch, an input method's composition, a GPU that
-  holds textures under 4096 px or has no `highp` in a fragment shader.
+  GL, a context lost and restored (`WEBGL_lose_context`); `extra.js` headless in
+  both. Not run: Safari, iOS (the 4096 px a canvas holds, which `MASK_MOST`
+  rests on, is from memory), a real soft keyboard, a real pinch, an input
+  method's composition, a GPU that holds textures under 4096 px or has no
+  `highp` in a fragment shader, and the menu `extra.js` opens as a browser shows
+  it, on Windows (where it opens at the release) and macOS (with Cmd+C).
 - The window on X11: Xvfb with Mesa's software GL, through GLES 2 and through
   desktop OpenGL (glvnd's `libOpenGL.so.0`, a Steam Linux Runtime 4 tree), under
   openbox: `Maximized`, `Fullscreen`, `Scale` 2 and a zoom across the strikes.
@@ -24,9 +27,10 @@ Each host that draws was run without its real hardware:
 - The Android view: its tests. A strike swap under a drawer's own thread needs an
   app on a device.
 
-Closes with one run of `cmd/example-tui`'s page in Safari and on a phone, and of
-a program in the window on a desktop with a GPU and on FreeBSD, zoomed across
-the strikes; what a run finds becomes its own item.
+Closes with one run of `cmd/example-tui`'s page in Safari and on a phone, its
+`extra.js` menu and copy tried on Windows and macOS, and of a program in the
+window on a desktop with a GPU and on FreeBSD, zoomed across the strikes; what a
+run finds becomes its own item.
 
 ## Run the Windows window on Windows 10 and arm64
 
@@ -68,6 +72,17 @@ they cut with '…'; a sparkline's eighth blocks, and an overlay's spinner and
 bar where the app names a set, are Unicode in every theme. An app on a text
 console rewrites those cells still. Closes with the cut and the blocks reaching
 each of them from a `Glyphs`.
+
+## Only a page's mouse selects text
+
+- Priority: P3
+- Affected files: `web/extra.js`, `window/`, `android/`
+
+`extra.js` lets a mouse on a page select the screen's text and copy it. A finger
+selects nothing there, and a window or a phone's view has no selection: the
+window reads the clipboard for a paste and writes nothing to it. Closes, once a
+program wants it, with the window selecting as the page does and copying to the
+clipboard (X11's CLIPBOARD, Windows' `SetClipboardData`), then a finger's.
 
 ## A page and a phone's view post no focus event
 
