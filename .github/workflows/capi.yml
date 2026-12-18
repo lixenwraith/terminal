@@ -173,11 +173,12 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v6
 
-      # The VM's pkg Go fetches the toolchain capi/go.mod names
+      # pkg builds a major's packages on its oldest supported release, whose libc
+      # its binaries need (cargo's): the VM runs that release
       - name: Test and pack the library in a FreeBSD VM
         uses: vmactions/freebsd-vm@v1
         with:
-          release: '15.0'
+          release: '15.1'
           envs: VERSION
           usesh: true
           prepare: pkg install -y go rust

@@ -107,6 +107,17 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   `x86_64-freebsd`) builds the archive for macOS and FreeBSD and links the tests
   against it; its macOS headers have no `<util.h>`, so the pty test compiles only
   on a Mac.
+- What CI met that no local run did: `go build` of a command stamps VCS data
+  with git, which refuses a checkout another user owns, as in a container job
+  (exit 128): the library's builds pass `-buildvcs=false`. A Windows checkout
+  turns LF to CRLF, which `capi/.gitattributes` forbids, since the generated files
+  are compared byte for byte. Go on Windows takes a `go.work`'s absolute paths in
+  Windows form alone, backslashes and all, or calls the module outside its root.
+  macOS's linker takes `liblxt.dylib` over `liblxt.a` in one directory, so the
+  Rust build links a copy of the archive alone.
+- pkg builds a FreeBSD major's packages on its oldest supported release, and a
+  binary that links libc (cargo) needs that release's: on a VM of an older one it
+  fails with `version FBSD_1.9 ... not found`.
 
 ## The font bake
 

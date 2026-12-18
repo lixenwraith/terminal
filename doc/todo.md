@@ -83,13 +83,13 @@ asks.
 ## The Rust crates on crates.io
 
 - Priority: P2
-- Affected files: `capi/rust/sys/build.rs`, `.github/workflows/capi.yml`
+- Affected files: `capi/rust/lxt-sys/build.rs`, `.github/workflows/capi.yml`
 
-`lixenwraith-terminal-sys` links `LXT_LIB_DIR` or builds liblxt from the
-checkout's `capi/`: a crate from crates.io has no checkout, and an MSVC target
-needs `LXT_LIB_DIR` always. Closes with `build.rs` fetching the release archive of
-its version, checked against a SHA-256 the crate pins, and the release workflow
-publishing both crates with a `CARGO_REGISTRY_TOKEN` secret.
+`lxt-sys` links `LXT_LIB_DIR` or builds liblxt from the checkout's `capi/`: a
+crate from crates.io has no checkout, and an MSVC target needs `LXT_LIB_DIR`
+always. Closes with `build.rs` fetching the release archive of its version,
+checked against a SHA-256 the crate pins, and the release workflow publishing
+both crates with a `CARGO_REGISTRY_TOKEN` secret.
 
 ## A console source for a library
 
