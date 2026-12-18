@@ -50,6 +50,10 @@ OOM killer, a Go fatal error.
 - The package's `init` turns the guard's run aside before `main`; the `init`s
   of packages initialized before it run in the guard too, so keep side effects
   out of them.
+- Built into a C shared library or archive (`-buildmode=c-shared`,
+  `c-archive`), the binary is the program that loaded it, which run again would
+  start that program: the package runs no guard there and never takes the
+  console source, and releases come from the next source the program allows.
 - On FreeBSD the guard goes by the program's name, so `pkill -9` by that name
   ends it too: kill the program by its PID.
 - Should the guard be killed as well, switch the keyboard back from elsewhere:

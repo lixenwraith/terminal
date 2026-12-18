@@ -8,6 +8,7 @@ import (
 	"go/format"
 	"math/rand/v2"
 	"os"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -750,6 +751,26 @@ func TestAStoppedTerminalHoldsNoCaller(t *testing.T) {
 		t.Fatalf("the cursor was shown before the frame held ahead of it: %q", got)
 	}
 	term.Fini()
+}
+
+// A frame flushed before the writer took the output ahead of it is held, not
+// queued behind it: a program drawing faster than the writer runs sends only the
+// newest. One P and no yield between the flushes keep the writer from running.
+func TestAFrameTheWriterHasNotTakenIsReplaced(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	f := &fakeBackend{}
+	term := newTerm(f, ColorMode256)
+	if err := term.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer term.Fini()
+	for _, r := range "αβγ" {
+		term.Flush([]Cell{{Rune: r}}, 1, 1)
+	}
+	waitFor(t, "the newest frame to go out", func() bool { return strings.Contains(f.written(), "γ") })
+	if got := f.written(); strings.Contains(got, "β") {
+		t.Fatalf("drew %q; want no frame the newest replaced", got)
+	}
 }
 
 // Fini restores the termios even when the terminal never reads its last

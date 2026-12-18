@@ -304,9 +304,11 @@ the terminal.
 
 Output is written on a goroutine of its own, so no call waits on the terminal.
 A terminal that stops reading (a hidden tab, a multiplexer client that went
-away, flow control) holds that goroutine in its write; meanwhile `Flush` keeps
-only the newest frame, drawn once the write returns, and control sequences
-(cursor, mouse, paste, `Clear`) queue behind it in call order.
+away, flow control) holds that goroutine in its write. While it has output to
+write, in a write or not yet taken, `Flush` keeps only the newest frame, drawn
+once that output is out, so a program that draws faster than the goroutine runs
+sends no frame it has replaced; control sequences (cursor, mouse, paste,
+`Clear`) queue behind it in call order.
 `Blocked()` reports how long the write in flight has waited, so a caller can
 stop composing frames nobody will see. `Fini` waits up to two seconds for the
 restoring sequences, then restores the termios without them.
@@ -509,7 +511,8 @@ Releases come from the first of these sources a program allows that the
 terminal has:
 
 - `KeySourceConsole`: the kernel console's own keyboard, switched to raw
-  keycodes without root, on a Linux VT or FreeBSD's vt(4). Never over ssh.
+  keycodes without root, on a Linux VT or FreeBSD's vt(4). Never over ssh, nor
+  from a C shared library or archive.
 - `KeySourceProtocol`: the terminal's key event protocol, CSI u with event
   types, asked of the terminal and never guessed from `TERM`. Alacritty 0.13
   and later is the reference; it works over ssh, and not through tmux, screen
