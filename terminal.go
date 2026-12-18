@@ -76,8 +76,8 @@ type Terminal interface {
 	ColorMode() ColorMode
 
 	// Flush hands a frame to the terminal; cells are row-major: cells[y*width + x].
-	// It never waits on the terminal: while the last write is still out, the frame
-	// is held and drawn once that write returns, a newer one replacing it
+	// It never waits on the terminal: while the writer has output it has not
+	// written, the frame is held and drawn once that is out, a newer one replacing it
 	Flush(cells []Cell, width, height int)
 
 	// Blocked reports how long the terminal has held the write in flight, zero
@@ -168,8 +168,9 @@ type termImpl struct {
 
 	// Output reaches the terminal on writeLoop's goroutine, so a terminal that
 	// stops reading holds that goroutine rather than whoever draws. queued is what
-	// was rendered and not yet taken; a frame Flush is handed while a write is out
-	// waits in held, newest first, until it returns. Both are guarded by mu.
+	// was rendered and not yet taken; a frame Flush is handed while a write is out,
+	// or while queued holds what the writer has yet to take, waits in held, newest
+	// first, until both are done. Both are guarded by mu.
 	queued     []byte
 	writing    []byte // owned by writeLoop
 	held       []Cell
@@ -237,6 +238,10 @@ func (t *termImpl) Init() error {
 		return err
 	}
 
+	// Resizes are caught before the size is read, so none falls between the two
+	t.backend.SetResizeHandler(func(w, h int) {
+		postResize(t.resizeCh, ResizeEvent{Width: w, Height: h})
+	})
 	w, h := t.backend.Size()
 	t.output.resize(w, h)
 
@@ -246,10 +251,6 @@ func (t *termImpl) Init() error {
 	if t.input.console = backendConsole(t.backend); t.input.console != nil {
 		t.input.keysRaw, t.input.keysCooked = t.keysRaw, t.keysCooked
 	}
-
-	t.backend.SetResizeHandler(func(w, h int) {
-		postResize(t.resizeCh, ResizeEvent{Width: w, Height: h})
-	})
 
 	go t.writeLoop()
 
@@ -423,8 +424,9 @@ func (t *termImpl) ColorMode() ColorMode {
 	return t.output.colorMode
 }
 
-// Flush renders cells and queues them for the terminal, or holds them while a write
-// is out. Holds lock for entire operation to prevent race with Clear/MoveCursor
+// Flush renders cells and queues them for the terminal, or holds them while the
+// writer has output to finish: a write out, or what it has yet to take. Holds lock
+// for entire operation to prevent race with Clear/MoveCursor
 func (t *termImpl) Flush(cells []Cell, width, height int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -433,7 +435,7 @@ func (t *termImpl) Flush(cells []Cell, width, height int) {
 		return
 	}
 
-	if t.writeSince.Load() != 0 {
+	if t.writeSince.Load() != 0 || len(t.queued) > 0 {
 		t.held = append(t.held[:0], cells[:min(len(cells), width*height)]...)
 		t.heldW, t.heldH, t.holding = width, height, true
 		return

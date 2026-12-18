@@ -3,10 +3,12 @@
 package terminal
 
 import (
+	"errors"
 	"io"
 	"os"
 	"os/exec"
 	"os/signal"
+	"runtime/debug"
 	"syscall"
 	"time"
 	"unsafe"
@@ -36,10 +38,26 @@ const (
 )
 
 func init() {
-	if os.Getenv(guardEnv) == "1" {
+	if os.Getenv(guardEnv) == "1" && !inLibrary() {
 		nameGuard()
 		os.Exit(runGuard(os.NewFile(3, "guard"), os.NewFile(4, "console")))
 	}
+}
+
+// inLibrary is whether the package is built into a C shared library or archive,
+// whose binary is the program that loaded it: run again, it starts that program
+// and never a guard
+func inLibrary() bool {
+	bi, ok := debug.ReadBuildInfo()
+	if !ok {
+		return false
+	}
+	for _, s := range bi.Settings {
+		if s.Key == "-buildmode" {
+			return s.Value == "c-shared" || s.Value == "c-archive"
+		}
+	}
+	return false
 }
 
 // keyGuard is the game's end of its guard
@@ -47,8 +65,12 @@ type keyGuard struct {
 	w *os.File // the pipe's write end, closed on exec in any other child
 }
 
-// startGuard runs the guard over tty
+// startGuard runs the guard over tty; a library has none, so its console's
+// keyboard is never switched raw
 func startGuard(tty *os.File) (*keyGuard, error) {
+	if inLibrary() {
+		return nil, errors.New("terminal: no console guard in a library")
+	}
 	exe, err := guardExecutable()
 	if err != nil {
 		return nil, err

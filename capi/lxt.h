@@ -1,0 +1,296 @@
+/* lxt.h: the C ABI of github.com/lixenwraith/terminal, the library liblxt.
+ * README.md beside it holds the contract: threads, events, fork and signals. */
+#ifndef LXT_H
+#define LXT_H
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* The ABI this header describes; lxt_abi() returns the library's */
+#define LXT_ABI_MAJOR 1
+#define LXT_ABI_MINOR 0
+
+#if defined(_WIN32) && defined(LXT_BUILD)
+#define LXT_API __declspec(dllexport)
+#else
+#define LXT_API
+#endif
+
+/* What a call returns past zero or a count */
+#define LXT_OK 0
+#define LXT_EFAIL (-1)  /* the call failed: lxt_error says why */
+#define LXT_EINVAL (-2) /* an argument is invalid, the handle among them */
+#define LXT_EFORK (-3)  /* called in a child forked after the library loaded */
+
+/* A Terminal: the tty, its screen and its input */
+typedef struct lxt_terminal lxt_terminal;
+
+/* One glyph in one column, 12 bytes as Go's terminal.Cell; attrs is LXT_ATTR_*
+ * bits, and with LXT_ATTR_FG256 or LXT_ATTR_BG256 fg[0] or bg[0] is a palette index */
+typedef struct lxt_cell {
+	uint32_t rune;
+	uint8_t fg[3];
+	uint8_t bg[3];
+	uint16_t attrs;
+} lxt_cell;
+
+/* An event from lxt_poll; which fields hold what follows its type */
+typedef struct lxt_event {
+	uint8_t type;         /* LXT_EVENT_* */
+	uint8_t mods;         /* LXT_MOD_* bits of a key or mouse event */
+	uint8_t action;       /* LXT_KEY_PRESS, LXT_KEY_REPEAT or LXT_KEY_RELEASE */
+	uint8_t flags;        /* LXT_FLAG_* bits */
+	uint16_t key;         /* LXT_KEY_*; LXT_KEY_RUNE with rune set for text */
+	uint8_t mouse_button; /* LXT_MOUSE_BTN_* */
+	uint8_t mouse_action; /* LXT_MOUSE_ACTION_* */
+	int32_t rune;
+	int32_t x;            /* a mouse event's column, a resize's columns */
+	int32_t y;            /* a mouse event's row, a resize's rows */
+	uint8_t report;       /* a key report's LXT_KEY_REPORT_* */
+	uint8_t source;       /* a key report's LXT_KEY_SOURCE_* */
+	uint16_t reserved;
+	uint32_t text_len;    /* a paste's or an error's text, in bytes */
+	const char *text;     /* NUL after text_len; valid until the next lxt_poll */
+} lxt_event;
+
+#define LXT_FLAG_LOST 1    /* a release made for a hold whose own cannot arrive */
+#define LXT_FLAG_FOCUSED 2 /* a focus event: the screen has focus now */
+#define LXT_FLAG_TOUCH 4   /* a mouse event from a touch */
+
+/* Called on a thread of the library's as the screen's size changes */
+typedef void (*lxt_resize_fn)(void *ctx, int cols, int rows);
+
+/* BEGIN GENERATED: go test -run TestGeneratedFiles -update; do not edit */
+
+/* EventType */
+#define LXT_EVENT_KEY 0
+#define LXT_EVENT_RESIZE 1
+#define LXT_EVENT_PASTE 2
+#define LXT_EVENT_MOUSE 3
+#define LXT_EVENT_ERROR 4
+#define LXT_EVENT_CLOSED 5
+#define LXT_EVENT_FOCUS 6
+#define LXT_EVENT_KEY_REPORT 7
+
+/* Key */
+#define LXT_KEY_NONE 0
+#define LXT_KEY_RUNE 1
+#define LXT_KEY_ESCAPE 2
+#define LXT_KEY_ENTER 3
+#define LXT_KEY_TAB 4
+#define LXT_KEY_BACKTAB 5
+#define LXT_KEY_BACKSPACE 6
+#define LXT_KEY_DELETE 7
+#define LXT_KEY_UP 8
+#define LXT_KEY_DOWN 9
+#define LXT_KEY_LEFT 10
+#define LXT_KEY_RIGHT 11
+#define LXT_KEY_HOME 12
+#define LXT_KEY_END 13
+#define LXT_KEY_PAGE_UP 14
+#define LXT_KEY_PAGE_DOWN 15
+#define LXT_KEY_INSERT 16
+#define LXT_KEY_F1 17
+#define LXT_KEY_F2 18
+#define LXT_KEY_F3 19
+#define LXT_KEY_F4 20
+#define LXT_KEY_F5 21
+#define LXT_KEY_F6 22
+#define LXT_KEY_F7 23
+#define LXT_KEY_F8 24
+#define LXT_KEY_F9 25
+#define LXT_KEY_F10 26
+#define LXT_KEY_F11 27
+#define LXT_KEY_F12 28
+#define LXT_KEY_CTRL_A 29
+#define LXT_KEY_CTRL_B 30
+#define LXT_KEY_CTRL_C 31
+#define LXT_KEY_CTRL_D 32
+#define LXT_KEY_CTRL_E 33
+#define LXT_KEY_CTRL_F 34
+#define LXT_KEY_CTRL_G 35
+#define LXT_KEY_CTRL_H 36
+#define LXT_KEY_CTRL_I 37
+#define LXT_KEY_CTRL_J 38
+#define LXT_KEY_CTRL_K 39
+#define LXT_KEY_CTRL_L 40
+#define LXT_KEY_CTRL_M 41
+#define LXT_KEY_CTRL_N 42
+#define LXT_KEY_CTRL_O 43
+#define LXT_KEY_CTRL_P 44
+#define LXT_KEY_CTRL_Q 45
+#define LXT_KEY_CTRL_R 46
+#define LXT_KEY_CTRL_S 47
+#define LXT_KEY_CTRL_T 48
+#define LXT_KEY_CTRL_U 49
+#define LXT_KEY_CTRL_V 50
+#define LXT_KEY_CTRL_W 51
+#define LXT_KEY_CTRL_X 52
+#define LXT_KEY_CTRL_Y 53
+#define LXT_KEY_CTRL_Z 54
+#define LXT_KEY_CTRL_SPACE 55
+#define LXT_KEY_CTRL_BACKSLASH 56
+#define LXT_KEY_CTRL_BRACKET_LEFT 57
+#define LXT_KEY_CTRL_BRACKET_RIGHT 58
+#define LXT_KEY_CTRL_CARET 59
+#define LXT_KEY_CTRL_UNDERSCORE 60
+
+/* Modifier */
+#define LXT_MOD_NONE 0x0
+#define LXT_MOD_SHIFT 0x1
+#define LXT_MOD_ALT 0x2
+#define LXT_MOD_CTRL 0x4
+
+/* KeyAction */
+#define LXT_KEY_PRESS 0
+#define LXT_KEY_REPEAT 1
+#define LXT_KEY_RELEASE 2
+
+/* KeyReport */
+#define LXT_KEY_REPORT_PRESSES 0
+#define LXT_KEY_REPORT_RELEASES 1
+
+/* KeySource */
+#define LXT_KEY_SOURCE_CONSOLE 0x1
+#define LXT_KEY_SOURCE_PROTOCOL 0x2
+#define LXT_KEY_SOURCE_HOST 0x4
+
+/* MouseButton */
+#define LXT_MOUSE_BTN_NONE 0
+#define LXT_MOUSE_BTN_LEFT 1
+#define LXT_MOUSE_BTN_MIDDLE 2
+#define LXT_MOUSE_BTN_RIGHT 3
+#define LXT_MOUSE_BTN_WHEEL_UP 4
+#define LXT_MOUSE_BTN_WHEEL_DOWN 5
+#define LXT_MOUSE_BTN_BACK 6
+#define LXT_MOUSE_BTN_FORWARD 7
+#define LXT_MOUSE_BTN_WHEEL_LEFT 8
+#define LXT_MOUSE_BTN_WHEEL_RIGHT 9
+
+/* MouseAction */
+#define LXT_MOUSE_ACTION_NONE 0
+#define LXT_MOUSE_ACTION_PRESS 1
+#define LXT_MOUSE_ACTION_RELEASE 2
+#define LXT_MOUSE_ACTION_MOVE 3
+#define LXT_MOUSE_ACTION_DRAG 4
+
+/* MouseMode */
+#define LXT_MOUSE_MODE_NONE 0x0
+#define LXT_MOUSE_MODE_CLICK 0x1
+#define LXT_MOUSE_MODE_DRAG 0x2
+#define LXT_MOUSE_MODE_MOTION 0x4
+
+/* ColorMode */
+#define LXT_COLOR_MODE256 0
+#define LXT_COLOR_MODE_TRUE_COLOR 1
+#define LXT_COLOR_MODE16 2
+#define LXT_COLOR_MODE_NONE 3
+
+/* Attr */
+#define LXT_ATTR_NONE 0x0
+#define LXT_ATTR_BOLD 0x1
+#define LXT_ATTR_DIM 0x2
+#define LXT_ATTR_ITALIC 0x4
+#define LXT_ATTR_UNDERLINE 0x8
+#define LXT_ATTR_BLINK 0x10
+#define LXT_ATTR_REVERSE 0x20
+#define LXT_ATTR_STYLE 0x3F
+#define LXT_ATTR_FG256 0x40
+#define LXT_ATTR_BG256 0x80
+#define LXT_ATTR_FG_DEFAULT 0x100
+#define LXT_ATTR_FG_COLOR 0x140
+#define LXT_ATTR_BG_DEFAULT 0x200
+#define LXT_ATTR_BG_COLOR 0x280
+/* END GENERATED */
+
+#if defined(__cplusplus)
+static_assert(sizeof(lxt_cell) == 12, "lxt_cell is 12 bytes");
+#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Static_assert(sizeof(lxt_cell) == 12, "lxt_cell is 12 bytes");
+#endif
+
+/* The library's ABI, major << 16 | minor: a major that differs is no match */
+LXT_API uint32_t lxt_abi(void);
+
+/* A Terminal in color_mode, an LXT_COLOR_MODE_* or -1 to detect one (NO_COLOR
+ * honored); NULL for a mode out of range or in a forked child */
+LXT_API lxt_terminal *lxt_new(int color_mode);
+
+/* Init enters raw mode and the alternate screen and starts reading input */
+LXT_API int lxt_init(lxt_terminal *t);
+
+/* Fini restores the terminal; a poll waiting returns LXT_EVENT_CLOSED */
+LXT_API int lxt_fini(lxt_terminal *t);
+
+/* Free finishes t if it was not and releases it; no call on t may follow */
+LXT_API void lxt_free(lxt_terminal *t);
+
+/* The reason of the last call on t that returned LXT_EFAIL, "" for none */
+LXT_API const char *lxt_error(lxt_terminal *t);
+
+LXT_API int lxt_size(lxt_terminal *t, int *cols, int *rows);
+
+/* An LXT_COLOR_MODE_*, or an error */
+LXT_API int lxt_color_mode(lxt_terminal *t);
+
+/* Flush hands over a frame, cells[y*cols + x]: it never waits on the terminal, and
+ * the cells are the caller's again once it returns. A frame of another size than
+ * the terminal's is dropped. */
+LXT_API int lxt_flush(lxt_terminal *t, const lxt_cell *cells, int cols, int rows);
+
+/* The next frame clears the screen and draws every cell */
+LXT_API int lxt_sync(lxt_terminal *t);
+
+/* Fills the screen with rgb, 0xRRGGBB */
+LXT_API int lxt_clear(lxt_terminal *t, uint32_t rgb);
+
+LXT_API int lxt_show_cursor(lxt_terminal *t, int visible);
+LXT_API int lxt_move_cursor(lxt_terminal *t, int x, int y);
+
+/* How long the write in flight has waited on the terminal, in nanoseconds */
+LXT_API int64_t lxt_blocked_ns(lxt_terminal *t);
+
+/* Poll moves up to cap events into out and returns how many: waiting up to
+ * timeout_ns for the first, forever when negative, not at all when zero. It
+ * returns 0 on a timeout or after lxt_wake. One thread polls a handle. */
+LXT_API int lxt_poll(lxt_terminal *t, lxt_event *out, int cap, int64_t timeout_ns);
+
+/* Wake has the poll waiting on t return 0, or the next one if none waits */
+LXT_API int lxt_wake(lxt_terminal *t);
+
+/* A descriptor readable while events wait, for epoll, kqueue or a loop's own
+ * watch; a manual-reset event HANDLE on Windows. Owned by t. */
+LXT_API intptr_t lxt_ready(lxt_terminal *t);
+
+/* Calls fn(ctx, cols, rows) on each size change, a NULL fn none; once it returns,
+ * no call to an earlier fn runs. fn must not wait on t's events, nor set the hook,
+ * finish or free t. */
+LXT_API int lxt_on_resize(lxt_terminal *t, lxt_resize_fn fn, void *ctx);
+
+/* mode is LXT_MOUSE_MODE_* bits */
+LXT_API int lxt_set_mouse(lxt_terminal *t, int mode);
+LXT_API int lxt_set_paste(lxt_terminal *t, int on);
+LXT_API int lxt_set_focus(lxt_terminal *t, int on);
+
+/* Asks for keys at report (LXT_KEY_REPORT_*) from the first of allow's
+ * LXT_KEY_SOURCE_* the terminal has; an LXT_EVENT_KEY_REPORT answers */
+LXT_API int lxt_set_key_report(lxt_terminal *t, int report, int allow);
+
+/* Gives the screen back as Ctrl+Z does, until the shell continues the process */
+LXT_API int lxt_suspend(lxt_terminal *t);
+
+/* The rune a cell draws for r: r itself, or a space or U+FFFD in its place;
+ * LXT_EFORK in a forked child */
+LXT_API int32_t lxt_cell_rune(int32_t r);
+
+/* Restores the controlling terminal from a crash path, where lxt_fini cannot run */
+LXT_API void lxt_emergency_reset(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

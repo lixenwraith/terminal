@@ -82,6 +82,43 @@ techniques, a bullet each. Delete a note the code has since made impossible.
 - `performance.now()` resolves 0.1 ms on a page that is not cross-origin
   isolated: time a loop of calls, not one.
 
+## The C ABI
+
+- `go build -buildmode=c-shared -o X` writes cgo's own header beside `X`, named
+  after it (`lxt.dll` gives `lxt.h`): never build into a directory holding
+  `capi/lxt.h`.
+- The C side is compiled into the package: a C file in `capi/` outside
+  `testdata/` is part of the library. `entry.c` needs a constant of the generated
+  block, so a fresh block is seeded with `#define LXT_COLOR_MODE_NONE 3` before
+  `-update` runs once.
+- A child forked by a program that loaded the library gets `LXT_EFORK` from
+  every call, a test's too: `testdata/pty.c` runs itself again after `forkpty`.
+  A test program calls `setsid()` first, so it has no terminal whoever runs it.
+- Go's `c-shared` sets no SONAME and no macOS install name; `release.sh` passes
+  them to the linker, as `install_name_tool` would void an arm64 signature.
+- The glibc 2.28 build is checked as CI makes it: `dockerd &` starts in a cloud
+  session, and `docker run` of `quay.io/pypa/manylinux_2_28_x86_64` with the
+  host's `GOROOT` and module cache mounted and `GOPROXY=off` runs `release.sh`.
+- Windows is checked from Linux: MinGW (`gcc-mingw-w64-x86-64`) builds the DLL,
+  the archive and the tests, and Wine runs them (`/usr/lib/wine/wine64`, a
+  `WINEPREFIX` of its own made by `wineboot -i`); Rust's `x86_64-pc-windows-gnu`
+  target links the archive. Nothing here links MSVC's way.
+- zig (`pip install ziglang`, `python3 -m ziglang cc -target aarch64-macos` or
+  `x86_64-freebsd`) builds the archive for macOS and FreeBSD and links the tests
+  against it; its macOS headers have no `<util.h>`, so the pty test compiles only
+  on a Mac.
+- What CI met that no local run did: `go build` of a command stamps VCS data
+  with git, which refuses a checkout another user owns, as in a container job
+  (exit 128): the library's builds pass `-buildvcs=false`. A Windows checkout
+  turns LF to CRLF, which `capi/.gitattributes` forbids, since the generated files
+  are compared byte for byte. Go on Windows takes a `go.work`'s absolute paths in
+  Windows form alone, backslashes and all, or calls the module outside its root.
+  macOS's linker takes `liblxt.dylib` over `liblxt.a` in one directory, so the
+  Rust build links a copy of the archive alone.
+- pkg builds a FreeBSD major's packages on its oldest supported release, and a
+  binary that links libc (cargo) needs that release's: on a VM of an older one it
+  fails with `version FBSD_1.9 ... not found`.
+
 ## The font bake
 
 - Pillow has no switch for hinting, and Hack's hinting puts a horizontal line a

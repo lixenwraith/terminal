@@ -304,9 +304,11 @@ the terminal.
 
 Output is written on a goroutine of its own, so no call waits on the terminal.
 A terminal that stops reading (a hidden tab, a multiplexer client that went
-away, flow control) holds that goroutine in its write; meanwhile `Flush` keeps
-only the newest frame, drawn once the write returns, and control sequences
-(cursor, mouse, paste, `Clear`) queue behind it in call order.
+away, flow control) holds that goroutine in its write. While it has output to
+write, in a write or not yet taken, `Flush` keeps only the newest frame, drawn
+once that output is out, so a program that draws faster than the goroutine runs
+sends no frame it has replaced; control sequences (cursor, mouse, paste,
+`Clear`) queue behind it in call order.
 `Blocked()` reports how long the write in flight has waited, so a caller can
 stop composing frames nobody will see. `Fini` waits up to two seconds for the
 restoring sequences, then restores the termios without them.
@@ -509,7 +511,8 @@ Releases come from the first of these sources a program allows that the
 terminal has:
 
 - `KeySourceConsole`: the kernel console's own keyboard, switched to raw
-  keycodes without root, on a Linux VT or FreeBSD's vt(4). Never over ssh.
+  keycodes without root, on a Linux VT or FreeBSD's vt(4). Never over ssh, nor
+  from a C shared library or archive.
 - `KeySourceProtocol`: the terminal's key event protocol, CSI u with event
   types, asked of the terminal and never guessed from `TERM`. Alacritty 0.13
   and later is the reference; it works over ssh, and not through tmux, screen
@@ -528,6 +531,10 @@ cells on a canvas (WebGL, or 2D without it) and reports keys, text, the pointer
 and its size as the events a terminal would. The page's scripts are in
 [`web/`](web/README.md), with a minimal page any program runs in, how to build
 one, and the script API a page of one's own is written against.
+
+WASI (`GOOS=wasip1`) is no target: it has no terminal to drive, and a browser
+runs the program as `js/wasm`, its frames handed by the Worker to the page's
+script, which draws them, rather than as a module a page calls into.
 
 - `terminal.New()` returns a Terminal whose `Init` opens the page and whose color
   mode is true color whatever was asked; `Init` fails where there is no page, as
@@ -583,3 +590,8 @@ one, and the script API a page of one's own is written against.
   drawn by the raster at the cell's own size (`Raster.SetCell`), so a display at
   125 or 150 % filters nothing on the way. [In a desktop
   window](#in-a-desktop-window) builds it.
+- [`capi`](capi/README.md) — liblxt, the Terminal as a C library for C, C++,
+  Rust and any language with a C FFI, a frame one call over the caller's cells:
+  `lxt.h`, `lxt.hpp` for C++20 and the Rust crates, in a nested module built with
+  cgo, so the root keeps its imports. A release carries it built for Linux,
+  FreeBSD, macOS and Windows.

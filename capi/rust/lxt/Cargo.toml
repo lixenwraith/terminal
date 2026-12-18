@@ -1,0 +1,14 @@
+[package]
+name = "lxt"
+description = "A terminal of cell frames diffed and written without allocation, with keys, mouse and resizes as events, over liblxt"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "lxt"
+
+[dependencies]
+lxt-sys = { path = "../lxt-sys", version = "0.18.0" }

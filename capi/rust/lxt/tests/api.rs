@@ -1,0 +1,123 @@
+// The Terminal over the library, without a terminal of its own where it can have
+// none: layout, errors, the queue's poll and wake, and the resize hook's lifetime
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use lxt::{cell_rune, Attr, Cell, ColorMode, Event, Key, Terminal};
+
+#[test]
+fn a_cell_is_the_c_cell() {
+    assert_eq!(
+        (std::mem::size_of::<Cell>(), std::mem::align_of::<Cell>()),
+        (12, 4)
+    );
+    assert_eq!(std::mem::offset_of!(Cell, attrs), 10);
+    assert_eq!(cell_rune('a'), 'a');
+    assert_eq!(cell_rune('\u{301}'), '\u{FFFD}');
+    assert_eq!((Key::ENTER.0, (Attr::BOLD | Attr::ITALIC).0), (3, 5));
+}
+
+#[test]
+fn a_mode_out_of_range_makes_no_terminal() {
+    assert!(Terminal::new(Some(ColorMode(ColorMode::NONE.0 + 1))).is_err());
+    assert!(Terminal::new(Some(ColorMode::TRUE_COLOR)).is_ok());
+}
+
+// Init needs a terminal; where the test has none, as in CI, it fails and says why
+#[test]
+fn init_without_a_terminal_fails_with_a_reason() {
+    #[cfg(unix)]
+    if std::fs::File::open("/dev/tty").is_ok() {
+        return;
+    }
+    #[cfg(windows)]
+    return;
+    #[allow(unreachable_code)]
+    {
+        let t = Terminal::new(None).unwrap();
+        let err = t.init().unwrap_err();
+        assert!(!err.message.is_empty(), "{err:?}");
+    }
+}
+
+#[test]
+fn a_frame_short_of_its_size_is_refused() {
+    let t = Terminal::new(None).unwrap();
+    let cells = vec![Cell::new(' ', [0; 3], [0; 3], Attr::NONE); 4];
+    assert!(t.flush(&cells, 2, 2).is_ok());
+    assert!(t.flush(&cells, 3, 2).is_err());
+}
+
+#[test]
+fn a_wake_ends_a_poll_and_one_poll_runs_at_a_time() {
+    let t = Arc::new(Terminal::new(None).unwrap());
+    let mut events = Vec::new();
+    assert_eq!(
+        t.poll(&mut events, Some(Duration::from_millis(1))).unwrap(),
+        0
+    );
+
+    let poller = {
+        let t = Arc::clone(&t);
+        std::thread::spawn(move || loop {
+            match t.poll(&mut Vec::new(), None) {
+                Err(e) if e.message.contains("another poll") => std::thread::yield_now(),
+                done => return done,
+            }
+        })
+    };
+    let start = Instant::now();
+    while t.poll(&mut events, Some(Duration::ZERO)).is_ok() {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "the second poll never found the first running"
+        );
+        std::thread::yield_now();
+    }
+    t.wake().unwrap();
+    assert_eq!(poller.join().unwrap().unwrap(), 0);
+    assert!(events.iter().all(|e| *e != Event::Closed));
+    #[cfg(unix)]
+    assert!(t.ready().unwrap() >= 0);
+}
+
+#[test]
+fn a_hook_set_and_cleared_is_dropped_with_the_terminal() {
+    let drops = Arc::new(AtomicUsize::new(0));
+    struct Counted(Arc<AtomicUsize>);
+    impl Drop for Counted {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    let t = Terminal::new(None).unwrap();
+    let first = Counted(Arc::clone(&drops));
+    t.on_resize(move |_, _| {
+        let _ = &first;
+    })
+    .unwrap();
+    let second = Counted(Arc::clone(&drops));
+    t.on_resize(move |_, _| {
+        let _ = &second;
+    })
+    .unwrap();
+    assert_eq!(
+        drops.load(Ordering::SeqCst),
+        1,
+        "the replaced hook is dropped"
+    );
+    t.clear_resize().unwrap();
+    assert_eq!(drops.load(Ordering::SeqCst), 2);
+    let third = Counted(Arc::clone(&drops));
+    t.on_resize(move |_, _| {
+        let _ = &third;
+    })
+    .unwrap();
+    drop(t);
+    assert_eq!(
+        drops.load(Ordering::SeqCst),
+        3,
+        "the Terminal drops its hook"
+    );
+}

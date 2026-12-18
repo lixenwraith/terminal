@@ -3,6 +3,8 @@
 package terminal
 
 import (
+	"os"
+	"syscall"
 	"testing"
 	"time"
 
@@ -46,5 +48,30 @@ func TestUnixReadWaitsForInputOrWake(t *testing.T) {
 	b.Wake()
 	if got, took := read(-1); got != "" || took > time.Second {
 		t.Errorf("woken before the read: %q after %v", got, took)
+	}
+}
+
+// A resize the moment SetResizeHandler returns is reported: the signal is
+// caught before it returns, not once the goroutine it starts runs
+func TestAResizeAsTheHandlerIsSetIsReported(t *testing.T) {
+	b := &unixBackend{}
+	resized := make(chan struct{}, 1)
+	b.SetResizeHandler(func(int, int) {
+		select {
+		case resized <- struct{}{}:
+		default:
+		}
+	})
+	defer func() {
+		close(b.resizeStopCh)
+		<-b.resizeDoneCh
+	}()
+	if err := syscall.Kill(os.Getpid(), syscall.SIGWINCH); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-resized:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a resize as the handler was set went unreported")
 	}
 }

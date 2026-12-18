@@ -1,0 +1,235 @@
+name: C ABI
+
+# liblxt, its headers and the Rust crates over it, built and tested on each tier-1
+# system for every push to main and every pull request; a v* tag drafts a release
+# of the archives, which a person publishes. capi/release.sh does the work on each
+# system, and each job then tests the Rust crates against the archive it packed.
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: capi-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+# Each job asks for what it writes; the token can do nothing else.
+permissions: {}
+
+env:
+  VERSION: ${{ github.ref_type == 'tag' && github.ref_name || 'dev' }}
+
+jobs:
+  linux:
+    name: Linux ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    # manylinux_2_28 builds against glibc 2.28, the oldest the library loads on
+    container: ${{ matrix.image }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+            image: quay.io/pypa/manylinux_2_28_x86_64
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            image: quay.io/pypa/manylinux_2_28_aarch64
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: capi/go.mod
+          cache-dependency-path: capi/go.sum
+
+      - name: Test and pack the library
+        run: capi/release.sh linux-${{ matrix.arch }} "${VERSION#v}"
+
+      - name: Test the Rust crates against the archive
+        run: |
+          set -euo pipefail
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          mkdir -p "$RUNNER_TEMP/lxt"
+          tar -xzf dist/lxt-*.tar.gz -C "$RUNNER_TEMP/lxt"
+          LXT_LIB_DIR=$(echo "$RUNNER_TEMP"/lxt/lxt-*/lib) "$HOME/.cargo/bin/cargo" test --manifest-path capi/rust/Cargo.toml
+
+      - name: Upload the archive
+        uses: actions/upload-artifact@v6
+        with:
+          name: lxt-linux-${{ matrix.arch }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
+  macos:
+    name: macOS arm64
+    runs-on: macos-15
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: capi/go.mod
+          cache-dependency-path: capi/go.sum
+
+      - name: Test and pack the library
+        run: capi/release.sh darwin-arm64 "${VERSION#v}"
+
+      - name: Test the Rust crates against the archive
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/lxt"
+          tar -xzf dist/lxt-*.tar.gz -C "$RUNNER_TEMP/lxt"
+          LXT_LIB_DIR=$(echo "$RUNNER_TEMP"/lxt/lxt-*/lib) cargo test --manifest-path capi/rust/Cargo.toml
+
+      - name: Upload the archive
+        uses: actions/upload-artifact@v6
+        with:
+          name: lxt-darwin-arm64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
+  windows:
+    name: Windows amd64
+    runs-on: windows-2025
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: capi/go.mod
+          cache-dependency-path: capi/go.sum
+
+      # cgo, and the tests' C, need MinGW's gcc ahead of any other on the path
+      - name: Put MinGW first
+        run: |
+          set -euo pipefail
+          for dir in /c/mingw64/bin /c/msys64/mingw64/bin /c/msys64/ucrt64/bin; do
+            if [ -x "$dir/gcc.exe" ]; then
+              cygpath -w "$dir" >>"$GITHUB_PATH"
+              exit 0
+            fi
+          done
+          choco install mingw -y --no-progress
+          cygpath -w /c/ProgramData/mingw64/mingw64/bin >>"$GITHUB_PATH"
+
+      - name: Test and pack the library
+        run: |
+          gcc --version | head -n 1
+          capi/release.sh windows-amd64 "${VERSION#v}"
+
+      # Rust on Windows is MSVC's: it links lxt.dll through lxt.lib, and runs with the DLL on the path
+      - name: Test the Rust crates against the archive
+        run: |
+          set -euo pipefail
+          7z x -bd -o"$RUNNER_TEMP/lxt" dist/lxt-*.zip >/dev/null
+          lib=$(echo "$(cygpath -u "$RUNNER_TEMP")"/lxt/lxt-*/lib)
+          export PATH="$lib:$PATH"
+          LXT_LIB_DIR=$(cygpath -w "$lib") cargo test --manifest-path capi/rust/Cargo.toml
+
+      - name: Upload the archive
+        uses: actions/upload-artifact@v6
+        with:
+          name: lxt-windows-amd64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
+  freebsd:
+    name: FreeBSD amd64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+
+      # pkg builds a major's packages on its oldest supported release, whose libc
+      # its binaries need (cargo's): the VM runs that release
+      - name: Test and pack the library in a FreeBSD VM
+        uses: vmactions/freebsd-vm@v1
+        with:
+          release: '15.1'
+          envs: VERSION
+          usesh: true
+          prepare: pkg install -y go rust
+          run: |
+            set -eu
+            export GOTOOLCHAIN=auto
+            capi/release.sh freebsd-amd64 "${VERSION#v}"
+            mkdir -p /tmp/lxt
+            tar -xzf dist/lxt-*.tar.gz -C /tmp/lxt
+            LXT_LIB_DIR=$(echo /tmp/lxt/lxt-*/lib) cargo test --manifest-path capi/rust/Cargo.toml
+
+      - name: Upload the archive
+        uses: actions/upload-artifact@v6
+        with:
+          name: lxt-freebsd-amd64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: Draft the release
+    needs: [linux, macos, windows, freebsd]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download the archives
+        uses: actions/download-artifact@v7
+        with:
+          pattern: lxt-*
+          merge-multiple: true
+          path: dist
+
+      - name: Sum the archives
+        run: cd dist && sha256sum lxt-* >SHA256SUMS
+
+      # A tag that already has a release gets the archives added to it, as it is
+      - name: Draft the tagged release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+            exit 0
+          fi
+          flags=(--draft --verify-tag)
+          case $GITHUB_REF_NAME in *-*) flags+=(--prerelease) ;; esac
+          notes="Built from ${GITHUB_SHA}. Each lxt archive is liblxt, the module's C ABI, for one system: include/ holds lxt.h and lxt.hpp, lib/ the shared library and the static archive (with lxt.lib on Windows), LICENSES/ what they carry. The Linux ones need glibc 2.28 or later. capi/README.md has the contract; SHA256SUMS covers every archive."
+          gh release create "$GITHUB_REF_NAME" dist/* "${flags[@]}" \
+            --title "terminal $GITHUB_REF_NAME" --notes "$notes"

@@ -21,9 +21,14 @@ sustained 60fps full-screen redraws in cell-based applications.
   its own rules, and terminal takes its tag. One exception is `window/`, a
   module of its own, which adds `ebitengine/purego`, requires the root at its own
   version and is tagged `window/vX.Y.Z` with every release, on the root's commit.
-- The other is `termbench/`, a command in a module of its own that sets the root
+- Another is `termbench/`, a command in a module of its own that sets the root
   against `gdamore/tcell` and Bubble Tea: every release moves its `go.mod` and
   `go.sum` to the root as it moves `window/`'s, and it takes no tag.
+- The last is `capi/`, liblxt, the C ABI: a cgo command in a module of its own,
+  built with `-buildmode=c-shared` and `c-archive`, with the C and C++ headers and
+  the Rust crates over it (`capi/rust/`, which depend on nothing else). It
+  requires the root as `termbench/` does and takes no tag; the release workflow
+  builds it from the checkout. cgo stays out of the root.
 
 ## Commits and PRs
 
@@ -37,8 +42,9 @@ sustained 60fps full-screen redraws in cell-based applications.
 `go build ./...`, `gofmt -l` on changed files, `go test` on the packages the change
 touches, and the cross builds: `GOOS=freebsd GOARCH=amd64`,
 `GOOS=windows GOARCH=amd64` and `GOOS=js GOARCH=wasm` `go build ./...`, every
-package and command building for a browser. The repository has no CI: the gates
-are the only check.
+package and command building for a browser. CI (`.github/workflows/capi.yml`)
+runs `capi/`'s tests on each tier-1 system and nothing else: the gates are the
+check of the rest.
 - A change to the root package runs its browser tests under Node:
   `env -i PATH="$PATH" HOME="$HOME" GOOS=js GOARCH=wasm go test
   -exec="$(go env GOROOT)/lib/wasm/go_js_wasm_exec" -run Page .`
@@ -54,5 +60,11 @@ are the only check.
   or to the root package, runs in `termbench/`: `go build -o /dev/null .`, alone
   and with `GOOS=freebsd GOARCH=amd64` and `GOOS=windows GOARCH=amd64`, under
   such a `go.work` until the root version its `go.mod` names is tagged.
+- `capi/` is outside `./...`. A change to it, or to the root package, runs in
+  `capi/`, under such a `go.work`: `go test ./...`, which checks the files written
+  from the Go package (`-update` rewrites them) and runs C, C++, a loader and a
+  pseudo-terminal against both libraries; and in `capi/rust/` `cargo test`,
+  `cargo fmt --check` and `cargo clippy --all-targets`. `capi/release.sh TARGET`
+  is what CI runs on each system.
 - A change to code a fuzz target reads runs that target a minute
   (`go test -run '^$' -fuzz '^FuzzChangedCells$' -fuzztime=1m`).

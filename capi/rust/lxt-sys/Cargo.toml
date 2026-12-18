@@ -1,0 +1,13 @@
+[package]
+name = "lxt-sys"
+description = "liblxt's calls as lxt.h declares them: the C ABI of the Go module github.com/lixenwraith/terminal"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+links = "lxt"
+build = "build.rs"
+
+[lib]
+name = "lxt_sys"
