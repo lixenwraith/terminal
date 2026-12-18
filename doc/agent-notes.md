@@ -62,6 +62,13 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   returns null gives the 2D painter, and a `MAX_TEXTURE_SIZE` of 256 a full mask.
 - `cmd/example-tui` pulses its focused pane's border, so two screenshots of it
   differ by the phase: compare drawers on a program that stands still.
+- Firefox from Mozilla's tarball is driven by puppeteer-core over WebDriver BiDi
+  (`browser: 'firefox'`); on Ubuntu it needs `libgtk-3-0`, `libdbus-glib-1-2`,
+  `libasound2t64` and `libxtst6`. Headless it has no WebGL and the page draws in
+  2D; with `headless: false` on Xvfb its WebGL is Mesa's.
+- A lost context is played by keeping the canvas's WebGL context as an init
+  script wraps `getContext`, then `WEBGL_lose_context`'s `loseContext` and
+  `restoreContext` from the test.
 
 ## The font bake
 
@@ -103,7 +110,8 @@ techniques, a bullet each. Delete a note the code has since made impossible.
 - The Windows host runs under Wine: `GOOS=windows go test -c -o w.exe .` and
   `wine w.exe -test.v` under an Xvfb, with openbox for a managed window; a
   program is driven with xdotool as on X11. Ubuntu's Wine aborts with `free():
-  invalid pointer` unless `/run/user/<uid>` exists.
+  invalid pointer` unless `/run/user/<uid>` exists. Without `wine32`, `wineboot`
+  reports no `syswow64\rundll32.exe`, and a 64-bit test runs all the same.
 - Wine 9.0 is not Windows where it matters to this host: `WM_MOUSEHWHEEL`
   carries window coordinates; its size loop adds mouse steps to the rectangle
   `WM_SIZING` returned; its virtual keys follow a US table under another X

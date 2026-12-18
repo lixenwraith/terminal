@@ -10,28 +10,36 @@ Priorities: P1 is wanted next, P2 is convenient follow-up, P3 is an idea.
 - Priority: P1
 - Affected files: `web/page.js`, `page_js.go`, `window/`, `android/`
 
-Each host that draws was run in simulation only:
+Each host that draws was run without its real hardware:
 
-- The page: headless Chromium. Not run: Firefox, Safari, iOS (the 4096 px a
-  canvas holds, which `MASK_MOST` rests on, is from memory), a real soft
-  keyboard, a real pinch, an input method's composition, a GPU that loses its
-  context, holds textures under 4096 px or has no `highp` in a fragment shader.
-- The window on X11: Xvfb with Mesa's software GL, through GLES 2, and through
-  desktop OpenGL in a Steam Linux Runtime 4 tree. Not run: a GPU, a vendor's
-  `libOpenGL.so.0`, a window manager (`Maximized`, `Fullscreen`), FreeBSD, a
-  `Scale` above 1 outside its unit test.
-- The window on Windows: Wine 9.0 under Xvfb, and Windows 11 on amd64: its
-  tests, `BenchmarkPresent` and a program in it, a border dragged under Windows'
-  own size loop. Not run: Windows 10, arm64, a DPI change between monitors, an
-  input method, dead keys and left Ctrl+Alt as Windows delivers them, a touch
-  screen, a high-refresh display.
+- The page: headless Chromium, and Firefox on Xvfb, its WebGL Mesa's software
+  GL, a context lost and restored (`WEBGL_lose_context`). Not run: Safari, iOS
+  (the 4096 px a canvas holds, which `MASK_MOST` rests on, is from memory), a
+  real soft keyboard, a real pinch, an input method's composition, a GPU that
+  holds textures under 4096 px or has no `highp` in a fragment shader.
+- The window on X11: Xvfb with Mesa's software GL, through GLES 2 and through
+  desktop OpenGL (glvnd's `libOpenGL.so.0`, a Steam Linux Runtime 4 tree), under
+  openbox: `Maximized`, `Fullscreen`, `Scale` 2 and a zoom across the strikes.
+  Not run: a GPU, a vendor's `libOpenGL.so.0`, FreeBSD.
 - The Android view: its tests. A strike swap under a drawer's own thread needs an
   app on a device.
 
-Closes with one run of `cmd/example-tui`'s page in each browser and on a phone,
-and of a program in the window on a desktop, on FreeBSD and on Windows 10 and
-11 (`go test -v ./...` in `window\` first), zoomed across the strikes; what a
-run finds becomes its own item.
+Closes with one run of `cmd/example-tui`'s page in Safari and on a phone, and of
+a program in the window on a desktop with a GPU and on FreeBSD, zoomed across
+the strikes; what a run finds becomes its own item.
+
+## Run the Windows window on Windows 10 and arm64
+
+- Priority: P3
+- Affected files: `window/window_windows.go`, `window/keys_windows.go`
+
+Run under Wine 9.0 on Xvfb and on Windows 11 on amd64: its tests,
+`BenchmarkPresent` and a program in it, a border dragged under Windows' own size
+loop. Not run: Windows 10, arm64, a DPI change between monitors, an input
+method, dead keys and left Ctrl+Alt as Windows delivers them, a touch screen, a
+high-refresh display. Closes with `go test -v ./...` in `window\` and a program
+zoomed across the strikes on Windows 10 and 11, amd64 and arm64; what a run
+finds becomes its own item.
 
 ## The Windows window's copy is not measured on Windows
 
