@@ -240,10 +240,12 @@ A `Host` is such a screen with its user's input: it also reports its grid
 resizes as `Event`s on a channel, and takes a pointer mode and a key report ask.
 `NewWithHost(h)` makes one a Terminal, so a program written to the interface runs
 on it as it is. `SetMouseMode` becomes the pointer mode and `Clear` a frame of
-blanks; the cursor calls do nothing, a paste is one `EventPaste` whatever the
-paste mode, a focus event of the host's is passed on once `SetFocusMode` asked,
-`Fini` calls the host's `Close` if it has one, and `Suspend` its `Suspend`, which
-a window answers by minimizing.
+blanks; `SetCursorVisible` and `MoveCursor` hand the whole `Cursor` to the host's
+`SetCursor`, a paste is one `EventPaste` whatever the paste mode, a focus event
+of the host's is passed on once `SetFocusMode` asked, `Fini` calls the host's
+`Close` if it has one, and `Suspend` its `Suspend`, which a window answers by
+minimizing. A window, a page and a view draw the cursor as a terminal draws its
+block, the cell under it in reverse video, steady.
 
 `HostKeys` is the key report every host shares: presses until a program asks for
 releases (`Ask`), then each key's press, repeats and release paired by the host's
@@ -252,13 +254,14 @@ and `Lost` as focus leaves. Each ask is answered with an `EventKeyReport`.
 
 `Frames` is the `Surface` of a host whose drawer runs elsewhere, a view's thread
 or a page: `Flush` keeps the newest frame, and `Take` encodes the cells changed
-since the frame the drawer holds: nil when none did, every cell after a resize,
-a `Sync` or a `SetEncoder`. `CellFrame` writes little-endian 32-bit words:
-columns, rows and a count, then for each cell its index, an id for its rune, and
-its colors as ARGB from `CellColors` (reverse, dim and a palette index resolved,
-the terminal's own as light gray on black). `RuneFrame`, the default, has the
-rune `Flush` would draw as the id, for a drawer that keeps glyphs of its own;
-[`glyph`](glyph/README.md) has the encoders of one that paints from a bitmap face.
+since the frame the drawer holds, the cursor's cell reversed (`SetCursor`): nil
+when none did, every cell after a resize, a `Sync` or a `SetEncoder`.
+`CellFrame` writes little-endian 32-bit words: columns, rows and a count, then
+for each cell its index, an id for its rune, and its colors as ARGB from
+`CellColors` (reverse, dim and a palette index resolved, the terminal's own as
+light gray on black). `RuneFrame`, the default, has the rune `Flush` would draw
+as the id, for a drawer that keeps glyphs of its own; [`glyph`](glyph/README.md)
+has the encoders of one that paints from a bitmap face.
 
 ### Rendering pipeline
 

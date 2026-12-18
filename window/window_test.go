@@ -78,6 +78,27 @@ func TestAPixelMapsToTheCellDrawnUnderIt(t *testing.T) {
 	}
 }
 
+// TestTheCursorIsDrawnInTheNextFrame: a cursor set asks for a frame, which draws
+// the cursor's cell with its colors swapped
+func TestTheCursorIsDrawnInTheNextFrame(t *testing.T) {
+	w := newWindow(Config{Font: atlas.Hack(), Cols: 2, Rows: 1, Scale: 1})
+	blank := terminal.Cell{Rune: ' ', Fg: color.RGB{R: 0xff}, Bg: color.RGB{B: 0xff}}
+	w.Flush([]terminal.Cell{blank, blank}, 2, 1)
+	<-w.ready
+	w.rasterize()
+	w.SetCursor(terminal.Cursor{X: 1, Visible: true})
+	select {
+	case <-w.ready:
+	default:
+		t.Fatal("a cursor set asked for no frame")
+	}
+	w.rasterize()
+	cw, _ := w.raster.Cell()
+	if pix := w.raster.Pix(); string(pix[:4]) != "\x00\x00\xff\xff" || string(pix[4*cw:][:4]) != "\xff\x00\x00\xff" {
+		t.Errorf("the cells' first pixels are %v and %v, want blue and then the cursor's red", pix[:4], pix[4*cw:][:4])
+	}
+}
+
 // TestAZoomStepScalesTheWindowsCell: a zoom step scales the cell within the range
 // and never under the font's smallest strike, the grid the window's pixels hold
 // following and the largest strike the cell holds drawing it; a step of 0 puts the

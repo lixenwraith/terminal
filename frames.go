@@ -30,6 +30,7 @@ type Frames struct {
 	since  time.Time // when the oldest frame not taken was flushed
 	out    []byte    // the encoded frame, reused between takes
 	diff   []uint64  // the cells next changes from shown, as ChangedCells marks them
+	cursor Cursor    // drawn in each frame taken
 }
 
 // NewFrames takes frames for a drawer that reads them as encode writes them, nil
@@ -68,6 +69,17 @@ func (f *Frames) Flush(cells []Cell, width, height int) {
 	}
 }
 
+// SetCursor draws c in the frames taken from the next on, the newest frame taken
+// again for it
+func (f *Frames) SetCursor(c Cursor) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if c != f.cursor && !f.fresh {
+		f.fresh, f.since = true, time.Now()
+	}
+	f.cursor = c
+}
+
 // Sync makes the next take every cell
 func (f *Frames) Sync() {
 	f.mu.Lock()
@@ -96,6 +108,9 @@ func (f *Frames) Take() []byte {
 	}
 	whole := f.whole || len(f.shown) != len(f.next)
 	f.fresh, f.whole, f.since = false, false, time.Time{}
+	// The cursor is drawn in next for the take alone, so shown holds it as drawn
+	f.cursor.Reverse(f.next, f.fw, f.fh)
+	defer f.cursor.Reverse(f.next, f.fw, f.fh)
 	var changed []uint64
 	if !whole {
 		f.diff = ChangedCells(f.diff, f.next, f.shown)

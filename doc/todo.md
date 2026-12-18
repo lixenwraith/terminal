@@ -74,18 +74,6 @@ back.
 Closes with both posting `EventFocus` where focus leaves the program, and where
 it comes back.
 
-## A host draws no cursor
-
-- Priority: P2
-- Affected files: `host.go`, `page_js.go`, `web/page.js`, `android/view.go`,
-  `window/window.go`
-
-Over `NewWithHost`, `SetCursorVisible` and `MoveCursor` do nothing, so a program
-that shows the terminal's own cursor has none on a page, in a window or on a
-view. `tui` draws its cursor as a cell and is not affected. Closes with a method
-a host may have, as it may have `Close`, that `hostTerm` hands both calls to,
-and one host drawing the cursor from it.
-
 ## Neovim's terminal confirms key flags it does not act on
 
 - Priority: P3
