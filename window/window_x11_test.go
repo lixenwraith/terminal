@@ -4,6 +4,8 @@ package window
 
 import (
 	"bufio"
+	"bytes"
+	"math/rand/v2"
 	"os"
 	"os/exec"
 	"runtime"
@@ -15,6 +17,7 @@ import (
 	"unsafe"
 
 	"github.com/ebitengine/purego"
+	"github.com/lixenwraith/color"
 	"github.com/lixenwraith/terminal"
 	"github.com/lixenwraith/terminal/atlas"
 )
@@ -357,6 +360,64 @@ func TestTheWindowOpensWithEachGLLibraryThatLoads(t *testing.T) {
 		w.Flush(make([]terminal.Cell, cfg.Cols*cfg.Rows), cfg.Cols, cfg.Rows)
 		w.present()
 		w.release()
+	}
+}
+
+// TestTheWindowShowsTheRastersPixels: whatever rows a frame changed, none, one,
+// some or all, the window draws the raster's frame pixel for pixel, its texture
+// having taken the rows that changed alone
+func TestTheWindowShowsTheRastersPixels(t *testing.T) {
+	xvfb(t)
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	lib, err := purego.Dlopen(loaded.gl.path, purego.RTLD_NOW|purego.RTLD_GLOBAL)
+	if err != nil {
+		t.Skip(err)
+	}
+	var glReadPixels func(x, y, w, h int32, format, kind uint32, pix unsafe.Pointer)
+	purego.RegisterLibFunc(&glReadPixels, lib, "glReadPixels")
+	cfg := Config{Title: "test", Font: atlas.Hack(), Cols: 8, Rows: 6}
+	w := newWindow(cfg)
+	if err := w.open(cfg); err != nil {
+		t.Fatal(err)
+	}
+	defer w.release()
+	rng := rand.New(rand.NewPCG(1, 2))
+	frame := make([]terminal.Cell, cfg.Cols*cfg.Rows)
+	paint := func(i int) {
+		frame[i] = terminal.Cell{Rune: 'a' + rng.Int32N(26), Fg: color.RGB{R: uint8(rng.Uint32()), G: 200},
+			Bg: color.RGB{B: uint8(rng.Uint32())}}
+	}
+	for i := range frame {
+		paint(i)
+	}
+	for k := range 24 {
+		switch k % 4 {
+		case 1:
+			paint(rng.IntN(len(frame)))
+		case 2:
+			for range 3 {
+				paint(rng.IntN(len(frame)))
+			}
+		case 3:
+			for i := range frame {
+				paint(i)
+			}
+		}
+		w.Flush(frame, cfg.Cols, cfg.Rows)
+		w.present()
+		// Drawn again unswapped, as the buffer a swap leaves holds nothing defined
+		pw, ph := w.raster.Bounds()
+		glViewport(0, 0, int32(pw), int32(ph))
+		glDrawArrays(glTriangleStrip, 0, 4)
+		got := make([]byte, pw*ph*4)
+		glReadPixels(0, 0, int32(pw), int32(ph), glRGBA, glUnsignedByte, unsafe.Pointer(&got[0]))
+		want := w.raster.Pix()
+		for y := range ph { // the read's first row is the bottom one
+			if row, wrow := got[(ph-1-y)*pw*4:][:pw*4], want[y*pw*4:][:pw*4]; !bytes.Equal(row, wrow) {
+				t.Fatalf("frame %d: pixel row %d differs from the raster's", k, y)
+			}
+		}
 	}
 }
 

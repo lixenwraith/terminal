@@ -18,6 +18,8 @@ type Raster struct {
 	pix        []byte          // RGBA, cols*cw by rows*ch
 	prev       []terminal.Cell // the frame drawn, so an unchanged cell is skipped
 	diff       []uint64        // the cells a frame changes from prev
+	first      int             // the first row of cells the last Flush drew
+	last       int             // the row after the last it drew, first when it drew none
 	cw, ch     int             // a cell's pixels: the strike's own until SetCell names others
 	masks      []byte          // the glyphs drawn so far, each's coverage of the cell, cw*ch bytes
 	placed     []int32         // by glyph, 1 past where masks holds it: 0 until drawn, -1 when blank
@@ -86,17 +88,32 @@ func (r *Raster) Flush(cells []terminal.Cell, width, height int) {
 		for i, c := range cells {
 			r.draw(i%width, i/width, c)
 		}
-	} else {
-		r.diff = terminal.ChangedCells(r.diff, cells, r.prev)
-		for w, word := range r.diff {
-			for ; word != 0; word &= word - 1 {
-				i := w<<6 | bits.TrailingZeros64(word)
-				r.draw(i%width, i/width, cells[i])
+		r.first, r.last = 0, height
+		r.prev = append(r.prev[:0], cells...)
+		return
+	}
+	r.diff = terminal.ChangedCells(r.diff, cells, r.prev)
+	lo, hi := -1, 0
+	for w, word := range r.diff {
+		for ; word != 0; word &= word - 1 {
+			i := w<<6 | bits.TrailingZeros64(word)
+			if lo < 0 {
+				lo = i
 			}
+			hi = i
+			r.draw(i%width, i/width, cells[i])
 		}
 	}
-	r.prev = append(r.prev[:0], cells...)
+	r.first, r.last = 0, 0
+	if lo >= 0 {
+		r.first, r.last = lo/width, hi/width+1
+		copy(r.prev[r.first*width:r.last*width], cells[r.first*width:r.last*width])
+	}
 }
+
+// Changed is the rows of cells the last Flush drew, from first up to last: all
+// of them when it drew the frame whole, none when first is last
+func (r *Raster) Changed() (first, last int) { return r.first, r.last }
 
 // Frame is the terminal.FrameEncoder of a drawer that shows the raster's pixels:
 // little-endian words cols and rows, then Pix. It draws the cells that differ from

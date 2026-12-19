@@ -34,13 +34,19 @@ func (t *termImpl) writeLoop() {
 }
 
 // drain writes what is queued until nothing is, and draws a frame held while a
-// write was out once that write returns. The write runs without mu, so whoever
-// draws meanwhile finds writeSince set and holds its frame instead of waiting.
+// write was out once that write returns and the pace lets it go; one the pace
+// holds has the writer look again at its deadline, which answers move. The write
+// runs without mu, so whoever draws meanwhile finds writeSince set and holds its
+// frame instead of waiting.
 func (t *termImpl) drain() {
 	t.mu.Lock()
 	for {
 		if len(t.queued) == 0 {
-			t.releaseLocked()
+			if t.pace.state == paceOff || !t.pace.holds(time.Now()) {
+				t.releaseLocked()
+			} else if t.holding {
+				t.paceWakeLocked()
+			}
 		}
 		if len(t.queued) == 0 {
 			break

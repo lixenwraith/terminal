@@ -152,8 +152,12 @@ func BenchmarkPresent(b *testing.B) {
 		{"1908x1080/cell=18x36", Config{Cols: 106, Rows: 30, Cell: 36}},
 		{"3834x2160/cell=18x36", Config{Cols: 213, Rows: 60, Cell: 36}},
 	} {
-		for _, every := range []int{7, 1} {
-			b.Run(fmt.Sprintf("%s/changed=%d%%", shape.name, 100/every), func(b *testing.B) {
+		for _, every := range []int{0, 7, 1} {
+			changed := 0
+			if every > 0 {
+				changed = 100 / every
+			}
+			b.Run(fmt.Sprintf("%s/changed=%d%%", shape.name, changed), func(b *testing.B) {
 				runtime.LockOSThread()
 				defer runtime.UnlockOSThread()
 				cfg := shape.cfg
@@ -175,13 +179,13 @@ func BenchmarkPresent(b *testing.B) {
 }
 
 // gameFrames are two frames where every cell has a glyph and a background, as a
-// game frame does, differing in one cell of every
+// game frame does, differing in one cell of every, in none for 0
 func gameFrames(n, every int) [2][]terminal.Cell {
 	frames := [2][]terminal.Cell{make([]terminal.Cell, n), make([]terminal.Cell, n)}
 	for i := range n {
 		frames[0][i] = terminal.Cell{Rune: rune('!' + i%90), Fg: color.RGB{R: uint8(i), G: 200}, Bg: color.RGB{B: uint8(i / 7)}}
 		frames[1][i] = frames[0][i]
-		if i%every == 0 {
+		if every > 0 && i%every == 0 {
 			frames[1][i].Rune, frames[1][i].Fg = '#', color.RGB{G: uint8(i)}
 		}
 	}

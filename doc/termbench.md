@@ -159,3 +159,24 @@ v0.13.1 also adds the C, C++ and Rust rows. `termbench/REPORT.md` has every
 row as read again at v0.13.2, on an idle VM, three times a row: times, bytes,
 which way of handing frames over suits which scene, and what each library asks
 of the terminal emulator.
+
+v0.19.0 against v0.18.2, one VM of that kind, the two binaries in turn six
+times, pinned, medians of `-runs 7`; benchstat's n=6. A blank cell takes its
+background alone. The game's rows are `-capture` dumps of vif with two bots
+playing (`vif -nw -bot 2`), 1,800 frames, 59 to 60 of every 60 changing. A frame
+in microseconds, and its bytes; a time benchstat found no change in is `~`:
+
+```
+                         before  after   before   after
+plasma 400x120 tc          1372   1313  1,645,000 1,560,000
+plasma 240x66 tc            423      ~    539,700   511,800
+plasma 240x66 256           323      ~     89,130    85,660
+sparse 240x66 tc            146    137     64,580    63,450
+fighter 240x66 tc            38      ~      6,659     6,155
+cave 240x66 tc               52      ~     19,330    14,790
+cave 400x120 tc             129      ~     41,160    31,920
+cave 240x66 256              51     45      8,139     4,338
+```
+
+`text`, `pal256` and `idle` did not move in time; `text` and `idle` send no
+blank in another foreground, so neither in bytes.

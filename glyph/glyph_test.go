@@ -262,6 +262,30 @@ func TestAScaledFrameDrawsTheCellsThatChangedAlone(t *testing.T) {
 	}
 }
 
+// TestARasterReportsTheRowsItDrew: Changed is every row after a frame drawn whole,
+// the rows from the first cell a frame changed to the last one's, and none after a
+// frame that changed nothing; the next frame is diffed against all it drew
+func TestARasterReportsTheRowsItDrew(t *testing.T) {
+	r := NewRaster(parse(t, twoFile).Strike(2))
+	const cols, rows = 3, 4
+	cells := make([]terminal.Cell, cols*rows)
+	for i := range cells {
+		cells[i] = terminal.Cell{Rune: 'x', Fg: color.RGB{R: uint8(i)}}
+	}
+	for _, step := range []struct {
+		change      []int // the cells turned to '"' or back
+		first, last int
+	}{{nil, 0, rows}, {[]int{4, 8}, 1, 3}, {nil, 0, 0}, {[]int{4}, 1, 2}, {[]int{0, 11}, 0, rows}} {
+		for _, i := range step.change {
+			cells[i].Rune ^= 'x' ^ '"'
+		}
+		r.Flush(cells, cols, rows)
+		if first, last := r.Changed(); first != step.first || last != step.last {
+			t.Fatalf("after changing %v, Changed is %d, %d, want %d, %d", step.change, first, last, step.first, step.last)
+		}
+	}
+}
+
 // BenchmarkRasterFlush draws a 120x40 frame of a 12x24 strike of 300 glyphs, of
 // which 15 % of the cells changed, at the strike's own size and scaled to a cell
 // half as large again

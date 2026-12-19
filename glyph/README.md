@@ -98,4 +98,5 @@ Each glyph is scaled once to its coverage of the cell, the share of each pixel
 its set pixels lie over, in 64 shades, and a changed cell is its two colors
 mixed by it: the strike's own size is its pixels, a whole multiple of it exact
 blocks, and a stem keeps one weight wherever it falls. The raster holds one such
-mask a glyph drawn, for the one size it draws.
+mask a glyph drawn, for the one size it draws. `Raster.Changed` is the rows of
+cells the last `Flush` drew, so a host takes those rows of its pixels alone.

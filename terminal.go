@@ -182,6 +182,13 @@ type termImpl struct {
 	wake       chan struct{}
 	quit       chan struct{}
 	writerDone chan struct{}
+
+	// Frames paced by the terminal's answers, where it can be asked; answered
+	// signals each answer, and paceTimer wakes the writer to give up on a
+	// terminal that stopped answering. Guarded by mu.
+	pace      pace
+	answered  chan struct{}
+	paceTimer *time.Timer
 }
 
 // finiDrainTimeout bounds how long Fini waits for the terminal to take what is
@@ -220,6 +227,7 @@ func newTerm(b Backend, c ColorMode) *termImpl {
 		resizeCh:    make(chan ResizeEvent, 1),
 		wake:        make(chan struct{}, 1),
 		drained:     make(chan struct{}, 1),
+		answered:    make(chan struct{}, 1),
 		quit:        make(chan struct{}),
 		writerDone:  make(chan struct{}),
 	}
@@ -248,6 +256,7 @@ func (t *termImpl) Init() error {
 	t.input = newInputReader(t.backend)
 	t.input.sources = backendKeySources(t.backend)
 	t.input.write = t.keyWrite
+	t.input.status = t.paceAnswer
 	if t.input.console = backendConsole(t.backend); t.input.console != nil {
 		t.input.keysRaw, t.input.keysCooked = t.keysRaw, t.keysCooked
 	}
@@ -269,6 +278,12 @@ func (t *termImpl) Init() error {
 	}
 
 	t.output.clear(color.RGB{}, AttrBgDefault)
+	// The probe: a terminal that answers it has its frames paced. A console is
+	// local, and answers there would read as keys while its keyboard is raw.
+	if t.input.sources&KeySourceProtocol != 0 && t.input.console == nil {
+		t.pace.start(time.Now())
+		o.buf = append(o.buf, csiStatus...)
+	}
 	t.sendLocked()
 
 	t.input.start()
@@ -321,6 +336,7 @@ func (t *termImpl) Suspend() error {
 	o.buf = append(o.buf, csiSGR0...)
 	t.sendLocked()
 	t.idleLocked(finiDrainTimeout)
+	t.paceSettleLocked()
 	t.mu.Unlock()
 
 	err := s.suspend()
@@ -362,6 +378,9 @@ func (t *termImpl) Fini() {
 	}
 	t.finalized = true
 	t.holding = false // a frame not yet drawn is not drawn over the restored screen
+	if t.paceTimer != nil {
+		t.paceTimer.Stop()
+	}
 	o := t.output
 
 	// Disable mouse before other cleanup
@@ -384,6 +403,9 @@ func (t *termImpl) Fini() {
 		keyProtoPushed.Store(false)
 	}
 	t.setFocusLocked(false, false)
+	t.sendLocked()
+	// Answers to requests out are read here rather than typed into the shell
+	t.paceSettleLocked()
 	t.mu.Unlock()
 
 	// Stop handlers; the reader may be waiting on mu to write, and finds Fini begun
@@ -435,9 +457,13 @@ func (t *termImpl) Flush(cells []Cell, width, height int) {
 		return
 	}
 
-	if t.writeSince.Load() != 0 || len(t.queued) > 0 {
+	paced := t.pace.state != paceOff && t.pace.holds(time.Now())
+	if t.writeSince.Load() != 0 || len(t.queued) > 0 || paced {
 		t.held = append(t.held[:0], cells[:min(len(cells), width*height)]...)
 		t.heldW, t.heldH, t.holding = width, height, true
+		if paced {
+			t.paceWakeLocked()
+		}
 		return
 	}
 	// A frame is a whole screen, so one rendered now supersedes any held
@@ -453,7 +479,21 @@ func (t *termImpl) renderLocked(cells []Cell, width, height int) {
 		return
 	}
 
+	if t.pace.state == paceOff {
+		t.output.flush(cells, width, height)
+		t.sendLocked()
+		return
+	}
+	now := time.Now()
+	if t.pace.reprobes() {
+		t.pace.probe(now)
+		t.output.buf = append(t.output.buf, csiStatus...)
+	}
+	n := len(t.output.buf)
 	t.output.flush(cells, width, height)
+	if n := len(t.output.buf) - n; n > 0 && t.pace.request(now, n) {
+		t.output.buf = append(t.output.buf, csiStatus...)
+	}
 	t.sendLocked()
 }
 

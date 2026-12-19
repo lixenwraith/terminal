@@ -83,6 +83,7 @@ type inputReader struct {
 	sources KeySource
 	asks    chan keyAsk
 	write   func(seq []byte, pushed, focus bool) bool
+	status  func() // takes a status report, the answer to a frame's request
 
 	// The console the backend runs on, nil for none, and how the reader
 	// switches its keyboard raw, and back
@@ -551,6 +552,12 @@ func (r *inputReader) parseCSI(data []byte) (int, Event) {
 		// The protocol's flags in force, answering a query
 		if v, ok := parseKeyParams(data[3 : n-1]); ok {
 			r.protoReply(int(max(v[0][0], 0)))
+		}
+		return n, Event{Type: EventKey, Key: KeyNone}
+	case n == 4 && data[3] == 'n' && (data[2] == '0' || data[2] == '3'):
+		// A status report: the terminal took the frame that asked for it
+		if r.status != nil {
+			r.status()
 		}
 		return n, Event{Type: EventKey, Key: KeyNone}
 	case data[2] == '?' && data[n-1] == 'c':
