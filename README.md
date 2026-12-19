@@ -422,7 +422,10 @@ does nothing.
 
 `color.RGBTo256` maps any `RGB` to the xterm-256 cube or ramp entry nearest it
 in CIELAB, through a 6-bit-quantized table (256 KB) built into the binary: each
-cell's conversion is a single array load, and a start builds nothing.
+cell's conversion is a single array load, and a start builds nothing. A browser
+build, which draws in truecolor, carries no table, nor one built with
+`-tags color_nolut256`: there a conversion searches the palette, microseconds a
+call.
 Applications targeting 256-color terminals can render in RGB throughout;
 degradation is automatic.
 
