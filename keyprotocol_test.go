@@ -144,7 +144,7 @@ type fakeKeyTerm struct {
 	stack       []int
 }
 
-var keyRequest = regexp.MustCompile(`\x1b\[(\?u|>(\d*)u|<u|c)`)
+var keyRequest = regexp.MustCompile(`\x1b\[(\?u|>(\d*)u|<u|c|5n)`)
 
 func (f *fakeKeyTerm) keySources() KeySource { return KeySourceProtocol }
 
@@ -157,6 +157,8 @@ func (f *fakeKeyTerm) Write(p []byte) error {
 		case f.silent:
 		case req == "c":
 			f.chunks = append(f.chunks, "\x1b[?62;22c")
+		case req == "5n":
+			f.chunks = append(f.chunks, "\x1b[0n")
 		case !f.has:
 		case req == "?u":
 			flags := 0

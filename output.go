@@ -28,8 +28,8 @@ type outputBuffer struct {
 
 	diff []uint64 // a row's changed cells, as ChangedCells marks them
 
-	// Style state for coalescing, and lastKey, the styleKey of the cell it was
-	// last given: a cell in that style needs no SGR
+	// Style state for coalescing, the pen, and lastKey, the styleKey of a cell
+	// in the pen's style: such a cell needs no SGR
 	lastFg    color.RGB
 	lastBg    color.RGB
 	lastAttr  Attr
@@ -255,8 +255,12 @@ func (o *outputBuffer) span(b []byte, row []Cell, m []uint64, x, end, y int) []b
 		for ; x < segEnd; x++ {
 			if k := styleKey(rw, x); !o.lastValid || k != o.lastKey {
 				c := &row[x]
-				b = o.appendStyle(b, c.Fg, c.Bg, c.Attrs)
-				o.lastKey = k
+				if o.lastValid && blank(c) && o.lastAttr&blankMarks == 0 {
+					b = o.appendBackground(b, c.Bg, c.Attrs)
+				} else {
+					b = o.appendStyle(b, c.Fg, c.Bg, c.Attrs)
+					o.lastKey = k
+				}
 			}
 			if r := row[x].Rune; r >= ' ' && r < 0x7f {
 				b = append(b, byte(r))
@@ -447,6 +451,34 @@ func (o *outputBuffer) appendStyle(b []byte, fg, bg color.RGB, attr Attr) []byte
 	o.lastAttr = attr
 	o.lastValid = true
 	return append(b, 'm')
+}
+
+// blankMarks are the attributes a blank cell shows; with none it shows its
+// background alone
+const blankMarks = AttrUnderline | AttrReverse
+
+// blank reports whether c draws its background alone: a space or no rune, and
+// no attribute that marks a blank
+func blank(c *Cell) bool { return c.Rune&^' ' == 0 && c.Attrs&blankMarks == 0 }
+
+// appendBackground gives the pen a blank cell's background, its foreground and
+// attributes kept, as the blank shows neither. Caller has checked that the pen
+// is valid and marks no blank.
+func (o *outputBuffer) appendBackground(b []byte, bg color.RGB, attr Attr) []byte {
+	if o.colorMode == ColorModeNone {
+		return b
+	}
+	if o.colorMode != ColorModeTrueColor && attr&AttrBgColor == 0 {
+		bg, attr = o.reduced(bg), attr|AttrBg256
+	}
+	if bg != o.lastBg || attr&AttrBgColor != o.lastAttr&AttrBgColor {
+		b = append(o.appendColor(append(b, csi...), bg, attr, 40, false), 'm')
+		o.lastBg, o.lastAttr = bg, o.lastAttr&^AttrBgColor|attr&AttrBgColor
+	}
+	// The pen as a cell: one in its style needs no SGR
+	pen := [1]Cell{{Fg: o.lastFg, Bg: o.lastBg, Attrs: o.lastAttr}}
+	o.lastKey = styleKey(cellWords(pen[:]), 0)
+	return b
 }
 
 // reduced is c as the palette index the mode draws it by, in R

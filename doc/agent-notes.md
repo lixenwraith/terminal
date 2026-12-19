@@ -220,6 +220,14 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   each, and read the minimum.
 - A sub-benchmark's name is split at each `/`, and so is `-bench`: `-bench
   'Present/.*/cell=18x36'`, not `'Present/.*18x36'`.
+- v0.19.0 against v0.18.2, Xvfb with llvmpipe on two threads, the two builds and
+  a second copy of the old one in turn nine times, the copy finding no change: a
+  frame that changed nothing (`BenchmarkPresent`'s `changed=0%`) took 12.7 ms at
+  1080p and 50.7 at 4K, and takes 0.18 and 0.46. Rows that change cells in every
+  row did not move; frames of vif with two bots playing, which change most rows,
+  took the same or up to 8.5 % less: llvmpipe's cost is the draw. One order of
+  builds with a load on the other cores found +7 to +14 % in rows the change
+  cannot reach: rotate the order and keep the control.
 - Two agents on one machine collide on a hard-coded X display number: start
   Xvfb only where `/tmp/.X11-unix/XN` does not exist. `pkill -f name` also kills
   the shell whose command line names it: `pkill -x`.

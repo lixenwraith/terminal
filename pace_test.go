@@ -1,0 +1,389 @@
+package terminal
+
+import (
+	"bytes"
+	"math"
+	"math/rand/v2"
+	"strings"
+	"testing"
+	"time"
+)
+
+// paceAt is the time ms milliseconds past a fixed start
+func paceAt(ms float64) time.Time {
+	return time.Unix(1_000_000, 0).Add(time.Duration(ms * float64(time.Millisecond)))
+}
+
+func msOf(d time.Duration) float64 { return float64(d) / float64(time.Millisecond) }
+
+// A frame past the first waits for the probe's answer
+func TestFramesPastTheFirstWaitForTheProbesAnswer(t *testing.T) {
+	var p pace
+	p.start(paceAt(0))
+	if p.holds(paceAt(1)) {
+		t.Fatal("the first frame waited for the probe")
+	}
+	if !p.request(paceAt(1), 100) {
+		t.Fatal("the first frame went without a request")
+	}
+	if !p.holds(paceAt(2)) {
+		t.Fatal("a second frame went before the probe was answered")
+	}
+	p.answer(paceAt(50))
+	if p.holds(paceAt(51)) {
+		t.Fatal("a frame waited once the probe was answered")
+	}
+}
+
+// A probe unanswered for paceDead turns pacing off: frames stop waiting and asking
+func TestAProbeUnansweredForPaceDeadTurnsPacingOff(t *testing.T) {
+	var p pace
+	p.start(paceAt(0))
+	p.request(paceAt(1), 100)
+	if !p.holds(paceAt(msOf(paceDead) - 1)) {
+		t.Fatal("stopped waiting before paceDead")
+	}
+	if p.holds(paceAt(msOf(paceDead) + 1)) {
+		t.Fatal("waited past paceDead")
+	}
+	if p.request(paceAt(msOf(paceDead)+2), 100) || p.state != paceOff {
+		t.Fatal("asked again once the probe went unanswered")
+	}
+}
+
+// A frame goes while the bytes out are fewer than a round trip's at the rate seen,
+// and paceNear's more while answers come near and none is late, plus the last frame's
+func TestTheBytesOutStayUnderARoundTripsAtTheRateSeen(t *testing.T) {
+	const least, rate, last = 100 * time.Millisecond, 100_000.0, 1000
+	limit := func(room time.Duration) int { return int(math.Ceil(rate*room.Seconds() + last)) }
+	for _, c := range []struct {
+		name  string
+		slow  bool
+		age   time.Duration // the oldest request's
+		limit int
+	}{
+		{"answers near", false, least, limit(least + paceNear)},
+		{"answers slow", true, least, limit(least)},
+		{"the oldest late", false, least + paceNear + time.Millisecond, limit(least)},
+	} {
+		for _, flight := range []int{c.limit - 1, c.limit} {
+			p := pace{state: paceOn, least: least, rate: [2]float64{0, rate}, last: last, slow: c.slow, heard: paceAt(0)}
+			p.push(paceAt(0), flight, false)
+			if got, want := p.holds(paceAt(msOf(c.age))), flight >= c.limit; got != want {
+				t.Errorf("%s, %d bytes out of %d: holds %v", c.name, flight, c.limit, got)
+			}
+		}
+	}
+}
+
+// The rate seen never runs ahead of the link, and frames sent as the pace allows
+// keep a link they fill busy, so the rate seen comes near it
+func TestTheRateSeenNeverRunsAheadOfTheLink(t *testing.T) {
+	rng := rand.New(rand.NewPCG(7, 11))
+	for trial := range 40 {
+		link := 20e3 + rng.Float64()*20e6 // bytes a second
+		rtt := time.Duration(1+rng.IntN(300)) * time.Millisecond
+		var (
+			p       pace
+			answers []time.Time
+			end     = paceAt(0) // when the link has carried what it was given
+		)
+		send := func(at time.Time, n int, asked bool) {
+			if at.After(end) {
+				end = at
+			}
+			end = end.Add(time.Duration(float64(n) / link * float64(time.Second)))
+			if asked {
+				answers = append(answers, end.Add(rtt))
+			}
+		}
+		take := func(until time.Time) {
+			for len(answers) > 0 && !answers[0].After(until) {
+				p.answer(answers[0])
+				answers = answers[1:]
+				if r := max(p.rate[0], p.rate[1]); r > link*1.0001 {
+					t.Fatalf("trial %d: a rate of %.0f seen on a link of %.0f", trial, r, link)
+				}
+			}
+		}
+		p.start(paceAt(0))
+		send(paceAt(0), len(csiStatus), true)
+		now := paceAt(0)
+		for i := range 3000 {
+			n := 100 + rng.IntN(int(link/20))
+			gap := time.Duration(rng.IntN(20)) * time.Millisecond
+			if i/500%2 == 0 { // frames offered at 4 times what the link carries
+				gap = time.Duration(float64(n) / link / 4 * float64(time.Second))
+			}
+			now = now.Add(gap)
+			take(now)
+			if p.holds(now) {
+				continue
+			}
+			if p.reprobes() {
+				p.probe(now)
+				send(now, len(csiStatus), true)
+			}
+			asked := p.request(now, n)
+			if asked {
+				n += len(csiStatus)
+			}
+			send(now, n, asked)
+		}
+		take(end.Add(rtt))
+		if r := max(p.rate[0], p.rate[1]); r < link*0.9 {
+			t.Fatalf("trial %d: a rate of %.0f seen on a link of %.0f it filled", trial, r, link)
+		}
+	}
+}
+
+// A queue that stands a whole period, no answer coming within paceNear of the
+// least delay, drains: frames wait for every answer, and the next goes after a
+// probe whose delay becomes the least
+func TestAQueueStandingAPeriodDrainsForAProbe(t *testing.T) {
+	var p pace
+	p.start(paceAt(0))
+	p.answer(paceAt(50))
+	at := 50.0
+	for !p.drain {
+		if at > 50+msOf(pacePeriod)+1000 {
+			t.Fatal("a queue standing a period did not drain")
+		}
+		p.request(paceAt(at), 1000)
+		at += msOf(paceNear) + 100
+		p.answer(paceAt(at))
+	}
+	if at <= 50+msOf(pacePeriod) {
+		t.Fatalf("drained at %.0fms, within a period of the last near answer", at)
+	}
+	p.request(paceAt(at), 1000)
+	if !p.holds(paceAt(at+1)) || p.reprobes() {
+		t.Fatal("a frame went in a drain with a frame out")
+	}
+	p.answer(paceAt(at + 300))
+	if !p.reprobes() || p.holds(paceAt(at+301)) {
+		t.Fatal("no probe once every frame was answered")
+	}
+	p.probe(paceAt(at + 301))
+	p.answer(paceAt(at + 381))
+	if p.least != 80*time.Millisecond {
+		t.Fatalf("the least delay is %v after a probe's of 80ms", p.least)
+	}
+}
+
+// A probe's answer, the round trip alone, says nothing of how frames come back
+func TestAProbesAnswerLeavesFramesSlow(t *testing.T) {
+	p := pace{state: paceOn, least: 100 * time.Millisecond, slow: true, near: paceAt(0), period: paceAt(0), heard: paceAt(0)}
+	p.probe(paceAt(10))
+	p.answer(paceAt(110))
+	if !p.slow {
+		t.Fatal("a probe's answer counted as a frame's")
+	}
+}
+
+// No frame waits past the deadline: paceDead after the later of the oldest
+// request's going and the last answer, and the time its bytes take at the rate
+// seen, up to 4 paceDead
+func TestNoFrameWaitsPastTheDeadline(t *testing.T) {
+	for _, c := range []struct {
+		bytes     int
+		heard, at float64 // the last answer, and the oldest request's going
+		deadline  time.Duration
+	}{
+		{3000, 0, 10, 10*time.Millisecond + paceDead + 3*time.Second},
+		{3000, 500, 10, 500*time.Millisecond + paceDead + 3*time.Second},
+		{1_000_000, 0, 10, 10*time.Millisecond + 5*paceDead},
+	} {
+		p := pace{state: paceOn, least: 100 * time.Millisecond, rate: [2]float64{1000, 0}, slow: true, heard: paceAt(c.heard)}
+		p.push(paceAt(c.at), c.bytes, false)
+		if !p.holds(paceAt(msOf(c.deadline) - 1)) {
+			t.Errorf("%+v: stopped waiting before %v", c, c.deadline)
+		}
+		if p.holds(paceAt(msOf(c.deadline) + 1)) {
+			t.Errorf("%+v: waited past %v", c, c.deadline)
+		}
+	}
+}
+
+// answerBackend is a terminal that can be asked: it answers each status request
+// written to it when answer is called
+type answerBackend struct {
+	fakeBackend
+	asked, given int
+}
+
+func (a *answerBackend) keySources() KeySource { return KeySourceProtocol }
+
+func (a *answerBackend) Write(p []byte) error {
+	a.fakeBackend.Write(p)
+	a.mu.Lock()
+	a.asked += bytes.Count(p, csiStatus)
+	a.mu.Unlock()
+	return nil
+}
+
+func (a *answerBackend) answer() {
+	a.mu.Lock()
+	a.chunks, a.given = append(a.chunks, "\x1b[0n"), a.given+1
+	a.mu.Unlock()
+	a.Wake()
+}
+
+func (a *answerBackend) count() (asked, given, unread int) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.asked, a.given, len(a.chunks)
+}
+
+func (a *answerBackend) asks(n int) func() bool {
+	return func() bool { k, _, _ := a.count(); return k == n }
+}
+
+// A terminal that answers is probed at Init, and a frame past the first waits for
+// that answer, the newest of those held going once it comes
+func TestATerminalIsProbedAndItsAnswerAwaited(t *testing.T) {
+	a := &answerBackend{}
+	term := newTerm(a, ColorMode256)
+	if err := term.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer term.Fini()
+	waitFor(t, "the probe", a.asks(1))
+	term.Flush([]Cell{{Rune: 'a'}}, 1, 1)
+	waitFor(t, "the first frame, asking", a.asks(2))
+	term.Flush([]Cell{{Rune: 'b'}}, 1, 1)
+	term.Flush([]Cell{{Rune: 'c'}}, 1, 1)
+	time.Sleep(20 * time.Millisecond)
+	if got := a.written(); strings.ContainsAny(got, "bc") {
+		t.Fatalf("wrote %q before the probe was answered", got)
+	}
+	a.answer()
+	waitFor(t, "the held frame", func() bool { return strings.Contains(a.written(), "c") })
+	if got := a.written(); strings.Contains(got, "b") {
+		t.Fatalf("wrote %q; want the newest held frame alone", got)
+	}
+	a.answer()
+	a.answer()
+}
+
+// A console is not paced: no request is written to it
+func TestAConsoleIsNotPaced(t *testing.T) {
+	f := &fakeConsole{}
+	term := newTerm(f, ColorMode256)
+	if err := term.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer term.Fini()
+	for _, r := range "ab" {
+		term.Flush([]Cell{{Rune: r}}, 1, 1)
+		waitFor(t, "a frame", func() bool { return strings.ContainsRune(f.written(), r) })
+	}
+	if got := f.written(); strings.Contains(got, string(csiStatus)) {
+		t.Fatalf("wrote %q to a console", got)
+	}
+}
+
+// A status report is the pace's: none reaches the program as an event
+func TestAnswersNeverReachTheProgram(t *testing.T) {
+	a := &answerBackend{}
+	term := newTerm(a, ColorMode256)
+	if err := term.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer term.Fini()
+	term.Flush([]Cell{{Rune: 'a'}}, 1, 1)
+	waitFor(t, "the first frame, asking", a.asks(2))
+	a.answer()
+	a.answer()
+	waitFor(t, "the answers to be read", func() bool { _, _, unread := a.count(); return unread == 0 })
+	select {
+	case ev := <-term.input.events():
+		t.Fatalf("an answer reached the program as %+v", ev)
+	case <-time.After(20 * time.Millisecond):
+	}
+}
+
+// A terminal that never answers holds a frame past the first until paceDead after
+// the probe, and is asked no more: frames then go as drawn
+func TestATerminalThatNeverAnswersIsWaitedOnOnce(t *testing.T) {
+	t.Parallel()
+	a := &answerBackend{}
+	term := newTerm(a, ColorMode256)
+	start := time.Now()
+	if err := term.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer term.Fini()
+	term.Flush([]Cell{{Rune: 'a'}}, 1, 1)
+	waitFor(t, "the first frame", func() bool { return strings.Contains(a.written(), "a") })
+	term.Flush([]Cell{{Rune: 'b'}}, 1, 1)
+	for !strings.Contains(a.written(), "b") {
+		if time.Since(start) > paceDead+time.Second {
+			t.Fatalf("a frame held %v for a terminal that never answered", time.Since(start))
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if d := time.Since(start); d < paceDead {
+		t.Fatalf("gave up on the terminal after %v, before paceDead", d)
+	}
+	term.Flush([]Cell{{Rune: 'c'}}, 1, 1)
+	waitFor(t, "a frame as drawn", func() bool { return strings.Contains(a.written(), "c") })
+	if asked, _, _ := a.count(); asked != 2 {
+		t.Fatalf("asked %d times; want the probe and the first frame", asked)
+	}
+}
+
+// A frame the pace holds goes by the deadline though answers that do not free it
+// move the deadline on, and no other frame comes
+func TestAHeldFrameGoesByTheDeadlineAnswersMoved(t *testing.T) {
+	t.Parallel()
+	a := &answerBackend{}
+	term := newTerm(a, ColorMode256)
+	if err := term.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer term.Fini()
+	waitFor(t, "the probe", a.asks(1))
+	a.answer()
+	waitFor(t, "pacing", func() bool { term.mu.Lock(); defer term.mu.Unlock(); return term.pace.state == paceOn })
+	term.mu.Lock()
+	term.pace.rate = [2]float64{1e9, 1e9}
+	term.mu.Unlock()
+	for _, r := range "ab" {
+		term.Flush([]Cell{{Rune: r}}, 1, 1)
+		waitFor(t, "a frame", func() bool { return strings.ContainsRune(a.written(), r) })
+	}
+	term.mu.Lock()
+	term.pace.drain = true
+	term.mu.Unlock()
+	term.Flush([]Cell{{Rune: 'c'}}, 1, 1)
+	time.Sleep(paceDead / 2)
+	a.answer() // a's: b is still out, so c waits on, its deadline moved
+	start := time.Now()
+	for !strings.Contains(a.written(), "c") {
+		if time.Since(start) > paceDead+time.Second {
+			t.Fatalf("a frame held %v past the last answer", time.Since(start))
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if d := time.Since(start); d < paceDead-50*time.Millisecond {
+		t.Fatalf("a frame went %v after an answer that moved its deadline paceDead on", d)
+	}
+}
+
+// Fini and Suspend read the answers to requests still out before the terminal is
+// handed back, so none is typed into the shell
+func TestAnswersOutAreReadBeforeTheTerminalIsHandedBack(t *testing.T) {
+	a := &answerBackend{}
+	term := newTerm(a, ColorMode256)
+	if err := term.Init(); err != nil {
+		t.Fatal(err)
+	}
+	term.Flush([]Cell{{Rune: 'a'}}, 1, 1)
+	waitFor(t, "the first frame, asking", a.asks(2))
+	time.AfterFunc(50*time.Millisecond, func() { a.answer(); a.answer() })
+	term.Fini()
+	if _, given, unread := a.count(); given != 2 || unread != 0 {
+		t.Fatalf("Fini returned with %d of %d answers unread", unread, given)
+	}
+}

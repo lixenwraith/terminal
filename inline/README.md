@@ -61,8 +61,8 @@ warn := inline.Fg(color.Amber).Bold()
 p.Log("%s low disk space", p.Paint("warning:", warn))
 ```
 
-True color terminals get `38;2;R;G;B`; 256-color terminals get `38;5;N` via
-Redmean mapping dynamically handled by the `color` package; 16-color terminals
+True color terminals get `38;2;R;G;B`; 256-color terminals get `38;5;N`, the
+entry nearest in CIELAB from `color`'s table; 16-color terminals
 (`TERM` of `linux`, `cons25*`, `vt` and a digit, `ansi` or `*-16color`,
 whatever `COLORTERM` says) get the nearest ANSI index.
 

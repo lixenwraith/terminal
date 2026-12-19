@@ -240,8 +240,9 @@ func bindSyms(lib uintptr, path string, syms, optional []symbol) error {
 type gpu struct {
 	display, surface, context uintptr
 	texture                   uint32
-	texW, texH                int // the texture's allocated size, 0 before the first frame
-	cw, ch, tw, th            int // a cell's window pixels and its texels
+	texW, texH                int  // the texture's allocated size, 0 before the first frame
+	cw, ch, tw, th            int  // a cell's window pixels and its texels
+	stale                     bool // the cell changed since the last draw
 }
 
 // The quad covers the viewport; the texture's first row is the frame's top row.
@@ -366,23 +367,30 @@ func compile(kind uint32, src string) (uint32, error) {
 	return 0, fmt.Errorf("window: shader: %s", log)
 }
 
-// upload replaces the texture with an RGBA frame, allocating it when the size changed
-func (g *gpu) upload(pix []byte, width, height int) {
+// upload brings the texture to an RGBA frame whose pixel rows from up to to
+// changed, the whole frame where the size changed, which allocates it; false
+// when it took nothing
+func (g *gpu) upload(pix []byte, width, height, from, to int) bool {
 	if width == 0 || height == 0 || len(pix) < width*height*4 {
-		return
+		return false
 	}
 	if width != g.texW || height != g.texH {
 		g.texW, g.texH = width, height
 		glTexImage2D(glTexture2D, 0, glRGBA, int32(width), int32(height), 0, glRGBA, glUnsignedByte, unsafe.Pointer(&pix[0]))
-		return
+		return true
 	}
-	glTexSubImage2D(glTexture2D, 0, 0, 0, int32(width), int32(height), glRGBA, glUnsignedByte, unsafe.Pointer(&pix[0]))
+	if from >= to {
+		return false
+	}
+	glTexSubImage2D(glTexture2D, 0, 0, int32(from), int32(width), int32(to-from), glRGBA, glUnsignedByte,
+		unsafe.Pointer(&pix[from*width*4]))
+	return true
 }
 
 // cell sets the window pixels a cell of tw by th texels is drawn over: a whole
 // multiple keeps each texel a block of whole pixels, and any other is filtered
 func (g *gpu) cell(cw, ch, tw, th int) {
-	g.cw, g.ch, g.tw, g.th = cw, ch, tw, th
+	g.cw, g.ch, g.tw, g.th, g.stale = cw, ch, tw, th, true
 	filter := int32(glLinear)
 	if cw%tw == 0 && ch%th == 0 {
 		filter = glNearest
@@ -393,6 +401,7 @@ func (g *gpu) cell(cw, ch, tw, th int) {
 
 // draw clears the window and draws the frame at its cell's size, centered
 func (g *gpu) draw(winW, winH int) {
+	g.stale = false
 	glViewport(0, 0, int32(winW), int32(winH))
 	glClear(glColorBufferBit)
 	if g.texW > 0 {

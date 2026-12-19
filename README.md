@@ -198,7 +198,7 @@ from the strike's texture, as [`glyph`](glyph/README.md) lays them out. The
   runes, SGR mouse, resize, bracketed paste, focus, and key releases where the
   terminal has them
 - Draws on the terminal itself when stdin or stdout is redirected
-- Perceptual (Redmean) RGB → 256-palette mapping via O(1) LUT, from `color`
+- RGB → 256-palette mapping to the entry nearest in CIELAB, one load, from `color`
 - Panic-safe terminal restoration (`Fini`, `EmergencyReset`)
 - Unix and Windows backends behind a common interface, and the same Terminal
   over a host that draws the cells itself, with a font for it: Hack as bitmaps
@@ -276,7 +276,9 @@ passes it to `Flush`, which diffs it against the frame flushed before:
   bits are drawn, a run of more than three unchanged ones moved over.
 - The cursor moves only where the write position is not contiguous, and SGR
   state (fg, bg, attributes) is carried across cells: a cell in the style of
-  the cell before it costs one compare and sends nothing.
+  the cell before it costs one compare and sends nothing. A blank (a space or
+  no rune, neither underlined nor reversed) shows its background alone, so it
+  takes that alone, the foreground kept for the glyph after it.
 - A frame that writes is sent as one synchronized update (DEC mode 2026, 16
   bytes): a terminal that has the mode (Alacritty 0.13 and later, kitty,
   WezTerm, foot, Ghostty) draws the frame whole, never the rows a read cut it
@@ -312,6 +314,19 @@ sends no frame it has replaced; control sequences (cursor, mouse, paste,
 `Blocked()` reports how long the write in flight has waited, so a caller can
 stop composing frames nobody will see. `Fini` waits up to two seconds for the
 restoring sequences, then restores the termios without them.
+
+Over ssh a write returns once the pty, sshd and TCP take the bytes, megabytes
+before the screen shows them. On a Unix tty other than a console, `Init` sends a
+status request (DSR 5), a probe whose answer times the round trip, and every
+frame ends with one, answered once the terminal took the frame. A frame waits
+while the bytes unanswered reach what the rate answers come at carries in the
+round trip and 150 ms more, plus the last frame's; once answers come later than
+that, in the round trip alone. So a slow link stays busy and holds about a round
+trip of frames, not seconds of them. A queue that stands ten seconds is drained
+once for a fresh probe. A terminal that never answers is waited on once, two
+seconds; one that stops is not waited on past its deadline; `Fini` and `Suspend`
+read the answers still out before handing the terminal back.
+[doc/pacing.md](doc/pacing.md) has why, and what it saves and costs.
 
 Auto-wrap and, where the terminal follows ECMA-48 mode 8 (VTE), its own bidi
 reordering are off during the session: the bottom-right cell is writable
@@ -394,11 +409,11 @@ does nothing.
 
 ### RGB → 256 mapping
 
-`color.RGBTo256` maps any `RGB` to the nearest xterm-256 index using
-perceptually weighted Redmean distance, through a 6-bit-quantized LUT (256KB,
-L2-resident) that color builds on first use. A Terminal in 256-color mode builds
-it in `Init`, so each cell's conversion is a single array load. Applications targeting 256-color terminals can render in RGB
-throughout; degradation is automatic.
+`color.RGBTo256` maps any `RGB` to the xterm-256 cube or ramp entry nearest it
+in CIELAB, through a 6-bit-quantized table (256 KB) built into the binary: each
+cell's conversion is a single array load, and a start builds nothing.
+Applications targeting 256-color terminals can render in RGB throughout;
+degradation is automatic.
 
 Palette helpers: `Cube256(r,g,b)` / `CubeRGB256(idx)` for 6×6×6 cube math,
 `Gray256(step)` for the grayscale ramp, plus named constants (`P256Amber`,
@@ -585,10 +600,11 @@ script, which draws them, rather than as a module a page calls into.
 - `window` — a desktop window as a `Host`, in a nested module,
   `github.com/lixenwraith/terminal/window`, so the root keeps its imports. On
   Linux and FreeBSD EGL shows what `glyph.Raster` drew, through GLES 2 or
-  desktop OpenGL; on Windows GDI copies each frame in its own byte order, a
-  cell that is a whole multiple of its strike stretched to blocks and any other
-  drawn by the raster at the cell's own size (`Raster.SetCell`), so a display at
-  125 or 150 % filters nothing on the way. [In a desktop
+  desktop OpenGL, the texture taking the rows a frame changed and a frame that
+  changed none not drawn again; on Windows GDI copies each frame in its own
+  byte order, a cell that is a whole multiple of its strike stretched to blocks
+  and any other drawn by the raster at the cell's own size (`Raster.SetCell`),
+  so a display at 125 or 150 % filters nothing on the way. [In a desktop
   window](#in-a-desktop-window) builds it.
 - [`capi`](capi/README.md) — liblxt, the Terminal as a C library for C, C++,
   Rust and any language with a C FFI, a frame one call over the caller's cells:

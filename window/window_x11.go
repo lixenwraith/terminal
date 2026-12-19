@@ -232,12 +232,17 @@ func (w *Window) watch(fd int, wake chan<- struct{}) {
 	}
 }
 
-// present draws the newest frame posted
+// present draws the newest frame posted: the pixel rows of the cells it changed
+// go to the texture, and a frame that changed none, at the cell drawn last, is
+// not drawn again
 func (w *Window) present() {
 	w.rasterize()
 	pw, ph := w.raster.Bounds()
-	w.gpu.upload(w.raster.Pix(), pw, ph)
-	w.draw()
+	first, last := w.raster.Changed()
+	_, rh := w.raster.Cell()
+	if w.gpu.upload(w.raster.Pix(), pw, ph, first*rh, last*rh) || w.gpu.stale {
+		w.draw()
+	}
 }
 
 // draw shows the frame last uploaded in the window as it now is

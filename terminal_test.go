@@ -221,25 +221,78 @@ func TestUnchangedFrameWritesNothing(t *testing.T) {
 	}
 }
 
-// Every cell a frame changes is written, wherever in its row it lies and however
-// wide the row: after a flush the screen the terminal holds is the frame
-func TestEveryChangedCellIsWritten(t *testing.T) {
-	rng := rand.New(rand.NewPCG(1, 2))
-	for _, width := range []int{1, 7, 31, 32, 33, 65, 120} {
-		o := newOutputBuffer(ColorModeTrueColor)
-		frame := slices.Repeat([]Cell{{Rune: 'a'}}, width*4)
-		term := &vt{screen: make([]Cell, len(frame)), width: width}
-		for range 200 {
-			for range rng.IntN(len(frame)/2 + 1) {
-				frame[rng.IntN(len(frame))] = Cell{Rune: 'a' + rng.Int32N(4), Fg: color.RGB{G: uint8(rng.IntN(2))},
-					Bg: color.RGB{B: uint8(rng.IntN(2))}, Attrs: AttrBold * Attr(rng.IntN(2))}
+// After each flush the screen shows the frame, in every color mode: each cell's
+// rune, its colors as the mode draws them and its attributes, a blank by its
+// background alone, wherever in its row a change lies and however wide the row.
+// A cell of zero value is the screen as cleared, which no frame draws.
+func FuzzTheScreenShowsEachFrame(f *testing.F) {
+	for _, width := range []uint8{1, 7, 31, 32, 33, 65, 120} {
+		for mode := range uint8(4) {
+			f.Add(width, mode, uint64(width)<<8|uint64(mode))
+		}
+	}
+	runes := []rune{' ', 0, 'a', 'é', '█', '⠿', '─'}
+	colors := []color.RGB{{}, {R: 1, G: 2, B: 3}, {R: 200, G: 10, B: 10}, {R: 9}, {R: 196}}
+	f.Fuzz(func(t *testing.T, width, mode uint8, seed uint64) {
+		w, h, cm := int(width%130)+1, 4, ColorMode(mode%4)
+		rng := rand.New(rand.NewPCG(seed, uint64(width)))
+		cell := func() Cell {
+			for {
+				c := Cell{Rune: runes[rng.IntN(len(runes))], Fg: colors[rng.IntN(len(colors))], Bg: colors[rng.IntN(len(colors))],
+					Attrs: Attr(rng.Uint32()&rng.Uint32()&rng.Uint32()) & (AttrStyle | AttrFgColor | AttrBgColor)}
+				if c != (Cell{}) {
+					return c
+				}
 			}
-			o.flush(frame, width, 4)
+		}
+		frame := make([]Cell, w*h)
+		for i := range frame {
+			frame[i] = cell()
+		}
+		o, term := newOutputBuffer(cm), newVT(w, h)
+		for k := range 60 {
+			for range rng.IntN(len(frame)/2 + 1) {
+				frame[rng.IntN(len(frame))] = cell()
+			}
+			o.flush(frame, w, h)
 			term.play(t, string(o.buf))
 			o.buf = o.buf[:0]
-			if !slices.Equal(term.screen, frame) {
-				t.Fatalf("width %d: the screen is not the frame", width)
+			for i, c := range frame {
+				if got, want := seen(term.screen[i]), seen(shown(c, cm)); got != want {
+					t.Fatalf("mode %d, %d wide, frame %d: cell %d shows %+v, want %+v", cm, w, k, i, got, want)
+				}
 			}
+		}
+	})
+}
+
+// A blank, a space or no rune with no underline or reverse, shows its background
+// alone: on the background the pen holds it costs no SGR, on another that
+// background alone, the pen's foreground kept for the glyph after it; a pen that
+// underlines or reverses is restated as for any cell
+func TestABlankTakesItsBackgroundAlone(t *testing.T) {
+	red, blue, gray := color.RGB{R: 200}, color.RGB{B: 200}, color.RGB{R: 9, G: 9, B: 9}
+	pal := func(r rune, fg, bg uint8) Cell {
+		return Cell{Rune: r, Fg: color.RGB{R: fg}, Bg: color.RGB{R: bg}, Attrs: AttrFg256 | AttrBg256}
+	}
+	for _, c := range []struct {
+		mode  ColorMode
+		cells []Cell
+		want  string
+	}{
+		{ColorModeTrueColor, []Cell{{Rune: 'x', Fg: red, Bg: gray}, {Rune: ' ', Fg: blue, Bg: gray}, {Rune: 'y', Fg: red, Bg: gray}},
+			"\x1b[0;38;2;200;0;0;48;2;9;9;9mx y"},
+		{ColorModeTrueColor, []Cell{{Rune: 'x', Fg: red, Bg: gray}, {Fg: blue, Bg: blue}, {Rune: 'y', Fg: red, Bg: gray}},
+			"\x1b[0;38;2;200;0;0;48;2;9;9;9mx\x1b[48;2;0;0;200m \x1b[48;2;9;9;9my"},
+		{ColorModeTrueColor, []Cell{{Rune: 'x', Fg: red, Bg: gray, Attrs: AttrUnderline}, {Rune: ' ', Fg: blue, Bg: gray}},
+			"\x1b[0;4;38;2;200;0;0;48;2;9;9;9mx\x1b[0;38;2;0;0;200;48;2;9;9;9m "},
+		{ColorMode256, []Cell{pal('x', 196, 236), pal(' ', 21, 236), pal('y', 196, 236)}, "\x1b[0;38;5;196;48;5;236mx y"},
+		{ColorMode16, []Cell{pal('x', 9, 4), pal(' ', 2, 4), pal('y', 9, 4)}, "\x1b[0;91;44mx y"},
+	} {
+		o := newOutputBuffer(c.mode)
+		o.flush(c.cells, len(c.cells), 1)
+		if got, want := string(o.buf), synced("\x1b[1;1H"+c.want); got != want {
+			t.Errorf("mode %d %+v: %q, want %q", c.mode, c.cells, got, want)
 		}
 	}
 }
@@ -280,12 +333,21 @@ func FuzzChangedCells(f *testing.F) {
 	})
 }
 
-// vt is a terminal as far as a true color frame drives one: cursor moves, SGR
-// and runes, the cursor held at the right edge as auto-wrap off holds it
+// vt is a terminal as far as frames drive one: cursor moves, SGR and runes, the
+// cursor held at the right edge as auto-wrap off holds it. A cell holds what it
+// shows, a color as an index, RGB or the terminal's own (Attrs' color bits).
 type vt struct {
 	screen      []Cell
 	width, x, y int
 	pen         Cell
+}
+
+func newVT(width, height int) *vt {
+	v := &vt{screen: make([]Cell, width*height), width: width, pen: Cell{Rune: ' ', Attrs: AttrFgDefault | AttrBgDefault}}
+	for i := range v.screen {
+		v.screen[i] = v.pen
+	}
+	return v
 }
 
 func (v *vt) play(t *testing.T, s string) {
@@ -310,27 +372,86 @@ func (v *vt) play(t *testing.T, s string) {
 		case final == 'C':
 			v.x = min(v.x+max(n[0], 1), v.width-1)
 		case final == 'm':
-			for i := 0; i < len(n); i++ {
-				switch n[i] {
-				case 0:
-					v.pen = Cell{}
-				case 1:
-					v.pen.Attrs |= AttrBold
-				case 38, 48:
-					c := color.RGB{R: uint8(n[i+2]), G: uint8(n[i+3]), B: uint8(n[i+4])}
-					if n[i] == 38 {
-						v.pen.Fg = c
-					} else {
-						v.pen.Bg = c
-					}
-					i += 4
-				}
-			}
+			v.sgr(t, n)
 		case params[0] == "?2026" || params[0] == "?25":
 		default:
 			t.Fatalf("unexpected sequence ending %q", final)
 		}
 	}
+}
+
+// sgrOn and sgrOff are the SGR parameters that set and clear style bits
+var (
+	sgrOn  = map[int]Attr{1: AttrBold, 2: AttrDim, 3: AttrItalic, 4: AttrUnderline, 5: AttrBlink, 7: AttrReverse}
+	sgrOff = map[int]Attr{22: AttrBold | AttrDim, 23: AttrItalic, 24: AttrUnderline, 25: AttrBlink, 27: AttrReverse}
+)
+
+func (v *vt) sgr(t *testing.T, n []int) {
+	for i := 0; i < len(n); i++ {
+		switch p := n[i]; {
+		case p == 0:
+			v.pen = Cell{Rune: ' ', Attrs: AttrFgDefault | AttrBgDefault}
+		case sgrOn[p] != 0:
+			v.pen.Attrs |= sgrOn[p]
+		case sgrOff[p] != 0:
+			v.pen.Attrs &^= sgrOff[p]
+		case p == 39, p == 49:
+			v.color(p == 39, color.RGB{}, AttrFgDefault)
+		case p >= 30 && p <= 37, p >= 40 && p <= 47:
+			v.color(p < 40, color.RGB{R: uint8(p % 10)}, AttrFg256)
+		case p >= 90 && p <= 97, p >= 100 && p <= 107:
+			v.color(p < 100, color.RGB{R: uint8(p%10 + 8)}, AttrFg256)
+		case (p == 38 || p == 48) && n[i+1] == 5:
+			v.color(p == 38, color.RGB{R: uint8(n[i+2])}, AttrFg256)
+			i += 2
+		case p == 38 || p == 48:
+			v.color(p == 38, color.RGB{R: uint8(n[i+2]), G: uint8(n[i+3]), B: uint8(n[i+4])}, 0)
+			i += 4
+		default:
+			t.Fatalf("unexpected SGR %d", p)
+		}
+	}
+}
+
+// color sets the pen's foreground or background, kind AttrFg256 for an index,
+// AttrFgDefault for the terminal's own and none for RGB
+func (v *vt) color(fg bool, c color.RGB, kind Attr) {
+	if fg {
+		v.pen.Fg, v.pen.Attrs = c, v.pen.Attrs&^AttrFgColor|kind
+		return
+	}
+	v.pen.Bg, v.pen.Attrs = c, v.pen.Attrs&^AttrBgColor|kind<<1
+}
+
+// shown is c as a terminal in mode shows it, its colors as vt holds them
+func shown(c Cell, mode ColorMode) Cell {
+	channel := func(v color.RGB, palette, own bool) (color.RGB, Attr) {
+		switch {
+		case mode == ColorModeNone || own:
+			return color.RGB{}, AttrFgDefault
+		case mode == ColorMode16 && palette:
+			return color.RGB{R: color.Xterm256To16(v.R)}, AttrFg256
+		case mode == ColorMode16:
+			return color.RGB{R: color.RGBTo16(v)}, AttrFg256
+		case palette:
+			return color.RGB{R: v.R}, AttrFg256
+		case mode == ColorMode256:
+			return color.RGB{R: color.RGBTo256(v)}, AttrFg256
+		}
+		return v, 0
+	}
+	fg, fk := channel(c.Fg, c.Attrs&AttrFg256 != 0, c.Attrs&AttrFgDefault != 0)
+	bg, bk := channel(c.Bg, c.Attrs&AttrBg256 != 0, c.Attrs&AttrBgDefault != 0)
+	return Cell{Rune: CellRune(c.Rune), Fg: fg, Bg: bg, Attrs: c.Attrs&AttrStyle | fk | bk<<1}
+}
+
+// seen is what of a shown cell the eye sees: all of it, but a space neither
+// underlined nor reversed shows its background alone
+func seen(c Cell) Cell {
+	if c.Rune == ' ' && c.Attrs&(AttrUnderline|AttrReverse) == 0 {
+		return Cell{Rune: ' ', Bg: c.Bg, Attrs: c.Attrs & AttrBgColor}
+	}
+	return c
 }
 
 // A paste arrives as one event, whatever reads split it into: an escape

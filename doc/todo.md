@@ -42,7 +42,8 @@ and a newer one replaces it; `MoveCursor` first renders the frame held, so a
 program that shows the cursor, placing it after each frame, queues every frame.
 lxt-play stressed with its cursor on, on a terminal taking 200 KB/s, grew from 6
 MB to 1.8 GB in 3 s (C over liblxt; 1 GB in Go), and the write in flight
-outlived `Fini`'s 2 s, holding the tty for what the program wrote next. Closes
+outlived `Fini`'s 2 s, holding the tty for what the program wrote next; the frame
+a pace holds goes out the same way. Closes
 with a `MoveCursor` while a frame is held moving where that frame leaves the
 cursor, and a test that finds one frame queued after a frame held and a move.
 
@@ -246,6 +247,37 @@ A frame that brings a rune the page has not drawn uploads the whole glyph mask
 again, up to 4096 px a side. Closes with the upload timed on a frame of new
 runes at the largest mask; if it shows, `texSubImage2D` of the rows that gained
 slots.
+
+## An unchanged frame is copied whole on Windows
+
+- Priority: P2
+- Affected files: `window/window_windows.go` (`relay`, `present`, `draw`)
+
+On X11 a frame takes the rows of cells it changed to the texture, and one that
+changed none is not drawn; on Windows every frame posted invalidates the whole
+window and `StretchDIBits` copies the whole raster, 0.8 ms at 1080p and 3.2 at
+4K under Wine. Closes with `InvalidateRect` given `Raster.Changed`'s rows and
+the paint copying its update rectangle alone, measured under Wine and on Windows.
+
+## Frames to a Windows console are not paced
+
+- Priority: P3
+- Affected files: `backend_windows.go`, `pace.go`
+
+Frames are paced where the backend names the key protocol's source, a Unix tty;
+the Windows backend names none, so a slow ssh link to a Windows host (OpenSSH
+over ConPTY) queues seconds of frames as before. Closes with ConPTY's answer to
+DSR 5 read off the console's input, the source named, and a run behind a slow link.
+
+## Pacing leaves a full link idle in part on a game's frames
+
+- Priority: P3
+- Affected files: `pace.go`
+
+Behind a 2 Mb link, frames of a game, 1 to 30 KB each, kept it 94 % busy paced
+where plasma or a full background keeps it full; a slow-state room of 20 to 60
+ms more did not move it. Closes with where the idle time falls, and a limit that
+keeps such a link full at no cost in latency.
 
 ## Benchmark `glyph` on Hack
 

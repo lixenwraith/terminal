@@ -3,8 +3,8 @@ module github.com/lixenwraith/terminal/capi
 go 1.27.4
 
 require (
-	github.com/lixenwraith/color v0.1.10
-	github.com/lixenwraith/terminal v0.18.2
+	github.com/lixenwraith/color v0.2.0
+	github.com/lixenwraith/terminal v0.19.0
 	golang.org/x/sys v0.51.0
 )
 
