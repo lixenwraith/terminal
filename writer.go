@@ -52,6 +52,7 @@ func (t *termImpl) drain() {
 			break
 		}
 		t.writing, t.queued = t.queued, t.writing[:0]
+		t.stats.Bytes += uint64(len(t.writing))
 		t.writeSince.Store(time.Now().UnixNano())
 		t.mu.Unlock()
 		_ = t.backend.Write(t.writing) // a failed write is lost, as one through a buffered writer was

@@ -293,7 +293,9 @@ passes it to `Flush`, which diffs it against the frame flushed before:
   scrolling the screen up to keep it in view. A cursor shown with
   `SetCursorVisible(true)` is left as it is.
 - A frame built at a size the backend no longer has is dropped, against
-  resize-race corruption; the next, built at the new size, renders normally.
+  resize-race corruption; the next, built at the new size, renders normally. A
+  size no resize posted, as where no SIGWINCH reaches the program, is posted
+  then, once.
 - A cell is one glyph in one column, on a terminal that draws ambiguous-width
   runes (box drawing, U+FFFD) narrow: a control or format character in `Rune`
   (a pasted escape, a bidi override, a line separator) is drawn as a space,
@@ -330,6 +332,12 @@ once for a fresh probe. A terminal that never answers is waited on once, two
 seconds; one that stops is not waited on past its deadline; `Fini` and `Suspend`
 read the answers still out before handing the terminal back.
 [doc/pacing.md](doc/pacing.md) has why, and what it saves and costs.
+
+A Terminal from `New` or `NewWithBackend` has `Stats()`, read by assertion
+outside the interface (`t.(interface{ Stats() terminal.Stats })`), for a debug
+log: the frames drawn, replaced while they waited and dropped for a stale size,
+the bytes handed to the terminal, and while paced, the round trip and the rate
+answers come at.
 
 Auto-wrap and, where the terminal follows ECMA-48 mode 8 (VTE), its own bidi
 reordering are off during the session: the bottom-right cell is writable

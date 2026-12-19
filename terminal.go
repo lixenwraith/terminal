@@ -129,6 +129,19 @@ type ResizeEvent struct {
 	Height int
 }
 
+// Stats is what a Terminal from New or NewWithBackend did with the frames handed
+// to it, and what its pace measured, for a debug log. It is read by assertion,
+// outside the Terminal interface: t.(interface{ Stats() terminal.Stats }).
+type Stats struct {
+	Drawn    uint64        // frames rendered for the terminal
+	Replaced uint64        // frames a newer one replaced while they waited
+	Stale    uint64        // frames dropped for a size the terminal no longer had
+	Bytes    uint64        // bytes handed to the terminal
+	Paced    bool          // frames wait on the terminal's answers
+	Trip     time.Duration // while paced, the least time an answer took: a round trip
+	Rate     float64       // while paced, the most bytes a second answers came at lately
+}
+
 // postResize leaves re waiting in ch, in place of an older one nobody read
 func postResize(ch chan ResizeEvent, re ResizeEvent) {
 	select {
@@ -189,6 +202,11 @@ type termImpl struct {
 	pace      pace
 	answered  chan struct{}
 	paceTimer *time.Timer
+
+	// The size of the last resize posted, width<<32 | height, zero before one, and
+	// the counts Stats reads, guarded by mu
+	resized atomic.Uint64
+	stats   Stats
 }
 
 // finiDrainTimeout bounds how long Fini waits for the terminal to take what is
@@ -247,9 +265,7 @@ func (t *termImpl) Init() error {
 	}
 
 	// Resizes are caught before the size is read, so none falls between the two
-	t.backend.SetResizeHandler(func(w, h int) {
-		postResize(t.resizeCh, ResizeEvent{Width: w, Height: h})
-	})
+	t.backend.SetResizeHandler(t.postSize)
 	w, h := t.backend.Size()
 	t.output.resize(w, h)
 
@@ -359,9 +375,15 @@ func (t *termImpl) Suspend() error {
 	o.clearNext = true
 	t.sendLocked()
 	if w, h := t.backend.Size(); w != o.width || h != o.height {
-		postResize(t.resizeCh, ResizeEvent{Width: w, Height: h})
+		t.postSize(w, h)
 	}
 	return err
+}
+
+// postSize posts a resize to the terminal's size, the last one posted
+func (t *termImpl) postSize(w, h int) {
+	t.resized.Store(uint64(w)<<32 | uint64(uint32(h)))
+	postResize(t.resizeCh, ResizeEvent{Width: w, Height: h})
 }
 
 // Fini restores terminal state
@@ -452,6 +474,9 @@ func (t *termImpl) Flush(cells []Cell, width, height int) {
 		return
 	}
 
+	if t.holding {
+		t.stats.Replaced++
+	}
 	paced := t.pace.state != paceOff && t.pace.holds(time.Now())
 	if t.writeSince.Load() != 0 || len(t.queued) > 0 || paced {
 		t.held = append(t.held[:0], cells[:min(len(cells), width*height)]...)
@@ -468,11 +493,17 @@ func (t *termImpl) Flush(cells []Cell, width, height int) {
 
 // renderLocked diffs one frame into the queue. Caller MUST hold mu.
 func (t *termImpl) renderLocked(cells []Cell, width, height int) {
-	// Validation against backend size; if mismatch, drop frame to prevent resize race corruption
+	// A frame of a size the terminal no longer has would draw over the wrong rows:
+	// it is dropped, and a program no resize told of the size is told it once
 	currW, currH := t.backend.Size()
 	if currW != width || currH != height {
+		t.stats.Stale++
+		if t.resized.Load() != uint64(currW)<<32|uint64(uint32(currH)) {
+			t.postSize(currW, currH)
+		}
 		return
 	}
+	t.stats.Drawn++
 
 	if t.pace.state == paceOff {
 		t.output.flush(cells, width, height)
@@ -499,6 +530,17 @@ func (t *termImpl) releaseLocked() {
 		t.holding = false
 		t.renderLocked(t.held, t.heldW, t.heldH)
 	}
+}
+
+// Stats is what the terminal did with its frames so far, and its pace's measures
+func (t *termImpl) Stats() Stats {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	s := t.stats
+	if s.Paced = t.pace.state == paceOn; s.Paced {
+		s.Trip, s.Rate = t.pace.least, max(t.pace.rate[0], t.pace.rate[1])
+	}
+	return s
 }
 
 // Blocked reports how long the write in flight has waited on the terminal
