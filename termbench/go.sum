@@ -30,10 +30,10 @@ github.com/gdamore/encoding v1.0.1 h1:YzKZckdBL6jVt2Gc+5p82qhrGiqMdG/eNs6Wy0u3Uh
 github.com/gdamore/encoding v1.0.1/go.mod h1:0Z0cMFinngz9kS1QfMjCP8TY7em3bZYeeklsSDPivEo=
 github.com/gdamore/tcell/v3 v3.6.0 h1:jW20qS6Tm38KVDqLHq9KWSvyjNl00FbhbD8rIAnHBws=
 github.com/gdamore/tcell/v3 v3.6.0/go.mod h1:CBZxkl2T+XxEyuBfOh4zaahqm27dngvhfBfCCZxJsgc=
-github.com/lixenwraith/color v0.1.10 h1:+MVnbJsCjHKkWmFrIUTlvobOXcWo2zLXc91Cug1fNeo=
-github.com/lixenwraith/color v0.1.10/go.mod h1:L/I3Vxp6pqslAIzWyZGgKCm2lyStHCA4vKaUoMUm7bU=
-github.com/lixenwraith/terminal v0.19.0 h1:oGUROWqWDlZzNLY5ZOOpIon+cXN1s+zpIC7+4xrK+IA=
-github.com/lixenwraith/terminal v0.19.0/go.mod h1:/7FVXNw1sCIlk35RWkCt1NZqsX1Z2P42mlhA/XNe42k=
+github.com/lixenwraith/color v0.2.0 h1:WlrZv24RtF6zPkjbVtGDKdfShGLJR3USG5Nkbug9e40=
+github.com/lixenwraith/color v0.2.0/go.mod h1:L/I3Vxp6pqslAIzWyZGgKCm2lyStHCA4vKaUoMUm7bU=
+github.com/lixenwraith/terminal v0.19.0 h1:IJNX/zVb7wRcNzgdTYIeZ8KCQpg9tmFUL+cBaN3fpvs=
+github.com/lixenwraith/terminal v0.19.0/go.mod h1:CAV+PzC3ySpUQ7oUbko51I39w8CX2inj/WTOiruvEbM=
 github.com/lucasb-eyer/go-colorful v1.4.1 h1:1EO+WB73+EH8EVbzlrG3KLAfEypQWVHIBqlTf+2hNss=
 github.com/lucasb-eyer/go-colorful v1.4.1/go.mod h1:R4dSotOR9KMtayYi1e77YzuveK+i7ruzyGqttikkLy0=
 github.com/mattn/go-runewidth v0.0.30 h1:+KUuiDA4fF0R1p5FeueHefjDm+GIM+kWfFnDjybOPgk=

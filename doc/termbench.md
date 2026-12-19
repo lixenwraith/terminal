@@ -180,3 +180,9 @@ cave 240x66 256              51     45      8,139     4,338
 
 `text`, `pal256` and `idle` did not move in time; `text` and `idle` send no
 blank in another foreground, so neither in bytes.
+
+Those 256-color rows map by Redmean. v0.19.0 then maps to the entry nearest in
+CIELAB (color v0.2.0), which keeps colors Redmean made gray, so a frame changes
+color more often: at 240x66 in 256 colors plasma sends 85,656 → 94,648 bytes,
+`pal256` 63,514 → 73,232 and `sparse` 37,012 → 37,561; `text` is the same, and
+no time moved. The game's frames come in palette indexes vif chose itself.

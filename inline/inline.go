@@ -22,7 +22,6 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/lixenwraith/color"
 	"github.com/lixenwraith/terminal/internal/env"
 	"golang.org/x/term"
 )
@@ -68,10 +67,6 @@ func New(w io.Writer) *Printer {
 	}
 	p.color.Store(p.tty != nil && os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb")
 	p.mode = detectColorMode()
-	// Keep the LUT build out of the first Paint call
-	if p.color.Load() && p.mode == colorMode256 {
-		color.WarmXterm256()
-	}
 	return p
 }
 

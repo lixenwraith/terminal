@@ -198,7 +198,7 @@ from the strike's texture, as [`glyph`](glyph/README.md) lays them out. The
   runes, SGR mouse, resize, bracketed paste, focus, and key releases where the
   terminal has them
 - Draws on the terminal itself when stdin or stdout is redirected
-- Perceptual (Redmean) RGB → 256-palette mapping via O(1) LUT, from `color`
+- RGB → 256-palette mapping to the entry nearest in CIELAB, one load, from `color`
 - Panic-safe terminal restoration (`Fini`, `EmergencyReset`)
 - Unix and Windows backends behind a common interface, and the same Terminal
   over a host that draws the cells itself, with a font for it: Hack as bitmaps
@@ -409,11 +409,11 @@ does nothing.
 
 ### RGB → 256 mapping
 
-`color.RGBTo256` maps any `RGB` to the nearest xterm-256 index using
-perceptually weighted Redmean distance, through a 6-bit-quantized LUT (256KB,
-L2-resident) that color builds on first use. A Terminal in 256-color mode builds
-it in `Init`, so each cell's conversion is a single array load. Applications targeting 256-color terminals can render in RGB
-throughout; degradation is automatic.
+`color.RGBTo256` maps any `RGB` to the xterm-256 cube or ramp entry nearest it
+in CIELAB, through a 6-bit-quantized table (256 KB) built into the binary: each
+cell's conversion is a single array load, and a start builds nothing.
+Applications targeting 256-color terminals can render in RGB throughout;
+degradation is automatic.
 
 Palette helpers: `Cube256(r,g,b)` / `CubeRGB256(idx)` for 6×6×6 cube math,
 `Gray256(step)` for the grayscale ramp, plus named constants (`P256Amber`,

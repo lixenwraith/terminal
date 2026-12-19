@@ -272,11 +272,6 @@ func (t *termImpl) Init() error {
 
 	t.cursorVisible.Store(false)
 
-	// Build the LUT at startup, not on the first frame under t.mu
-	if t.output.colorMode == ColorMode256 {
-		color.WarmXterm256()
-	}
-
 	t.output.clear(color.RGB{}, AttrBgDefault)
 	// The probe: a terminal that answers it has its frames paced. A console is
 	// local, and answers there would read as keys while its keyboard is raw.
