@@ -24,20 +24,26 @@ import (
 
 // fakeBackend records output and the waits it is read with, and replays input
 // chunks; an empty chunk, or none left, is a wait passing, and pause holds a
-// read that has input back
+// read that has input back. Its size is 1 by 1 until set, and no resize is
+// signaled.
 type fakeBackend struct {
-	mu     sync.Mutex
-	out    bytes.Buffer
-	chunks []string
-	waits  []time.Duration
-	pause  time.Duration
-	gate   chan struct{} // when set, a write waits until it is closed
-	woken  chan struct{}
+	mu         sync.Mutex
+	out        bytes.Buffer
+	chunks     []string
+	waits      []time.Duration
+	pause      time.Duration
+	gate       chan struct{} // when set, a write waits until it is closed
+	woken      chan struct{}
+	cols, rows int
 }
 
-func (f *fakeBackend) Init() error                              { return nil }
-func (f *fakeBackend) Fini()                                    {}
-func (f *fakeBackend) Size() (int, int)                         { return 1, 1 }
+func (f *fakeBackend) Init() error { return nil }
+func (f *fakeBackend) Fini()       {}
+func (f *fakeBackend) Size() (int, int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return max(f.cols, 1), max(f.rows, 1)
+}
 func (f *fakeBackend) SetResizeHandler(func(width, height int)) {}
 
 func (f *fakeBackend) Write(p []byte) error {
@@ -872,6 +878,50 @@ func TestAStoppedTerminalHoldsNoCaller(t *testing.T) {
 		t.Fatalf("the cursor was shown before the frame held ahead of it: %q", got)
 	}
 	term.Fini()
+}
+
+// A frame of a size the terminal no longer has is dropped and posts the
+// terminal's size as one resize, however many such frames follow, and none where
+// a resize posted that size already
+func TestAStaleSizedFrameYieldsOneResize(t *testing.T) {
+	f := &fakeBackend{}
+	term := newTerm(f, ColorModeTrueColor)
+	if err := term.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer term.Fini()
+	f.mu.Lock()
+	f.cols, f.rows = 3, 2
+	f.mu.Unlock()
+	for n := range uint64(3) {
+		term.Flush([]Cell{{Rune: 'x'}}, 1, 1)
+		waitFor(t, "the frame to be dropped", func() bool { return term.Stats().Stale == n+1 })
+		select {
+		case re := <-term.ResizeChan():
+			if n > 0 || re != (ResizeEvent{Width: 3, Height: 2}) {
+				t.Fatalf("stale frame %d posted %+v; want one resize to 3x2, for the first", n+1, re)
+			}
+		default:
+			if n == 0 {
+				t.Fatal("a stale frame posted no resize")
+			}
+		}
+	}
+	if strings.Contains(f.written(), "x") {
+		t.Fatalf("a stale frame was drawn: %q", f.written())
+	}
+	f.mu.Lock()
+	f.cols = 4
+	f.mu.Unlock()
+	term.postSize(4, 2) // as the backend's resize handler does
+	<-term.ResizeChan()
+	term.Flush([]Cell{{Rune: 'x'}}, 3, 2)
+	waitFor(t, "the frame to be dropped", func() bool { return term.Stats().Stale == 4 })
+	select {
+	case re := <-term.ResizeChan():
+		t.Fatalf("a stale frame posted %+v again", re)
+	default:
+	}
 }
 
 // A frame flushed before the writer took the output ahead of it is held, not

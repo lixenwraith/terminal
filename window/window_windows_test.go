@@ -331,10 +331,13 @@ func TestAWindowOpensHoldingTheGridOnScreen(t *testing.T) {
 	}
 }
 
+// presenters are what a benchmark shows frames by: GDI alone
+var presenters = []string{"gdi"}
+
 // benchWindow opens the window a benchmark draws in: borderless, the grid's pixels
 // at the font's own cell whatever the display's scale. A frame is finished once
 // GDI has drawn it; a display that holds no window of that size skips.
-func benchWindow(b *testing.B, cfg Config) (*Window, func()) {
+func benchWindow(b *testing.B, cfg Config, _ string) (*Window, func()) {
 	if err := load(); err != nil {
 		b.Skip(err)
 	}

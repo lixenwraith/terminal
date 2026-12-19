@@ -1,9 +1,9 @@
 github.com/ebitengine/purego v0.11.3 h1:OB+JLpdm7ioymhyA+6s5kbb/uOuYycAgL8NNTFc5MLg=
 github.com/ebitengine/purego v0.11.3/go.mod h1:DCHPP08djqhNSoTfImcnHYQRZmd0qhakvrozqaEYhGQ=
-github.com/lixenwraith/color v0.2.0 h1:WlrZv24RtF6zPkjbVtGDKdfShGLJR3USG5Nkbug9e40=
-github.com/lixenwraith/color v0.2.0/go.mod h1:L/I3Vxp6pqslAIzWyZGgKCm2lyStHCA4vKaUoMUm7bU=
-github.com/lixenwraith/terminal v0.19.0 h1:IJNX/zVb7wRcNzgdTYIeZ8KCQpg9tmFUL+cBaN3fpvs=
-github.com/lixenwraith/terminal v0.19.0/go.mod h1:CAV+PzC3ySpUQ7oUbko51I39w8CX2inj/WTOiruvEbM=
+github.com/lixenwraith/color v0.2.1 h1:iD95ctiSoMshbze8c92aFt/EGOBdTvunyNtL+V6uTfQ=
+github.com/lixenwraith/color v0.2.1/go.mod h1:L/I3Vxp6pqslAIzWyZGgKCm2lyStHCA4vKaUoMUm7bU=
+github.com/lixenwraith/terminal v0.20.0 h1:0MmAvGGXecW6neQWh+bu9qcrR4GcxuZGepY//v9cvBM=
+github.com/lixenwraith/terminal v0.20.0/go.mod h1:ormvhieg6o75y8nmIH0m5IunKho3Y+yiPBpB6AxzzzU=
 golang.org/x/sys v0.51.0 h1:GiQbI5SIsPK6ijvHbEJTccHfVpu1NeUOzk2I0ojkU/s=
 golang.org/x/sys v0.51.0/go.mod h1:hNLxWAXmnKAxqDtdwIYC4bM9oQPEecfsnNMuSxOs3og=
 golang.org/x/term v0.49.0 h1:oW3KVlANijdXEC55bgoaNdUeP5RwPj3Wlfc+I41q3+U=

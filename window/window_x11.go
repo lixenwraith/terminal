@@ -12,11 +12,11 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// native is the X window on its display and the context that draws in it
+// native is the X window on its display and what shows frames in it
 type native struct {
 	dpy, win   uintptr
 	deleteAtom uintptr
-	gpu        *gpu
+	presenter  presenter
 	detectable bool // the server repeats a held key as presses alone
 
 	// A paste: the atoms it reads the clipboard by, the paste chord's key while it
@@ -120,6 +120,21 @@ func (w *Window) run(cfg Config, opened chan<- error) {
 }
 
 func (w *Window) open(cfg Config) error {
+	if err := w.create(cfg); err != nil {
+		return err
+	}
+	p, err := newPresenter(w.dpy, w.win)
+	if err != nil {
+		w.release()
+		return err
+	}
+	w.presenter = p
+	w.recell()
+	return nil
+}
+
+// create makes the window and maps it, with nothing yet to show frames in it
+func (w *Window) create(cfg Config) error {
 	if w.dpy = xOpenDisplay(0); w.dpy == 0 {
 		return errors.New("window: cannot open the X display; is DISPLAY set?")
 	}
@@ -151,13 +166,6 @@ func (w *Window) open(cfg Config) error {
 			&states[0], int32(len(states)))
 	}
 	xMapWindow(w.dpy, w.win)
-	g, err := newGPU(w.dpy, w.win)
-	if err != nil {
-		w.release()
-		return err
-	}
-	w.gpu = g
-	w.recell()
 	return nil
 }
 
@@ -198,9 +206,9 @@ func (w *Window) settle(asked bool) {
 }
 
 func (w *Window) release() {
-	if w.gpu != nil {
-		w.gpu.release()
-		w.gpu = nil
+	if w.presenter != nil {
+		w.presenter.release()
+		w.presenter = nil
 	}
 	if w.dpy != 0 {
 		xDestroyWindow(w.dpy, w.win)
@@ -233,23 +241,18 @@ func (w *Window) watch(fd int, wake chan<- struct{}) {
 }
 
 // present draws the newest frame posted: the pixel rows of the cells it changed
-// go to the texture, and a frame that changed none, at the cell drawn last, is
-// not drawn again
+// are shown, and a frame that changed none, at the cell drawn last, is not drawn
+// again
 func (w *Window) present() {
 	w.rasterize()
-	pw, ph := w.raster.Bounds()
-	first, last := w.raster.Changed()
-	_, rh := w.raster.Cell()
-	if w.gpu.upload(w.raster.Pix(), pw, ph, first*rh, last*rh) || w.gpu.stale {
-		w.draw()
-	}
+	w.presenter.show(w.raster, w.winW, w.winH)
 }
 
-// draw shows the frame last uploaded in the window as it now is
-func (w *Window) draw() { w.gpu.draw(w.winW, w.winH) }
+// draw shows the frame last shown in the window as it now is
+func (w *Window) draw() { w.presenter.draw(w.raster, w.winW, w.winH) }
 
-// recell hands the context the cell a zoom or the scale left
-func (w *Window) recell() { w.gpu.cell(w.cw, w.ch, w.atlas.Width, w.atlas.Height) }
+// recell hands the presenter the cell a zoom or the scale left
+func (w *Window) recell() { w.presenter.cell(w.raster, w.cw, w.ch, w.atlas.Width, w.atlas.Height) }
 
 // pump handles every X event queued; false once the window was told to stop
 // while posting

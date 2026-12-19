@@ -170,7 +170,10 @@ built for other targets too opens the window in a file under that constraint.
 - Linux and FreeBSD: Xlib, EGL and a GL library are loaded at run time:
   `libX11.so.6`, `libEGL.so.1`, and `libGLESv2.so.2` or, where GLES 2 is not
   installed, as in a Steam Linux Runtime, desktop OpenGL from `libOpenGL.so.0`
-  or `libGL.so.1`. A FreeBSD build adds
+  or `libGL.so.1`. Where GL draws on the CPU (llvmpipe, softpipe, swrast) or
+  loads not at all, as on a server with no GPU or over `ssh -X`, Xlib alone
+  draws: the X server copies the rows a frame changed, on a 24- or 32-bit
+  TrueColor display. A FreeBSD build adds
   `-gcflags=github.com/ebitengine/purego/internal/fakecgo=-std`.
 - Windows 10 1703 and later, amd64 and arm64: a Win32 window on user32, gdi32
   and kernel32 alone, with no purego in the binary; `-ldflags=-H=windowsgui`
@@ -290,7 +293,9 @@ passes it to `Flush`, which diffs it against the frame flushed before:
   scrolling the screen up to keep it in view. A cursor shown with
   `SetCursorVisible(true)` is left as it is.
 - A frame built at a size the backend no longer has is dropped, against
-  resize-race corruption; the next, built at the new size, renders normally.
+  resize-race corruption; the next, built at the new size, renders normally. A
+  size no resize posted, as where no SIGWINCH reaches the program, is posted
+  then, once.
 - A cell is one glyph in one column, on a terminal that draws ambiguous-width
   runes (box drawing, U+FFFD) narrow: a control or format character in `Rune`
   (a pasted escape, a bidi override, a line separator) is drawn as a space,
@@ -327,6 +332,12 @@ once for a fresh probe. A terminal that never answers is waited on once, two
 seconds; one that stops is not waited on past its deadline; `Fini` and `Suspend`
 read the answers still out before handing the terminal back.
 [doc/pacing.md](doc/pacing.md) has why, and what it saves and costs.
+
+A Terminal from `New` or `NewWithBackend` has `Stats()`, read by assertion
+outside the interface (`t.(interface{ Stats() terminal.Stats })`), for a debug
+log: the frames drawn, replaced while they waited and dropped for a stale size,
+the bytes handed to the terminal, and while paced, the round trip and the rate
+answers come at.
 
 Auto-wrap and, where the terminal follows ECMA-48 mode 8 (VTE), its own bidi
 reordering are off during the session: the bottom-right cell is writable
@@ -411,7 +422,10 @@ does nothing.
 
 `color.RGBTo256` maps any `RGB` to the xterm-256 cube or ramp entry nearest it
 in CIELAB, through a 6-bit-quantized table (256 KB) built into the binary: each
-cell's conversion is a single array load, and a start builds nothing.
+cell's conversion is a single array load, and a start builds nothing. A browser
+build, which draws in truecolor, carries no table, nor one built with
+`-tags color_nolut256`: there a conversion searches the palette, microseconds a
+call.
 Applications targeting 256-color terminals can render in RGB throughout;
 degradation is automatic.
 
@@ -601,7 +615,9 @@ script, which draws them, rather than as a module a page calls into.
   `github.com/lixenwraith/terminal/window`, so the root keeps its imports. On
   Linux and FreeBSD EGL shows what `glyph.Raster` drew, through GLES 2 or
   desktop OpenGL, the texture taking the rows a frame changed and a frame that
-  changed none not drawn again; on Windows GDI copies each frame in its own
+  changed none not drawn again; where GL draws on the CPU or not at all, the
+  raster draws the window's own cell and the X server copies those rows
+  ([doc/window.md](doc/window.md)); on Windows GDI copies each frame in its own
   byte order, a cell that is a whole multiple of its strike stretched to blocks
   and any other drawn by the raster at the cell's own size (`Raster.SetCell`),
   so a display at 125 or 150 % filters nothing on the way. [In a desktop

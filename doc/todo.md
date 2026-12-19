@@ -22,15 +22,17 @@ Each host that draws was run without its real hardware:
   it, on Windows (where it opens at the release) and macOS (with Cmd+C).
 - The window on X11: Xvfb with Mesa's software GL, through GLES 2 and through
   desktop OpenGL (glvnd's `libOpenGL.so.0`, a Steam Linux Runtime 4 tree), under
-  openbox: `Maximized`, `Fullscreen`, `Scale` 2 and a zoom across the strikes.
-  Not run: a GPU, a vendor's `libOpenGL.so.0`, FreeBSD.
+  openbox: `Maximized`, `Fullscreen`, `Scale` 2 and a zoom across the strikes;
+  the server's copy under openbox and over `ssh -X` on one machine. Not run: a
+  GPU, a vendor's `libOpenGL.so.0`, FreeBSD, `ssh -X` over a real link, a server
+  of the other byte order, a visual with red in the low byte.
 - The Android view: its tests. A strike swap under a drawer's own thread needs an
   app on a device.
 
 Closes with one run of `cmd/example-tui`'s page in Safari and on a phone, its
 `extra.js` menu and copy tried on Windows and macOS, and of a program in the
-window on a desktop with a GPU and on FreeBSD, zoomed across the strikes; what a
-run finds becomes its own item.
+window on a desktop with a GPU and on FreeBSD, zoomed across the strikes, and
+over `ssh -X` from a machine with no GPU; what a run finds becomes its own item.
 
 ## A shown cursor queues every frame
 

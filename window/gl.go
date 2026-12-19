@@ -10,6 +10,7 @@ import (
 	"unsafe"
 
 	"github.com/ebitengine/purego"
+	"github.com/lixenwraith/terminal/glyph"
 )
 
 // The shared objects a Mesa or vendor desktop installs under the same names on
@@ -61,7 +62,15 @@ var (
 	xIconifyWindow      func(dpy, win uintptr, screen int32) int32
 	xConvertSelection   func(dpy, selection, target, property, requestor uintptr, time uint64) int32
 	xFree               func(data *byte) int32
-	xGetWindowProperty  func(dpy, win, property uintptr, offset, length int64, delete int32, reqType uintptr,
+	xSync               func(dpy uintptr, discard int32) int32
+	xDefaultVisual      func(dpy uintptr, screen int32) *xVisual
+	xDefaultDepth       func(dpy uintptr, screen int32) int32
+	xDefaultGC          func(dpy uintptr, screen int32) uintptr
+	xCreateImage        func(dpy uintptr, visual *xVisual, depth uint32, format, offset int32, data *byte,
+		width, height uint32, pad, bytesPerLine int32) *xImage
+	xPutImage          func(dpy, win, gc uintptr, img *xImage, sx, sy, dx, dy int32, width, height uint32) int32
+	xClearArea         func(dpy, win uintptr, x, y int32, width, height uint32, exposures int32) int32
+	xGetWindowProperty func(dpy, win, property uintptr, offset, length int64, delete int32, reqType uintptr,
 		actualType *uintptr, actualFormat *int32, items, after *uint64, data **byte) int32
 
 	xkbSetDetectableAutoRepeat func(dpy uintptr, detectable int32, supported *int32) int32
@@ -110,6 +119,7 @@ var (
 	glClear                   func(mask uint32)
 	glDrawArrays              func(mode uint32, first, count int32)
 	glFinish                  func()
+	glGetString               func(name uint32) string
 )
 
 const (
@@ -128,6 +138,7 @@ const (
 	glUnpackAlignment                             = 0x0CF5
 	glArrayBuffer, glStaticDraw                   = 0x8892, 0x88E4
 	glColorBufferBit, glTriangleStrip             = 0x4000, 0x0005
+	glRenderer                                    = 0x1F01
 )
 
 type symbol struct {
@@ -138,66 +149,75 @@ type symbol struct {
 var loaded struct {
 	done bool
 	err  error
-	gl   *glLib // the GL library bound
+	gl   *glLib // the GL library bound, nil where EGL or none loads
+	noGL error  // why gl is nil
 }
 
-// load opens Xlib, EGL and the first GL library that loads and binds every entry
-// point, once; a missing library or symbol is an error, never a panic
+// load opens Xlib, and EGL and the first GL library that loads, and binds every
+// entry point, once; Xlib missing is an error, GL missing leaves the window the X
+// server's own drawing, and neither is a panic
 func load() error {
 	if !loaded.done {
-		loaded.done, loaded.err = true, bind()
+		loaded.done, loaded.gl = true, nil
+		loaded.err = bindLib(libX11, xSyms, []symbol{{"XkbSetDetectableAutoRepeat", &xkbSetDetectableAutoRepeat}})
+		if loaded.err == nil {
+			loaded.noGL = bindGL()
+		}
 	}
 	return loaded.err
 }
 
-func bind() error {
-	const now = purego.RTLD_NOW | purego.RTLD_GLOBAL
-	for _, lib := range []struct {
-		path     string
-		syms     []symbol
-		optional []symbol // left nil when the library lacks them
-	}{
-		{libX11, []symbol{
-			{"XOpenDisplay", &xOpenDisplay}, {"XCloseDisplay", &xCloseDisplay},
-			{"XDefaultScreen", &xDefaultScreen}, {"XRootWindow", &xRootWindow},
-			{"XBlackPixel", &xBlackPixel}, {"XCreateSimpleWindow", &xCreateSimpleWindow},
-			{"XDestroyWindow", &xDestroyWindow}, {"XSelectInput", &xSelectInput},
-			{"XStoreName", &xStoreName}, {"XInternAtom", &xInternAtom},
-			{"XSetWMProtocols", &xSetWMProtocols}, {"XSetWMNormalHints", &xSetWMNormalHints},
-			{"XChangeProperty", &xChangeProperty},
-			{"XMapWindow", &xMapWindow}, {"XConnectionNumber", &xConnectionNumber},
-			{"XPending", &xPending}, {"XNextEvent", &xNextEvent},
-			{"XLookupString", &xLookupString}, {"XFlush", &xFlush}, {"XIconifyWindow", &xIconifyWindow},
-			{"XConvertSelection", &xConvertSelection}, {"XGetWindowProperty", &xGetWindowProperty},
-			{"XFree", &xFree},
-		}, []symbol{{"XkbSetDetectableAutoRepeat", &xkbSetDetectableAutoRepeat}}},
-		{libEGL, []symbol{
-			{"eglGetDisplay", &eglGetDisplay}, {"eglInitialize", &eglInitialize},
-			{"eglBindAPI", &eglBindAPI}, {"eglChooseConfig", &eglChooseConfig},
-			{"eglCreateWindowSurface", &eglCreateWindowSurface}, {"eglCreateContext", &eglCreateContext},
-			{"eglMakeCurrent", &eglMakeCurrent}, {"eglSwapBuffers", &eglSwapBuffers},
-			{"eglSwapInterval", &eglSwapInterval}, {"eglDestroySurface", &eglDestroySurface},
-			{"eglDestroyContext", &eglDestroyContext}, {"eglTerminate", &eglTerminate},
-			{"eglGetError", &eglGetError},
-		}, []symbol{{"eglGetPlatformDisplay", &eglGetPlatformDisplay}}},
-	} {
-		h, err := purego.Dlopen(lib.path, now)
-		if err != nil {
-			return fmt.Errorf("window: %w", err) // dlerror names the library
-		}
-		if err := bindSyms(h, lib.path, lib.syms, lib.optional); err != nil {
-			return err
-		}
+const dlNow = purego.RTLD_NOW | purego.RTLD_GLOBAL
+
+// bindLib opens a library and binds its entry points; an optional one it lacks
+// stays nil
+func bindLib(path string, syms, optional []symbol) error {
+	h, err := purego.Dlopen(path, dlNow)
+	if err != nil {
+		return fmt.Errorf("window: %w", err) // dlerror names the library
+	}
+	return bindSyms(h, path, syms, optional)
+}
+
+var xSyms = []symbol{
+	{"XOpenDisplay", &xOpenDisplay}, {"XCloseDisplay", &xCloseDisplay},
+	{"XDefaultScreen", &xDefaultScreen}, {"XRootWindow", &xRootWindow},
+	{"XBlackPixel", &xBlackPixel}, {"XCreateSimpleWindow", &xCreateSimpleWindow},
+	{"XDestroyWindow", &xDestroyWindow}, {"XSelectInput", &xSelectInput},
+	{"XStoreName", &xStoreName}, {"XInternAtom", &xInternAtom},
+	{"XSetWMProtocols", &xSetWMProtocols}, {"XSetWMNormalHints", &xSetWMNormalHints},
+	{"XChangeProperty", &xChangeProperty},
+	{"XMapWindow", &xMapWindow}, {"XConnectionNumber", &xConnectionNumber},
+	{"XPending", &xPending}, {"XNextEvent", &xNextEvent},
+	{"XLookupString", &xLookupString}, {"XFlush", &xFlush}, {"XIconifyWindow", &xIconifyWindow},
+	{"XConvertSelection", &xConvertSelection}, {"XGetWindowProperty", &xGetWindowProperty},
+	{"XFree", &xFree}, {"XSync", &xSync},
+	{"XDefaultVisual", &xDefaultVisual}, {"XDefaultDepth", &xDefaultDepth}, {"XDefaultGC", &xDefaultGC},
+	{"XCreateImage", &xCreateImage}, {"XPutImage", &xPutImage}, {"XClearArea", &xClearArea},
+}
+
+// bindGL binds EGL and the first GL library that loads; its error is why neither
+// draws
+func bindGL() error {
+	if err := bindLib(libEGL, []symbol{
+		{"eglGetDisplay", &eglGetDisplay}, {"eglInitialize", &eglInitialize},
+		{"eglBindAPI", &eglBindAPI}, {"eglChooseConfig", &eglChooseConfig},
+		{"eglCreateWindowSurface", &eglCreateWindowSurface}, {"eglCreateContext", &eglCreateContext},
+		{"eglMakeCurrent", &eglMakeCurrent}, {"eglSwapBuffers", &eglSwapBuffers},
+		{"eglSwapInterval", &eglSwapInterval}, {"eglDestroySurface", &eglDestroySurface},
+		{"eglDestroyContext", &eglDestroyContext}, {"eglTerminate", &eglTerminate},
+		{"eglGetError", &eglGetError},
+	}, []symbol{{"eglGetPlatformDisplay", &eglGetPlatformDisplay}}); err != nil {
+		return err
 	}
 	var tried []string
 	for i := range glLibs {
-		h, err := purego.Dlopen(glLibs[i].path, now)
+		h, err := purego.Dlopen(glLibs[i].path, dlNow)
 		if err != nil {
 			tried = append(tried, err.Error())
 			continue
 		}
-		loaded.gl = &glLibs[i]
-		return bindSyms(h, glLibs[i].path, []symbol{
+		err = bindSyms(h, glLibs[i].path, []symbol{
 			{"glCreateShader", &glCreateShader}, {"glShaderSource", &glShaderSource},
 			{"glCompileShader", &glCompileShader}, {"glGetShaderiv", &glGetShaderiv},
 			{"glGetShaderInfoLog", &glGetShaderInfoLog}, {"glCreateProgram", &glCreateProgram},
@@ -212,8 +232,12 @@ func bind() error {
 			{"glVertexAttribPointer", &glVertexAttribPointer},
 			{"glEnableVertexAttribArray", &glEnableVertexAttribArray},
 			{"glViewport", &glViewport}, {"glClearColor", &glClearColor}, {"glClear", &glClear},
-			{"glDrawArrays", &glDrawArrays}, {"glFinish", &glFinish},
+			{"glDrawArrays", &glDrawArrays}, {"glFinish", &glFinish}, {"glGetString", &glGetString},
 		}, nil)
+		if err == nil {
+			loaded.gl = &glLibs[i]
+		}
+		return err
 	}
 	return fmt.Errorf("window: no GL library loads: %s", strings.Join(tried, "; "))
 }
@@ -239,6 +263,8 @@ func bindSyms(lib uintptr, path string, syms, optional []symbol) error {
 // as, a cell of its texels over a cell of window pixels
 type gpu struct {
 	display, surface, context uintptr
+	config                    uintptr
+	renderer                  string // GL_RENDERER, empty where EGL makes no context current without a surface
 	texture                   uint32
 	texW, texH                int  // the texture's allocated size, 0 before the first frame
 	cw, ch, tw, th            int  // a cell's window pixels and its texels
@@ -261,9 +287,10 @@ void main() { gl_FragColor = texture2D(frame, uv); }` + "\x00"
 
 var quad = []float32{-1, -1, 1, -1, -1, 1, 1, 1}
 
-// newGPU makes a context of the GL library bound current on the calling thread,
-// drawing to win
-func newGPU(xdpy, win uintptr) (*gpu, error) {
+// newGPU starts EGL on the display and reads the renderer the GL library bound
+// draws with, in a context of its own current with no surface, so a window GL is
+// not kept for never takes one
+func newGPU(xdpy uintptr) (*gpu, error) {
 	g := &gpu{cw: 1, ch: 1, tw: 1, th: 1}
 	// EGL 1.5 names the platform; an older one guesses it from the pointer
 	if eglGetPlatformDisplay != nil {
@@ -279,32 +306,36 @@ func newGPU(xdpy, win uintptr) (*gpu, error) {
 		g.release()
 		return nil, eglErr("eglBindAPI")
 	}
-	var config uintptr
 	var n int32
 	attribs := []int32{eglSurfaceType, eglWindowBit, eglRenderableType, gl.bit,
 		eglRedSize, 8, eglGreenSize, 8, eglBlueSize, 8, eglNone}
-	if eglChooseConfig(g.display, attribs, &config, 1, &n) == 0 || n == 0 {
+	if eglChooseConfig(g.display, attribs, &g.config, 1, &n) == 0 || n == 0 {
 		g.release()
 		return nil, fmt.Errorf("window: no EGL config draws to a window with %s", gl.path)
 	}
-	if g.surface = eglCreateWindowSurface(g.display, config, win, nil); g.surface == 0 {
-		g.release()
-		return nil, eglErr("eglCreateWindowSurface")
-	}
-	if g.context = eglCreateContext(g.display, config, 0, gl.context); g.context == 0 {
-		g.release()
-		return nil, eglErr("eglCreateContext")
-	}
-	if eglMakeCurrent(g.display, g.surface, g.surface, g.context) == 0 {
-		g.release()
-		return nil, eglErr("eglMakeCurrent")
-	}
-	eglSwapInterval(g.display, 1)
-	if err := g.setup(); err != nil {
-		g.release()
-		return nil, err
+	if probe := eglCreateContext(g.display, g.config, 0, gl.context); probe != 0 {
+		if eglMakeCurrent(g.display, 0, 0, probe) != 0 {
+			g.renderer = glGetString(glRenderer)
+			eglMakeCurrent(g.display, 0, 0, 0)
+		}
+		eglDestroyContext(g.display, probe)
 	}
 	return g, nil
+}
+
+// attach makes the context that draws to win, current on the calling thread
+func (g *gpu) attach(win uintptr) error {
+	if g.surface = eglCreateWindowSurface(g.display, g.config, win, nil); g.surface == 0 {
+		return eglErr("eglCreateWindowSurface")
+	}
+	if g.context = eglCreateContext(g.display, g.config, 0, loaded.gl.context); g.context == 0 {
+		return eglErr("eglCreateContext")
+	}
+	if eglMakeCurrent(g.display, g.surface, g.surface, g.context) == 0 {
+		return eglErr("eglMakeCurrent")
+	}
+	eglSwapInterval(g.display, 1)
+	return g.setup()
 }
 
 func (g *gpu) setup() error {
@@ -387,9 +418,12 @@ func (g *gpu) upload(pix []byte, width, height, from, to int) bool {
 	return true
 }
 
-// cell sets the window pixels a cell of tw by th texels is drawn over: a whole
-// multiple keeps each texel a block of whole pixels, and any other is filtered
-func (g *gpu) cell(cw, ch, tw, th int) {
+// cell has the raster draw RGBA at the strike's own cell, tw by th texels, and
+// sets the window pixels such a cell is drawn over: a whole multiple keeps each
+// texel a block of whole pixels, and any other is filtered
+func (g *gpu) cell(r *glyph.Raster, cw, ch, tw, th int) {
+	r.SetCell(tw, th)
+	r.SetBGRA(false)
 	g.cw, g.ch, g.tw, g.th, g.stale = cw, ch, tw, th, true
 	filter := int32(glLinear)
 	if cw%tw == 0 && ch%th == 0 {
@@ -399,8 +433,19 @@ func (g *gpu) cell(cw, ch, tw, th int) {
 	glTexParameteri(glTexture2D, glTextureMag, filter)
 }
 
-// draw clears the window and draws the frame at its cell's size, centered
-func (g *gpu) draw(winW, winH int) {
+// show takes the pixel rows of the cells the raster's last frame changed into the
+// texture, and draws it where that took any or the cell changed
+func (g *gpu) show(r *glyph.Raster, winW, winH int) {
+	pw, ph := r.Bounds()
+	first, last := r.Changed()
+	_, rh := r.Cell()
+	if g.upload(r.Pix(), pw, ph, first*rh, last*rh) || g.stale {
+		g.draw(r, winW, winH)
+	}
+}
+
+// draw clears the window and draws the texture at its cell's size, centered
+func (g *gpu) draw(_ *glyph.Raster, winW, winH int) {
 	g.stale = false
 	glViewport(0, 0, int32(winW), int32(winH))
 	glClear(glColorBufferBit)

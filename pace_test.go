@@ -266,6 +266,34 @@ func TestATerminalIsProbedAndItsAnswerAwaited(t *testing.T) {
 	a.answer()
 }
 
+// Stats counts the frames drawn, those a newer one replaced while they waited and
+// the bytes handed to the terminal, and once it answers, its round trip
+func TestStatsCountWhatBecameOfTheFrames(t *testing.T) {
+	a := &answerBackend{}
+	term := newTerm(a, ColorMode256)
+	start := time.Now()
+	if err := term.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer term.Fini()
+	if s := term.Stats(); s.Paced || s.Drawn != 0 {
+		t.Fatalf("%+v before an answer or a frame", s)
+	}
+	waitFor(t, "the probe", a.asks(1))
+	term.Flush([]Cell{{Rune: 'a'}}, 1, 1)
+	waitFor(t, "the first frame, asking", a.asks(2))
+	term.Flush([]Cell{{Rune: 'b'}}, 1, 1)
+	term.Flush([]Cell{{Rune: 'c'}}, 1, 1)
+	a.answer()
+	waitFor(t, "the held frame", func() bool { return strings.Contains(a.written(), "c") })
+	waitFor(t, "the writer to take what it holds", func() bool { return term.Stats().Bytes == uint64(len(a.written())) })
+	if s := term.Stats(); s.Drawn != 2 || s.Replaced != 1 || s.Stale != 0 || !s.Paced || s.Trip <= 0 || s.Trip > time.Since(start) {
+		t.Fatalf("%+v; want 2 frames drawn, 1 replaced, paced on a round trip under %v", s, time.Since(start))
+	}
+	a.answer()
+	a.answer()
+}
+
 // A console is not paced: no request is written to it
 func TestAConsoleIsNotPaced(t *testing.T) {
 	f := &fakeConsole{}
