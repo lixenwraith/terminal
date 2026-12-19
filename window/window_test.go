@@ -138,9 +138,9 @@ func TestAZoomStepScalesTheWindowsCell(t *testing.T) {
 }
 
 // BenchmarkPresent times a frame through the window: copy, raster and the host's
-// present, finished before the next frame, at 15 % and at every cell changed. Its
-// shapes are a window's pixels and its cell, the strike's own 12x24 or that
-// stretched: by 2, each pixel a block, or by 1.5, filtered.
+// present, by each presenter it has, finished before the next frame, at 15 % and at
+// every cell changed. Its shapes are a window's pixels and its cell, the strike's
+// own 12x24 or that stretched: by 2, each pixel a block, or by 1.5, filtered.
 func BenchmarkPresent(b *testing.B) {
 	for _, shape := range []struct {
 		name string
@@ -157,23 +157,25 @@ func BenchmarkPresent(b *testing.B) {
 			if every > 0 {
 				changed = 100 / every
 			}
-			b.Run(fmt.Sprintf("%s/changed=%d%%", shape.name, changed), func(b *testing.B) {
-				runtime.LockOSThread()
-				defer runtime.UnlockOSThread()
-				cfg := shape.cfg
-				cfg.Title, cfg.Font = "bench", atlas.Hack()
-				w, finish := benchWindow(b, cfg)
-				defer w.release()
-				frames := gameFrames(cfg.Cols*cfg.Rows, every)
-				w.Flush(frames[0], cfg.Cols, cfg.Rows)
-				w.present()
-				b.ResetTimer()
-				for i := range b.N {
-					w.Flush(frames[(i+1)%2], cfg.Cols, cfg.Rows)
+			for _, with := range presenters {
+				b.Run(fmt.Sprintf("%s/changed=%d%%/presenter=%s", shape.name, changed, with), func(b *testing.B) {
+					runtime.LockOSThread()
+					defer runtime.UnlockOSThread()
+					cfg := shape.cfg
+					cfg.Title, cfg.Font = "bench", atlas.Hack()
+					w, finish := benchWindow(b, cfg, with)
+					defer w.release()
+					frames := gameFrames(cfg.Cols*cfg.Rows, every)
+					w.Flush(frames[0], cfg.Cols, cfg.Rows)
 					w.present()
-					finish()
-				}
-			})
+					b.ResetTimer()
+					for i := range b.N {
+						w.Flush(frames[(i+1)%2], cfg.Cols, cfg.Rows)
+						w.present()
+						finish()
+					}
+				})
+			}
 		}
 	}
 }

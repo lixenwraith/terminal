@@ -1,0 +1,205 @@
+//go:build linux || freebsd
+
+package window
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"unsafe"
+
+	"github.com/lixenwraith/terminal/glyph"
+)
+
+// presenter shows the raster's frames in the window: GL draws each as a texture,
+// or the X server copies the raster's own pixels
+type presenter interface {
+	// cell has the raster draw for a window cell of cw by ch pixels, the strike's
+	// being tw by th
+	cell(r *glyph.Raster, cw, ch, tw, th int)
+	// show brings the window to the raster's last frame, from the rows it changed
+	show(r *glyph.Raster, winW, winH int)
+	// draw shows the frame whole in the window as it now is
+	draw(r *glyph.Raster, winW, winH int)
+	release()
+}
+
+// newPresenter draws with GL where a context starts on a renderer of a GPU's, and
+// else has the X server copy the raster, which outdraws a renderer on the CPU;
+// GL's software renderer is kept where the server's visual takes no such copy
+func newPresenter(dpy, win uintptr) (presenter, error) {
+	noGL := loaded.noGL
+	var soft *gpu
+	if loaded.gl != nil {
+		g, err := newGPU(dpy)
+		switch {
+		case err != nil:
+			noGL = err
+		case software(g.renderer):
+			soft = g
+		default:
+			if noGL = g.attach(win); noGL == nil {
+				return g, nil
+			}
+			g.release()
+		}
+	}
+	x, err := newXImage(dpy, win)
+	if err == nil {
+		if soft != nil {
+			soft.release()
+		}
+		return x, nil
+	}
+	if soft != nil {
+		if noGL = soft.attach(win); noGL == nil {
+			return soft, nil
+		}
+		soft.release()
+	}
+	return nil, fmt.Errorf("%v; %v", noGL, err)
+}
+
+// software reports a GL renderer that draws on the CPU: Mesa's llvmpipe, softpipe
+// or swrast, zink over lavapipe among them
+func software(renderer string) bool {
+	r := strings.ToLower(renderer)
+	return strings.Contains(r, "llvmpipe") || strings.Contains(r, "softpipe") || strings.Contains(r, "swrast")
+}
+
+// ximage shows frames without GL: the raster draws the window's own cell in the
+// visual's channel order, and XPutImage copies the rows a frame changed, each copy
+// waited on, so a slow link holds one frame and never a queue of them
+type ximage struct {
+	dpy, win, gc uintptr
+	visual       *xVisual
+	depth        int32
+	bgra         bool    // the visual's red is a pixel's third byte, as BGRA lays it out
+	img          *xImage // Xlib's view of the raster's pixels, nil without a frame
+	pix          *byte   // the pixels img was made over
+}
+
+// xVisual is Xlib's Visual, as LP64 lays it out
+type xVisual struct {
+	extData          uintptr
+	id               uint64
+	class            int32
+	red, green, blue uint64
+	bitsPerRGB       int32
+	entries          int32
+}
+
+// xImage is the head of Xlib's XImage, as LP64 lays it out, to the last field read
+type xImage struct {
+	width, height, xoffset, format int32
+	data                           *byte
+	byteOrder, bitmapUnit          int32
+	bitOrder, bitmapPad            int32
+	depth, bytesPerLine            int32
+	bitsPerPixel                   int32
+}
+
+const (
+	trueColor = 4 // a visual's class
+	zPixmap   = 2 // an image's format
+	lsbFirst  = 0 // an image's byte order
+)
+
+// newXImage takes the default visual of the window's screen where it is 24- or
+// 32-bit TrueColor, a byte a channel in one of the raster's two orders and 32
+// bits a pixel
+func newXImage(dpy, win uintptr) (*ximage, error) {
+	screen := xDefaultScreen(dpy)
+	v, depth := xDefaultVisual(dpy, screen), xDefaultDepth(dpy, screen)
+	bgr, rgb := v.red == 0xff0000 && v.blue == 0xff, v.red == 0xff && v.blue == 0xff0000
+	if v.class != trueColor || depth != 24 && depth != 32 || v.green != 0xff00 || !bgr && !rgb || packed(dpy, v, depth) != 32 {
+		return nil, errors.New("window: the X display's visual is not 24- or 32-bit TrueColor")
+	}
+	return &ximage{dpy: dpy, win: win, gc: xDefaultGC(dpy, screen), visual: v, depth: depth, bgra: bgr}, nil
+}
+
+// packed is the bits the server takes a pixel of an image of depth in
+func packed(dpy uintptr, v *xVisual, depth int32) int32 {
+	img := xCreateImage(dpy, v, uint32(depth), zPixmap, 0, nil, 1, 1, 32, 0)
+	if img == nil {
+		return 0
+	}
+	defer xFree((*byte)(unsafe.Pointer(img)))
+	return img.bitsPerPixel
+}
+
+// cell has the raster draw the window's own cell, which the server copies and
+// never scales, in the visual's order
+func (x *ximage) cell(r *glyph.Raster, cw, ch, _, _ int) {
+	r.SetCell(cw, ch)
+	r.SetBGRA(x.bgra)
+}
+
+// show copies the pixel rows of the cells the raster's last frame changed, or the
+// frame whole where its pixels are new
+func (x *ximage) show(r *glyph.Raster, winW, winH int) {
+	if x.image(r) {
+		x.draw(r, winW, winH)
+		return
+	}
+	if first, last := r.Changed(); first < last && x.img != nil {
+		_, rh := r.Cell()
+		x.put(r, winW, winH, first*rh, last*rh)
+		xSync(x.dpy, 0)
+	}
+}
+
+// draw clears what the frame, centered, leaves of the window and copies it whole
+func (x *ximage) draw(r *glyph.Raster, winW, winH int) {
+	x.image(r)
+	pw, ph := r.Bounds()
+	fx, fy := (winW-pw)/2, (winH-ph)/2
+	for _, m := range [4][4]int{{0, 0, winW, fy}, {0, fy + ph, winW, winH - fy - ph},
+		{0, fy, fx, ph}, {fx + pw, fy, winW - fx - pw, ph}} {
+		if m[2] > 0 && m[3] > 0 { // a width of 0 clears to the window's edge
+			xClearArea(x.dpy, x.win, int32(m[0]), int32(m[1]), uint32(m[2]), uint32(m[3]), 0)
+		}
+	}
+	if x.img != nil {
+		x.put(r, winW, winH, 0, ph)
+	}
+	xSync(x.dpy, 0)
+}
+
+// put copies the frame's pixel rows from y0 up to y1, the frame centered in the
+// window, and leaves out what falls outside it
+func (x *ximage) put(r *glyph.Raster, winW, winH, y0, y1 int) {
+	pw, ph := r.Bounds()
+	fx, fy := (winW-pw)/2, (winH-ph)/2
+	sx, sy, ex, ey := max(0, -fx), max(y0, -fy), min(pw, winW-fx), min(y1, winH-fy)
+	if sx < ex && sy < ey {
+		xPutImage(x.dpy, x.win, x.gc, x.img, int32(sx), int32(sy), int32(fx+sx), int32(fy+sy), uint32(ex-sx), uint32(ey-sy))
+	}
+}
+
+// image makes the XImage over the raster's pixels where they are new or none, and
+// reports whether it made one. Its pixels are laid out as a little-endian word,
+// which Xlib swaps for a server of the other order.
+func (x *ximage) image(r *glyph.Raster) bool {
+	pix := r.Pix()
+	pw, ph := r.Bounds()
+	if len(pix) > 0 && x.img != nil && x.pix == &pix[0] && int(x.img.width) == pw && int(x.img.height) == ph {
+		return false
+	}
+	x.release()
+	if len(pix) == 0 {
+		return false
+	}
+	if x.img = xCreateImage(x.dpy, x.visual, uint32(x.depth), zPixmap, 0, &pix[0], uint32(pw), uint32(ph), 32, int32(pw*4)); x.img != nil {
+		x.img.byteOrder, x.pix = lsbFirst, &pix[0]
+	}
+	return true
+}
+
+// release frees the XImage, never the raster's pixels it was made over
+func (x *ximage) release() {
+	if x.img != nil {
+		xFree((*byte)(unsafe.Pointer(x.img)))
+		x.img, x.pix = nil, nil
+	}
+}

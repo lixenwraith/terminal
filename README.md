@@ -170,7 +170,10 @@ built for other targets too opens the window in a file under that constraint.
 - Linux and FreeBSD: Xlib, EGL and a GL library are loaded at run time:
   `libX11.so.6`, `libEGL.so.1`, and `libGLESv2.so.2` or, where GLES 2 is not
   installed, as in a Steam Linux Runtime, desktop OpenGL from `libOpenGL.so.0`
-  or `libGL.so.1`. A FreeBSD build adds
+  or `libGL.so.1`. Where GL draws on the CPU (llvmpipe, softpipe, swrast) or
+  loads not at all, as on a server with no GPU or over `ssh -X`, Xlib alone
+  draws: the X server copies the rows a frame changed, on a 24- or 32-bit
+  TrueColor display. A FreeBSD build adds
   `-gcflags=github.com/ebitengine/purego/internal/fakecgo=-std`.
 - Windows 10 1703 and later, amd64 and arm64: a Win32 window on user32, gdi32
   and kernel32 alone, with no purego in the binary; `-ldflags=-H=windowsgui`
@@ -601,7 +604,9 @@ script, which draws them, rather than as a module a page calls into.
   `github.com/lixenwraith/terminal/window`, so the root keeps its imports. On
   Linux and FreeBSD EGL shows what `glyph.Raster` drew, through GLES 2 or
   desktop OpenGL, the texture taking the rows a frame changed and a frame that
-  changed none not drawn again; on Windows GDI copies each frame in its own
+  changed none not drawn again; where GL draws on the CPU or not at all, the
+  raster draws the window's own cell and the X server copies those rows
+  ([doc/window.md](doc/window.md)); on Windows GDI copies each frame in its own
   byte order, a cell that is a whole multiple of its strike stretched to blocks
   and any other drawn by the raster at the cell's own size (`Raster.SetCell`),
   so a display at 125 or 150 % filters nothing on the way. [In a desktop
