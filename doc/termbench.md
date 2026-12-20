@@ -20,8 +20,8 @@ measured.
   `tcell-full` Puts every cell and leaves the diff to tcell. Either draws a run
   of text in one style as a string (`PutStrStyled`), as text is drawn with tcell.
 - Rows a renderer can tell apart: a row of `text` comes again only 91 rows on.
-  Bubble Tea's renderer finds a scroll by matching rows, and scrolls the
-  terminal instead of redrawing it.
+  Bubble Tea's renderer and the module find a scroll by matching rows, and
+  scroll the terminal instead of redrawing it.
 
 ## Two clocks
 
@@ -217,3 +217,30 @@ an emulator, REP sends 0 to 4.4 % fewer bytes at 80x24 and 240x66 and up to
 (render-eval's `fullbg`) 19,895 → 6,077 bytes. A compare of each cell with the
 one before it, inside the loop, found every run (that flash 5,058 bytes) for text
 +15 to 20 % and plasma in 256 colors +7 to 12 %.
+
+v0.22.0 against v0.21.0, one VM of that kind, the two builds in turn fifteen times
+(400x120 ten), pinned, medians of `-runs 7`; benchstat's n=15. An attribute
+change sends what changed where shorter than a reset, the cursor moves by the
+shortest of a position, a forward and a carriage return with a line feed, and
+rows a frame moved scroll in a margin. A frame in microseconds, and its bytes;
+`~` is no change benchstat found:
+
+```
+                     v0.21.0  v0.22.0     v0.21.0     v0.22.0
+text 120x40 tc          20.2     10.0       5,035         463
+text 240x66 tc          74.1     24.9      16,134         792
+text 400x120 tc        216.4    107.2      48,527       1,380
+sparse 240x66 tc       169.8        ~      63,447      62,979
+plasma 240x66 tc       504.7        ~     511,764     511,449
+plasma 400x120 tc      1,602        ~   1,560,269   1,559,664
+pal256 240x66 256      271.1    265.4      73,232      73,038
+```
+
+`idle` read no change over forty rounds. A row with no change in time moved by
+up to 2 % from run to run, so `flush` was also counted in instructions under
+callgrind, which load does not move: plasma 1.85 % fewer in truecolor and 0.46 %
+in 256 colors, the bot captures 0.94 % fewer to 0.39 % more. Over render-eval's
+workloads, every frame checked against an emulator: a log scrolling a line a
+frame at 240x66 14,149 → 331 bytes, text restyled word by word 111,552 → 78,012,
+bold sprites 5,410 → 4,511; the bot captures of all four scenarios at the three
+sizes 0.15 to 3.4 % fewer bytes, none scrolling.

@@ -959,8 +959,10 @@ func EmergencyReset(w io.Writer) {
 		}
 	}
 
-	// A frame the crash cut short would hold back what follows until the terminal times out
+	// A frame the crash cut short would hold back what follows until the terminal
+	// times out, and could leave a scroll margin set
 	w.Write(csiSyncEnd)
+	w.Write(csiMarginReset)
 
 	w.Write(csiMouseMotionOff)
 	w.Write(csiMouseDragOff)

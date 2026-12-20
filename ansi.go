@@ -15,6 +15,11 @@ var (
 	csiCursorShow = []byte("\x1b[?25h")
 	csiCursorPos  = []byte("\x1b[") // followed by row;colH
 
+	// A margin's reset, the whole screen scrolling again (DECSTBM), and the
+	// reverse index that scrolls a margin down at its head (RI)
+	csiMarginReset  = []byte("\x1b[r")
+	csiReverseIndex = []byte("\x1bM")
+
 	// Screen modes; the alternate screen also turns off the terminal's own bidi
 	// reordering (ECMA-48 BDSM, mode 8), so right-to-left text keeps its cells
 	csiAltScreenEnter = []byte("\x1b[?1049h\x1b[8l")
@@ -74,9 +79,17 @@ func appendInt(b []byte, n int) []byte {
 	return strconv.AppendInt(b, int64(max(n, 0)), 10)
 }
 
-// appendCursorPos appends cursor positioning sequence (0-indexed input)
+// appendCursorPos appends a cursor position (0-indexed input), leaving out a
+// column of 1, and a row of 1 with it
 func appendCursorPos(b []byte, x, y int) []byte {
-	b = appendInt(append(b, csiCursorPos...), y+1)
+	b = append(b, csiCursorPos...)
+	if x == 0 {
+		if y > 0 {
+			b = appendInt(b, y+1)
+		}
+		return append(b, 'H')
+	}
+	b = appendInt(b, y+1)
 	return append(appendInt(append(b, ';'), x+1), 'H')
 }
 

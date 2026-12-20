@@ -277,11 +277,23 @@ passes it to `Flush`, which diffs it against the frame flushed before:
   cells, then of 16, that one memcmp finds unchanged costs that compare alone,
   and a cell compares as three words. The cells between the first and last set
   bits are drawn, a run of more than three unchanged ones moved over.
-- The cursor moves only where the write position is not contiguous, and SGR
-  state (fg, bg, attributes) is carried across cells: a cell in the style of
-  the cell before it costs one compare and sends nothing. A blank (a space or
-  no rune, neither underlined nor reversed) shows its background alone, so it
-  takes that alone, the foreground kept for the glyph after it.
+- The cursor moves only where the write position is not contiguous, by the
+  shortest of a cursor position, a cursor forward, and a carriage return, a line
+  feed from the row above and a forward after them. SGR state (fg, bg,
+  attributes) is carried across cells: a cell in the style of the cell before it
+  costs one compare and sends nothing, and an attribute change sends the
+  attributes turned off and on and the colors that changed, where that is
+  shorter than a reset and both colors; 16 colors restate the style from a
+  reset, as a console's bright colors set bold. A blank (a space or no rune,
+  neither underlined nor reversed) shows its background alone, so it takes that
+  alone, the foreground kept for the glyph after it.
+- A frame whose rows moved 1 to 3 up or down scrolls them, where at least half
+  the rows changed and most of those from the first that moved are the last
+  frame's moved: a margin over them (DECSTBM), as many line feeds at its foot or
+  reverse indexes at its head, and the margin reset, so only the rows that came
+  in are drawn. A log scrolling a line a frame at 240x66 sends 331 bytes where it
+  sent 14,149. A frame asks its first three changed rows whether rows moved from
+  there, a compare or two each where none did. `EmergencyReset` resets a margin.
 - On a terminal that repeats a character (REP, `CSI n b`), a run of cells that
   draw alike, the same cell or blanks on one background whatever their
   foregrounds, goes as its first cell and `CSI n b` where that is shorter than
@@ -299,10 +311,10 @@ passes it to `Flush`, which diffs it against the frame flushed before:
   WezTerm, foot, Ghostty) draws the frame whole, never the rows a read cut it
   at; others ignore it.
 - While the cursor is hidden, a frame that writes hides it again as it starts
-  and ends and leaves it at the top left (18 bytes), so a host that shows it on
-  its own (a console host repainting, a resize) never shows it where the frame's
-  last cell went, and a terminal losing rows cuts the bottom ones rather than
-  scrolling the screen up to keep it in view. A cursor shown with
+  and ends and leaves it at the top left (13 to 15 bytes), so a host that shows
+  it on its own (a console host repainting, a resize) never shows it where the
+  frame's last cell went, and a terminal losing rows cuts the bottom ones rather
+  than scrolling the screen up to keep it in view. A cursor shown with
   `SetCursorVisible(true)` is left as it is.
 - A frame built at a size the backend no longer has is dropped, against
   resize-race corruption; the next, built at the new size, renders normally. A
