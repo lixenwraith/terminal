@@ -10,7 +10,7 @@ extern "C" {
 #endif
 
 /* The ABI this header describes; lxt_abi() returns the library's */
-#define LXT_ABI_MAJOR 2
+#define LXT_ABI_MAJOR 1
 #define LXT_ABI_MINOR 0
 
 #if defined(_WIN32) && defined(LXT_BUILD)

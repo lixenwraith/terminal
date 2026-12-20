@@ -7,7 +7,7 @@
 use core::ffi::{c_char, c_int, c_void};
 use core::marker::{PhantomData, PhantomPinned};
 
-pub const LXT_ABI_MAJOR: u32 = 2;
+pub const LXT_ABI_MAJOR: u32 = 1;
 pub const LXT_ABI_MINOR: u32 = 0;
 
 pub const LXT_OK: c_int = 0;
