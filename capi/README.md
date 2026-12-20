@@ -61,7 +61,8 @@ int main(void) {
 	lxt_event ev[16];
 	for (;;)
 		for (int i = 0, n = lxt_poll(t, ev, 16, -1); i < n; i++)
-			if (ev[i].type == LXT_EVENT_KEY && ev[i].rune == 'q') {
+			if (ev[i].type == LXT_EVENT_CLOSED || // a kill or a hangup
+			    (ev[i].type == LXT_EVENT_KEY && ev[i].rune == 'q')) {
 				lxt_free(t);
 				return 0;
 			}
@@ -81,20 +82,28 @@ int main(void) {
   package's own reader drops one. `lxt_poll` takes a batch; a paste's or an
   error's text lives until the next poll on the handle. `lxt_ready`'s descriptor
   is readable while any wait, for epoll, kqueue or an event loop, and `lxt_wake`
-  ends a poll from another thread. After `lxt_fini` a poll returns
-  `LXT_EVENT_CLOSED`.
+  ends a poll from another thread. After `lxt_fini` a poll returns an
+  `LXT_EVENT_CLOSED` of its own, whatever closed before.
 - Threads: the library runs Go's runtime, which starts a few threads of its own;
   a frame allocates nothing, so its collector stays idle.
 - Fork: a child forked after the library loaded has none of those threads, and a
   call into Go there would hang: every call in it returns `LXT_EFORK` (`NULL`
   from `lxt_new`) at once. A child that runs another program (`posix_spawn`, or
   `fork` then `exec`) is unaffected.
-- Signals: while a terminal is initialized the library takes SIGWINCH, and
-  SIGCONT during `lxt_suspend`, so the program's own handlers for them do not run:
-  `lxt_on_resize` hands each size change on, on a thread of the library's. From
-  load, Go's runtime handles SIGSEGV, SIGBUS, SIGFPE, SIGPIPE and SIGURG, passing
-  a fault outside Go to the handler that was there before; a handler the program
-  installs must set `SA_ONSTACK`, which Go's threads need.
+- Signals: while a terminal is initialized the library takes SIGWINCH, SIGTERM
+  and SIGHUP, and SIGCONT during `lxt_suspend`. Go's handler for a signal it takes
+  hands nothing on to one installed before, so the program's own handlers for
+  them do not run: `lxt_on_resize` hands each size change on, on a thread of the
+  library's. From load, Go's runtime handles SIGSEGV, SIGBUS, SIGFPE, SIGPIPE and
+  SIGURG, passing a fault outside Go to the handler that was there before; a
+  handler the program installs must set `SA_ONSTACK`, which Go's threads need.
+- Kill and hangup: SIGTERM and SIGHUP are taken as the Go package takes them: each
+  arrives as an `LXT_EVENT_CLOSED` for the program to end by, `lxt_fini` restoring
+  the terminal, and one ignored as the library loaded, as under nohup, stays
+  ignored. The library has read that event by the time a second comes, so it is
+  the third before `lxt_fini` that resets the terminal and ends the program as the
+  signal would have. `lxt_set_signals(t, 0)`, before `lxt_init` or after, leaves
+  both to a host that handles them itself.
 - The tty: in raw mode Ctrl+C is a key (`LXT_KEY_CTRL_C`), never SIGINT. While a
   terminal is initialized the program reads nothing from stdin, and it flushes its
   own stdio before `lxt_init`. A crash path that cannot reach `lxt_fini` calls

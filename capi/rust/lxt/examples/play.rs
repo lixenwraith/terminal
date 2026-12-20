@@ -659,14 +659,15 @@ fn run() -> Result<(), String> {
     let _ = poller.join();
     let _ = t.fini();
     let (frames, resizes, hooks) = (p.frames, p.resizes, hooks.load(Relaxed));
-    println!("lxt-play Rust: {frames} frames, {resizes} resizes, {hooks} hook calls");
+    let line = format!("lxt-play Rust: {frames} frames, {resizes} resizes, {hooks} hook calls");
+    let _ = writeln!(std::io::stdout(), "{line}"); // println! panics where the terminal hung up
     pick(p.err.is_empty(), Ok(()), Err(p.err))
 }
 
 fn main() {
     if let Err(e) = run() {
         let usage = e.starts_with("usage:");
-        eprintln!("{}{e}", pick(usage, "", "lxt-play: "));
+        let _ = writeln!(std::io::stderr(), "{}{e}", pick(usage, "", "lxt-play: "));
         std::process::exit(pick(usage, 2, 1));
     }
 }

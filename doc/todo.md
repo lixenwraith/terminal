@@ -293,19 +293,18 @@ would need slots made as frames bring runes, as the page's mask makes them.
 Closes with the review, then one set baked as a font file of its own and judged
 from `dump`, and slots on demand only if it stays.
 
-## Input waits in Go's poller on Linux alone
+## Input waits in poll(2) on macOS
 
-- Priority: P2
-- Affected files: `polled_linux.go`, `polled_none_unix.go`, `backend_unix.go`
+- Priority: P3
+- Affected files: `polled_none_unix.go`, `backend_unix.go`
 
-On FreeBSD and macOS the reader still blocks in poll(2), so each key and each
-answer of a paced terminal costs the runtime's monitor thread its wakeups there
-([pacing.md](pacing.md#reading-the-answers)). Nothing was run on either: whether
-kqueue wakes for a terminal's input alone, and how a program opens its terminal
-again as a description of its own, where `/dev/fd` hands back the same one.
+On Linux and FreeBSD the reader waits in Go's poller; on macOS and the other
+BSDs it blocks in poll(2), so each key and each answer of a paced terminal costs
+the runtime's monitor thread its wakeups there
+([pacing.md](pacing.md#reading-the-answers)). Nothing was run on any of them.
 
-Closes with `openPolled` on FreeBSD, `backend_unix_test.go`'s tests passing
-there both ways, and the keys row of the table measured on it.
+Closes with FreeBSD's `openPolled` built and run on macOS, where kqueue is said
+to wait poorly on a terminal, and `backend_unix_test.go`'s tests passing there.
 
 ## liblxt has no `lxt_waits`
 
@@ -319,3 +318,184 @@ that go at once.
 
 Closes with `lxt_waits` beside `lxt_blocked_ns`, in the headers and the crate.
 
+
+## A Terminal's calls race where one ends or stops it
+
+- Priority: P1
+- Affected files: `terminal.go` (`Suspend`, `Fini`, `keysRaw`), `window/gl.go`
+  (`load`), `capi/capi.go` (`lxtgo_init`, `lxtgo_fini`)
+
+`Suspend` has no state of its own: a frame flushed from another goroutine while
+it waits is drawn on the main screen, and on a console the reader can switch the
+keyboard raw as the process stops, leaving a shell that reads keycodes. A second
+`Fini` returns while the first still restores. Two `window.Open` calls at once
+read entry points not yet bound. `lxt_init` from two threads closes one channel
+twice, and against `lxt_fini` leaves the terminal raw.
+
+Closes with a suspended state that every drawing call and `keysRaw` honor, a
+`Fini` that waits on the first, `load` run once, one lock across `lxt_init` and
+`lxt_fini`, and a test that makes the calls from three goroutines over a
+recording backend: no frame between the alternate screen left and entered.
+
+## A key is reported as a legacy terminal sends it
+
+- Priority: P1
+- Affected files: `key.go`, `input.go`, `keyprotocol.go` (`protoKey`),
+  `window/window.go` (`keyEvent`), `pagekeys.go`, `android/input.go`
+
+The protocol's decoder and every host fold a key to what a legacy terminal
+sends: Shift goes into the rune, Ctrl with a letter is its control key, Ctrl
+with a character that has no control byte is dropped, Super and the locks are
+never reported, and a keypad key is its main-block twin. Ctrl+Shift+T reads as
+Ctrl+T and Ctrl+1 as nothing, so a program has no such chord and nothing can
+encode a key for a child's terminal.
+
+Closes with an event that names the key apart from what it types and carries
+every modifier, a report level that asks for it, and key and mouse encoders
+whose output the decoders read back as the event.
+
+## A host draws two styles, one range of rows and no scroll
+
+- Priority: P1
+- Affected files: `frames.go` (`CellColors`, `CellFrame`), `glyph/raster.go`,
+  `window/ximage.go`, `window/window_windows.go`, `web/page.js`, `android/`
+
+Of the six styles a host draws dim and reverse; the frame record a page and a
+view read has no attributes. The raster names the rows a frame changed as one
+range, copied full width, and a scrolled screen is drawn and copied whole:
+through the X server's copy a frame that changes every cell took 6.1 ms at
+1920x1080 and 26.8 ms at 3840x2160.
+
+Closes with underlines drawn in code and strikes for bold and italic, an
+attribute word in the frame record, the changed rows as a set, and a scroll
+that the raster and the server's copy carry out.
+
+## A cell has no wide rune, strikethrough or underline style
+
+- Priority: P1
+- Affected files: `terminal.go` (`Attr`), `output.go`, `tui/style.go`
+
+Four `Attr` bits are free in a cell and two more are `tui`'s marks; a cell an
+emulator fills needs five: a wide rune, its spacer, strikethrough and two for an
+underline's shape. Closes with `tui`'s marks in a field of its own `Style`, the
+five bits with their SGR, a wide rune drawn in two columns under its bit, and a
+`RuneWidth` over the tables `CellRune` reads; a cluster as an id in `Rune` past
+U+10FFFF, and an underline's color and a link in a plane beside the cells, come
+after, the cell staying 12 bytes.
+
+## The Windows console backend has run under Wine alone
+
+- Priority: P2
+- Affected files: `backend_windows.go`, `winkeys.go`, `detect_windows_test.go`
+
+Its tests and a session ran under Wine 9.0, whose console sends no VT input and
+no close event. Not run on Windows: that a console host queues its VT sequences
+as key presses, a UTF-16 unit each, and Ctrl+Space as a press with no character
+and no scan code; a size record for each resize of the alternate screen; a
+console's close as `EventClosed` inside the system's 5 seconds; Alt with the
+number pad on a host from before 2023; liblxt's DLL with `lxt_set_signals`.
+Closes with `go test .` run in a console and a session typed in conhost on
+Windows 10 and 11, Windows Terminal and OpenSSH's.
+
+## Ctrl+Break ends a Windows program with its console as it was
+
+- Priority: P3
+- Affected files: `backend_windows.go` (`closeSignals`)
+
+Ctrl+Break raises `os.Interrupt` whatever the console's modes, and Go's default
+ends the program on the alternate screen. Closes with the decision whether the
+Terminal takes `os.Interrupt` on Windows as it takes a close, which would take
+a generated Ctrl+C too, the SIGINT Unix leaves to the program, and a run on
+Windows.
+
+## A lone ESC is Escape after 10 ms, or at any wake
+
+- Priority: P2
+- Affected files: `input.go` (`escapeWait`, `readLoop`), `keyprotocol.go`
+  (`askKeys`)
+
+An ESC with nothing after it is Escape as soon as a read returns empty: 10 ms
+on, or at once when `SetKeyReport` wakes the reader. A sequence a slow link
+cuts after its ESC then reads as Escape and the keys `[` and `A`. Closes with a
+wake told from a wait that passed, a longer wait, and none while the key
+protocol is confirmed, which sends no lone ESC for a key.
+
+## A terminal that is gone is drawn to, and polled, for ever
+
+- Priority: P2
+- Affected files: `writer.go` (`drain`), `terminal.go` (`PollEvent`),
+  `input.go` (`sendEvent`), `capi/capi.go` (`lxtgo_poll`)
+
+A failed write is dropped and frames go on being rendered, with no event. After
+`Fini` a `PollEvent` returns `EventClosed` once and then blocks, where over a
+host every poll returns it, and `lxt_poll` with no limit blocks the same way; a
+full event queue drops `EventError` and `EventClosed` as it drops keys; `Fini`
+on a terminal that hung up still waits half a second for its answers. Closes
+with one `EventError` at the first failed write and no frame after it,
+`EventClosed` from every poll of a finished terminal, and no wait for answers
+once the input has ended.
+
+## A shown cursor follows the frame
+
+- Priority: P2
+- Affected files: `output.go` (`flush`), `terminal.go` (`MoveCursor`)
+
+With the cursor shown a frame leaves it after the last cell it drew, and the
+move that puts it back is written after the frame's synchronized update; over a
+host `MoveCursor` holds from frame to frame. Closes with the Terminal keeping
+the cursor's cell and each frame ending there, inside its update.
+
+## A program's own panic restores nothing
+
+- Priority: P2
+- Affected files: `keyguard.go`
+
+A panic on a goroutine of the program's ends it with the tty raw and every mode
+set: on a pty, seven termios flags and eight screen modes left. Closes with the
+guard a console's keyboard has, which restores the termios when its program
+dies, offered for any terminal.
+
+## liblxt's calls are not all safe from any thread
+
+- Priority: P2
+- Affected files: `capi/capi.go`, `capi/lxt.h`, `capi/README.md`
+
+`lxt_error`'s text is freed by the next call that fails, on any thread. No
+length crosses the ABI, so cells short of cols by rows are read past, a fault no
+recover catches. A SIGWINCH, SIGTERM or SIGHUP handler a host installs after
+`lxt_init` replaces Go's and is dropped at `lxt_fini`. Closes with the text kept until `lxt_free`, a
+flush that takes the count, `lxt_resized` for a host that keeps the signal, and
+a C test calling from three threads, built plain and with `-race`.
+
+## The console guard starts on a variable alone, and nothing watches it
+
+- Priority: P3
+- Affected files: `keyguard.go` (`init`, `startGuard`), `console_freebsd.go`
+
+Any program that links the package runs as a guard, and exits 0, where
+`LIXENWRAITH_TERMINAL_GUARD=1` is set, and applies the keyboard mode and termios
+its descriptors 3 and 4 hand it. A guard that dies while armed leaves the
+keyboard raw with none to restore it; on FreeBSD it has its program's name, so a
+kill by name ends both. Closes with a guard that checks its own name and what 3
+and 4 are, a program that switches back when its guard ends, and a name of the
+guard's own on FreeBSD.
+
+## The diff runs a row at a time
+
+- Priority: P3
+- Affected files: `output.go` (`flush`)
+
+`flush` calls `ChangedCells` on each row, so the cells of a row past its last 64
+miss the vector kernel: at 240x66 with a fifth of the cells changed the rows
+took 11.1 µs and one call over the frame 7.9. Closes with one call a frame and
+each row's bits read at its offset.
+
+## The X window wakes ten times a second and ends with its server
+
+- Priority: P3
+- Affected files: `window/window_x11.go` (`watch`), `window/gl.go` (`load`)
+
+`watch` polls the X connection every 100 ms to notice `Close`, and no error
+handler is set, so a server that goes away ends the process inside Xlib with no
+`Fini`. Closes with a pipe polled beside the connection, and an exit handler
+(`XSetIOErrorExitHandler`) where libX11 has one, posting `EventClosed`.

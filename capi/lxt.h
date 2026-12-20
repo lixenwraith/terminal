@@ -10,7 +10,7 @@ extern "C" {
 #endif
 
 /* The ABI this header describes; lxt_abi() returns the library's */
-#define LXT_ABI_MAJOR 1
+#define LXT_ABI_MAJOR 2
 #define LXT_ABI_MINOR 0
 
 #if defined(_WIN32) && defined(LXT_BUILD)
@@ -274,6 +274,11 @@ LXT_API int lxt_on_resize(lxt_terminal *t, lxt_resize_fn fn, void *ctx);
 LXT_API int lxt_set_mouse(lxt_terminal *t, int mode);
 LXT_API int lxt_set_paste(lxt_terminal *t, int on);
 LXT_API int lxt_set_focus(lxt_terminal *t, int on);
+
+/* On, as it is until turned off, the library takes SIGTERM and SIGHUP from
+ * lxt_init to lxt_fini, and each arrives as an LXT_EVENT_CLOSED to end by. Off,
+ * before lxt_init or after, they are the program's own. */
+LXT_API int lxt_set_signals(lxt_terminal *t, int on);
 
 /* Asks for keys at report (LXT_KEY_REPORT_*) from the first of allow's
  * LXT_KEY_SOURCE_* the terminal has; an LXT_EVENT_KEY_REPORT answers */

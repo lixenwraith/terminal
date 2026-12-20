@@ -36,6 +36,7 @@ fn init_without_a_terminal_fails_with_a_reason() {
     #[allow(unreachable_code)]
     {
         let t = Terminal::new(None).unwrap();
+        t.set_signals(false).unwrap(); // given up before init, as after
         let err = t.init().unwrap_err();
         assert!(!err.message.is_empty(), "{err:?}");
     }

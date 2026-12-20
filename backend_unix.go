@@ -305,6 +305,17 @@ func (b *unixBackend) Read(wait time.Duration) ([]byte, error) {
 	}
 }
 
+// closeSignals are a kill's and a hangup's, which end a program on a terminal
+func (b *unixBackend) closeSignals() []os.Signal {
+	return []os.Signal{syscall.SIGTERM, syscall.SIGHUP}
+}
+
+// die gives sig its own action back, whoever else took it, and sends it
+func (b *unixBackend) die(sig os.Signal) {
+	signal.Reset(sig)
+	unix.Kill(os.Getpid(), sig.(syscall.Signal))
+}
+
 // keySources: the console's keyboard on a console, and the key protocol,
 // which the terminal is asked about
 func (b *unixBackend) keySources() KeySource {

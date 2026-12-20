@@ -56,22 +56,33 @@ func controllingTTY() *os.File {
 	return os.NewFile(uintptr(h), "CONOUT$")
 }
 
+// resetTerminalMode puts the console a Terminal changed back as Init found it,
+// modes and output code page, and with none changed sets the modes a shell
+// starts with. It opens the console anew and takes no lock, for a reset from a
+// panic that may hold one; errors are ignored.
 func resetTerminalMode() {
-	saneIn := uint32(windows.ENABLE_PROCESSED_INPUT |
-		windows.ENABLE_LINE_INPUT |
-		windows.ENABLE_ECHO_INPUT |
-		windows.ENABLE_MOUSE_INPUT |
-		windows.ENABLE_QUICK_EDIT_MODE |
-		windows.ENABLE_EXTENDED_FLAGS)
-	saneOut := uint32(windows.ENABLE_PROCESSED_OUTPUT | windows.ENABLE_WRAP_AT_EOL_OUTPUT)
-
+	found := conFound.Swap(nil)
+	if found == nil {
+		found = &conModes{
+			in: windows.ENABLE_PROCESSED_INPUT |
+				windows.ENABLE_LINE_INPUT |
+				windows.ENABLE_ECHO_INPUT |
+				windows.ENABLE_MOUSE_INPUT |
+				windows.ENABLE_QUICK_EDIT_MODE |
+				windows.ENABLE_EXTENDED_FLAGS,
+			out: windows.ENABLE_PROCESSED_OUTPUT | windows.ENABLE_WRAP_AT_EOL_OUTPUT,
+		}
+	}
 	if h, err := openConsoleDev("CONIN$"); err == nil {
-		windows.SetConsoleMode(h, saneIn)
+		windows.SetConsoleMode(h, found.in)
 		windows.CloseHandle(h)
 	}
 	if h, err := openConsoleDev("CONOUT$"); err == nil {
-		windows.SetConsoleMode(h, saneOut)
+		windows.SetConsoleMode(h, found.out)
 		windows.CloseHandle(h)
+	}
+	if found.outCP != 0 {
+		windows.SetConsoleOutputCP(found.outCP)
 	}
 }
 

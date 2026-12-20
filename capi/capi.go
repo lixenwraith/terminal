@@ -133,7 +133,8 @@ func lxtgo_init(p C.uintptr_t) (rc C.int) {
 }
 
 // pump moves the Terminal's events to the queue, calling the hook on a resize,
-// until the input closes or Fini posts the close
+// until a close ends it. A signal's close is queued here; lxtgo_fini queues its
+// own once the pump is gone, so a poll waiting on Fini gets one whichever ended it.
 func (h *handle) pump() {
 	defer close(h.pumped)
 	for {
@@ -141,21 +142,30 @@ func (h *handle) pump() {
 		if ev.Type == terminal.EventResize {
 			h.resized(ev.Width, ev.Height)
 		}
+		closed := ev.Type == terminal.EventClosed
 		h.mu.Lock()
-		if len(h.queue) < queueMost || ev.Type == terminal.EventClosed {
-			h.queue = append(h.queue, ev)
-			if len(h.queue) == 1 && h.ready != nil {
-				h.ready.set()
-			}
+		if !closed || !h.finished {
+			h.pushLocked(ev)
 		}
 		h.mu.Unlock()
-		select {
-		case h.kick <- struct{}{}:
-		default:
-		}
-		if ev.Type == terminal.EventClosed {
+		if closed {
 			return
 		}
+	}
+}
+
+// pushLocked queues ev, past queueMost a close alone, and has a poll waiting
+// look. Caller MUST hold mu.
+func (h *handle) pushLocked(ev terminal.Event) {
+	if len(h.queue) < queueMost || ev.Type == terminal.EventClosed {
+		h.queue = append(h.queue, ev)
+		if len(h.queue) == 1 && h.ready != nil {
+			h.ready.set()
+		}
+	}
+	select {
+	case h.kick <- struct{}{}:
+	default:
 	}
 }
 
@@ -184,8 +194,11 @@ func lxtgo_fini(p C.uintptr_t) (rc C.int) {
 	h.mu.Unlock()
 	h.t.Fini()
 	if started {
-		h.t.PostEvent(terminal.Event{Type: terminal.EventClosed})
+		h.t.PostEvent(terminal.Event{Type: terminal.EventClosed}) // ends a pump no signal ended
 		<-pumped
+		h.mu.Lock()
+		h.pushLocked(terminal.Event{Type: terminal.EventClosed})
+		h.mu.Unlock()
 	}
 	return C.LXT_OK
 }
@@ -517,6 +530,16 @@ func lxtgo_set_focus(p C.uintptr_t, on C.int) (rc C.int) {
 	}
 	defer h.rescue(&rc)
 	return h.result(h.t.SetFocusMode(on != 0))
+}
+
+//export lxtgo_set_signals
+func lxtgo_set_signals(p C.uintptr_t, on C.int) (rc C.int) {
+	h := lookup(p)
+	if h == nil {
+		return C.LXT_EINVAL
+	}
+	defer h.rescue(&rc)
+	return h.result(h.t.SetSignalMode(on != 0))
 }
 
 //export lxtgo_set_key_report

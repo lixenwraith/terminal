@@ -90,7 +90,7 @@ Each answer is input, so a paced program's reader wakes once a frame, as it does
 for each key. While the reader blocked in poll(2), a wake cost Go's runtime
 dozens more, 38 a key and 73 an answer below: its monitor thread polls a thread
 that has just entered a system call, every 20 µs and then less often, until it
-takes that thread's P away 10 ms on. From v0.23.0 on Linux the reader waits in
+takes that thread's P away 10 ms on. On Linux and FreeBSD the reader waits in
 Go's poller and no thread blocks.
 
 What the poller holds is an epoll of the terminal's input alone. It wakes for a
@@ -116,5 +116,22 @@ no input, no frames             1        0        0         0        0
   of its CPU. Its rounds ran 1,044 to 1,192 ms before and 577 to 842 after.
 - Plasma, 525 KB a frame, is within its rounds' spread either way: 1,618 to
   1,769 ms before, 1,689 to 1,758 after.
-- Every key typed arrived in both. FreeBSD and macOS read as before.
+- Every key typed arrived in both. macOS reads as before.
+
+On FreeBSD the poller cannot hold a kqueue, so it holds the input itself and
+its wait for writes is deleted from the poller's own kqueue. FreeBSD 15.1 in an
+emulated machine, 240x66, the reader in poll(2) against the poller, two rounds:
+CPU in milliseconds, which emulation stretches, and the times the program gave
+up its thread, over 10 s.
+
+```
+                                   poll(2)             poller
+program                          CPU   yielded       CPU   yielded
+200 keys, 20 a second            752     8,014       343     1,212
+40 cells a frame, 24 frames/s   1476    13,897       655     2,488
+plasma tc, 60 frames/s          5429    89,103      5256    83,223
+```
+
+With the wait for writes left in the kqueue, plasma took 6,857 ms and yielded
+106,820 times.
 

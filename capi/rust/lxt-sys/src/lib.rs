@@ -7,7 +7,7 @@
 use core::ffi::{c_char, c_int, c_void};
 use core::marker::{PhantomData, PhantomPinned};
 
-pub const LXT_ABI_MAJOR: u32 = 1;
+pub const LXT_ABI_MAJOR: u32 = 2;
 pub const LXT_ABI_MINOR: u32 = 0;
 
 pub const LXT_OK: c_int = 0;
@@ -91,6 +91,7 @@ extern "C" {
     pub fn lxt_set_mouse(t: *mut lxt_terminal, mode: c_int) -> c_int;
     pub fn lxt_set_paste(t: *mut lxt_terminal, on: c_int) -> c_int;
     pub fn lxt_set_focus(t: *mut lxt_terminal, on: c_int) -> c_int;
+    pub fn lxt_set_signals(t: *mut lxt_terminal, on: c_int) -> c_int;
     pub fn lxt_set_key_report(t: *mut lxt_terminal, report: c_int, allow: c_int) -> c_int;
     pub fn lxt_suspend(t: *mut lxt_terminal) -> c_int;
     pub fn lxt_cell_rune(r: i32) -> i32;

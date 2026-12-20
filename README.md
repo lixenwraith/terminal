@@ -110,7 +110,7 @@ func main() {
         case terminal.EventResize:
             w, h = ev.Width, ev.Height
             cells = make([]terminal.Cell, w*h)
-        case terminal.EventClosed: // a window's close button
+        case terminal.EventClosed: // a window's close button, a kill, a hangup
             return
         }
     }
@@ -449,7 +449,7 @@ redirected, so the reset never lands in the program's output; in a browser it
 does nothing. It leaves the screen as `Fini` does, erasing nothing, and on Unix
 the tty in the mode `Init` found it in. A goroutine of the package's own that
 panics resets the same way before the panic ends the program; a panic on a
-goroutine of the program's is the program's to recover, and no signal is taken.
+goroutine of the program's is the program's to recover.
 
 ### RGB → 256 mapping
 
@@ -496,7 +496,15 @@ frame rate, is `color`'s too: its README has each.
   `SetFocusMode(true)`, whatever the keys report; a terminal without focus
   reports sends none, of the hosts only a window does, and nothing says which
   holds before the first.
-- `EventError`, `EventClosed`
+- `EventError`, `EventClosed`: the input failed or ended, a window's close
+  button was pressed, the program was sent SIGTERM or SIGHUP on Unix, or its
+  console was closed on Windows. The program ends by it, `Fini` restoring the
+  terminal. A second such signal that finds the event unread, as where a
+  program polls nothing, resets the terminal and ends the program as the signal
+  would have; one the program was started ignoring stays ignored. A Windows
+  console closes once, and the system ends a program still running 5 seconds
+  after. `SetSignalMode(false)`, before `Init` or after, leaves the signals to
+  a program that takes them itself.
 
 How input is read:
 
@@ -505,12 +513,14 @@ How input is read:
   the key that follows otherwise (rxvt's Alt+arrows).
 - Otherwise the reader waits on input with no limit, so an idle terminal takes
   no wakeups, and only a lone ESC, a paste, a key protocol exchange or keys held
-  on a console bound the wait. On Linux the wait is Go's poller's, on an epoll
-  of the terminal's input alone, so no thread blocks in a system call and input
+  on a console bound the wait. On Linux and FreeBSD the wait is Go's poller's,
+  on the terminal's input alone, so no thread blocks in a system call and input
   costs the runtime no wakeups of its own
   ([doc/pacing.md](doc/pacing.md#reading-the-answers)). On other Unix systems
-  the read polls the terminal beside a pipe that `Wake` writes to. Windows still
-  checks every 10 ms inside its read.
+  the read polls the terminal beside a pipe that `Wake` writes to. On Windows
+  it waits on the console's input beside an event that `Wake` sets, and takes
+  the input as records, a VT sequence's UTF-16 units one each: a key that types
+  nothing never holds it, and no code page reads the keys.
 - Partial UTF-8 and escape sequences at read boundaries are reassembled in a
   persistent buffer.
 - With paste mode off, a paste marker is not a paste. A paste whose end marker
@@ -531,8 +541,11 @@ on Unix and `CONIN$` or `CONOUT$` on Windows, so `app > out.toml` and
 the terminal. Windows needs one of stdin, stdout and stderr left on the
 console to know it is the one the user sees: with all three redirected
 (mintty without ConPTY) the process's console is a hidden one, and `Init`
-refuses it. A resize on Windows arrives with the console's size record, and a
-poll every 100 ms catches a record a read took past.
+refuses it. A resize on Windows arrives with the console's size record, which
+the reader takes among the keys. `Init` sets the console's output code page to
+UTF-8, and `Fini` and `EmergencyReset` put back the modes and the code page
+`Init` found. Ctrl+Break is a signal no console mode turns off: it ends a
+program that does not take `os.Interrupt`, the console left as it was.
 
 `Suspend` is a program's Ctrl+Z, a raw terminal sending the key rather than
 the signal: the screen goes back as `Fini` leaves it, the process stops until

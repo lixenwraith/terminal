@@ -1,7 +1,8 @@
 // The library on a pseudo-terminal, the parent playing the terminal: the child
 // draws a frame, reads a key, follows a resize through the hook and the queue,
-// watches the ready descriptor, and restores the screen. The child runs this
-// program again rather than going on after the fork, which the library refuses.
+// watches the ready descriptor, takes a kill itself or as an event, and restores
+// the screen. The child runs this program again rather than going on after the
+// fork, which the library refuses.
 #define _DEFAULT_SOURCE
 #define _DARWIN_C_SOURCE
 #include <errno.h>
@@ -52,6 +53,13 @@ static void hook(void *ctx, int cols, int rows) {
 	seen_rows = rows;
 }
 
+static volatile sig_atomic_t kills; // the SIGTERMs the program's own handler took
+
+static void killed(int sig) {
+	(void)sig;
+	kills++;
+}
+
 // next is the first event of type within ten seconds
 static lxt_event next(lxt_terminal *t, int type) {
 	lxt_event ev[8];
@@ -68,6 +76,8 @@ static lxt_event next(lxt_terminal *t, int type) {
 
 static int child(void) {
 	setenv("TERM", "xterm-256color", 1);
+	struct sigaction sa = {.sa_handler = killed, .sa_flags = SA_ONSTACK};
+	REQUIRE(sigaction(SIGTERM, &sa, NULL) == 0, "sigaction\n");
 	lxt_terminal *t = lxt_new(LXT_COLOR_MODE_TRUE_COLOR);
 	REQUIRE(t && lxt_init(t) == LXT_OK, "init: %s\n", lxt_error(t));
 	REQUIRE(lxt_on_resize(t, hook, NULL) == LXT_OK, "hook\n");
@@ -97,8 +107,25 @@ static int child(void) {
 	REQUIRE(poll(&pf, 1, 0) == 0, "ready still readable with nothing queued\n");
 	say("ready\n");
 
+	// Off, a kill is the program's own: the handler found at init runs
+	REQUIRE(lxt_set_signals(t, 0) == LXT_OK, "set_signals: %s\n", lxt_error(t));
+	say("own\n");
+	for (int tries = 0; !kills && tries < 100; tries++)
+		poll(NULL, 0, 100);
+	REQUIRE(kills == 1, "the program's handler took %d kills\n", (int)kills);
 	REQUIRE(lxt_fini(t) == LXT_OK, "fini\n");
-	REQUIRE(lxt_poll(t, evs, 8, 0) >= 1 && evs[0].type == LXT_EVENT_CLOSED, "no close after fini\n");
+	REQUIRE(lxt_poll(t, evs, 8, 0) == 1 && evs[0].type == LXT_EVENT_CLOSED, "no close after fini\n");
+	lxt_free(t);
+
+	// On, as a terminal starts: a kill is an event to end by, the handler does
+	// not run, and fini's own close follows the signal's
+	t = lxt_new(LXT_COLOR_MODE_TRUE_COLOR);
+	REQUIRE(t && lxt_init(t) == LXT_OK, "init again: %s\n", lxt_error(t));
+	say("again\n");
+	next(t, LXT_EVENT_CLOSED);
+	REQUIRE(kills == 1, "the handler ran with the signals taken\n");
+	REQUIRE(lxt_fini(t) == LXT_OK, "fini\n");
+	REQUIRE(lxt_poll(t, evs, 8, 0) == 1 && evs[0].type == LXT_EVENT_CLOSED, "no close after fini\n");
 	lxt_free(t);
 	say("done\n");
 	return 0;
@@ -126,10 +153,11 @@ static int parent(const char *self) {
 	static char screen[1 << 20], lines[4096];
 	size_t got = 0, have = 0;
 	int step = 0;
-	const char *steps[] = {"drawn\n", "key\n", "resized\n", "ready\n", "done\n"};
+	const char *steps[] = {"drawn\n", "key\n", "resized\n", "ready\n", "own\n", "again\n", "done\n"};
+	const int last = sizeof steps / sizeof *steps;
 	time_t deadline = time(NULL) + 30;
 	int ended = 0; // the child closed its report
-	while (step < 5 && !ended && time(NULL) < deadline) {
+	while (step < last && !ended && time(NULL) < deadline) {
 		struct pollfd pf[2] = {{master, POLLIN, 0}, {rep[0], POLLIN, 0}};
 		if (poll(pf, 2, 200) < 0 && errno != EINTR)
 			return perror("poll"), 1;
@@ -154,7 +182,7 @@ static int parent(const char *self) {
 		// Every step the child reported, one read may hold several. The frame is
 		// on the screen before the size changes, as a frame held across a resize
 		// is dropped for the next.
-		while (step < 5 && strstr(lines, steps[step]) && (step != 0 || strchr(screen, 'X'))) {
+		while (step < last && strstr(lines, steps[step]) && (step != 0 || strchr(screen, 'X'))) {
 			switch (step++) {
 			case 0:
 				if (write(master, "q", 1) != 1)
@@ -168,6 +196,11 @@ static int parent(const char *self) {
 			case 2:
 				if (write(master, "r", 1) != 1)
 					return perror("write"), 1;
+				break;
+			case 4:
+			case 5:
+				if (kill(pid, SIGTERM) != 0)
+					return perror("kill"), 1;
 				break;
 			}
 		}
@@ -183,7 +216,7 @@ static int parent(const char *self) {
 	}
 	screen[got] = 0;
 	int status = 0;
-	if (step < 5) {
+	if (step < last) {
 		kill(pid, SIGKILL);
 		waitpid(pid, &status, 0);
 		fprintf(stderr, "stopped before %s", steps[step]);
