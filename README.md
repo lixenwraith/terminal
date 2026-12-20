@@ -359,13 +359,15 @@ seconds; one that stops is not waited on past its deadline; `Fini` and `Suspend`
 read the answers still out before handing the terminal back.
 [doc/pacing.md](doc/pacing.md) has why, and what it saves and costs.
 
+`Waits()` says whether a frame flushed now would wait, a write being out or the
+pace holding frames: a program that draws none while it does draws only frames
+that go at once, each as new as when it went. Over a host it is false.
+
 A Terminal from `New` or `NewWithBackend` has `Stats()`, read by assertion
 outside the interface (`t.(interface{ Stats() terminal.Stats })`), for a debug
 log: the frames drawn, replaced while they waited and dropped for a stale size,
 the bytes handed to the terminal, and while paced, the round trip and the rate
-answers come at. `Waits` says whether a frame flushed now would wait, a write
-being out or the pace holding frames: a program that draws none while it does
-draws only frames that go at once, each as new as when it went.
+answers come at.
 
 Auto-wrap and, where the terminal follows ECMA-48 mode 8 (VTE), its own bidi
 reordering are off during the session: the bottom-right cell is writable
@@ -499,9 +501,13 @@ How input is read:
   after it. ESC ESC is Alt+Escape alone, Escape before a paste, and Alt with
   the key that follows otherwise (rxvt's Alt+arrows).
 - Otherwise the reader waits on input with no limit, so an idle terminal takes
-  no wakeups: on Unix the read polls the terminal beside a pipe that `Wake`
-  writes to, and only a lone ESC, a paste, a key protocol exchange or keys held
-  on a console bound the wait. Windows still checks every 10 ms inside its read.
+  no wakeups, and only a lone ESC, a paste, a key protocol exchange or keys held
+  on a console bound the wait. On Linux the wait is Go's poller's, on an epoll
+  of the terminal's input alone, so no thread blocks in a system call and input
+  costs the runtime no wakeups of its own
+  ([doc/pacing.md](doc/pacing.md#reading-the-answers)). On other Unix systems
+  the read polls the terminal beside a pipe that `Wake` writes to. Windows still
+  checks every 10 ms inside its read.
 - Partial UTF-8 and escape sequences at read boundaries are reassembled in a
   persistent buffer.
 - With paste mode off, a paste marker is not a paste. A paste whose end marker

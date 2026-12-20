@@ -292,6 +292,19 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   `ESC _ TBF ESC \`, which emulators ignore: `check` splits on it to compare
   frame by frame.
 
+## The input wait
+
+- Go's poller asks epoll for writes as for reads, edge by edge, of every file
+  it holds: a tty in it wakes a thread each time the terminal has taken output,
+  which `strace -f -e trace=epoll_pwait` shows as `EPOLLOUT` alone. An epoll fd
+  is never writable, and `os.NewFile` puts a non-blocking one in the poller.
+- `File.Fd` puts a file back in blocking mode and its deadlines stop working:
+  `SyscallConn` reaches the descriptor without that. A deadline already passed
+  fails a read before it looks at the descriptor.
+- What the runtime's monitor thread costs shows per thread in
+  `/proc/PID/task/*/schedstat` (CPU ns, wait ns, times scheduled): one thread
+  with most of the process's slices and `nanosleep` in its `syscall` file.
+
 ## Tests
 
 - A test over a host is deterministic with an unbuffered `Events` channel: a

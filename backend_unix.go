@@ -26,12 +26,28 @@ type unixBackend struct {
 	console keyConsole // the console input comes from, nil off one
 	buf     [256]byte  // what Read returns, valid until the next Read
 
-	// The pipe Wake writes to and Read polls beside the input, -1 while closed
+	// The input where Go's poller waits on it, nil where it has none. A Read
+	// there holds no thread in a system call; one that does costs the runtime's
+	// monitor thread dozens of wakeups each time input ends it, and a paced
+	// terminal's answer ends one every frame
+	rd polledInput
+
+	// The pipe Wake writes to and Read polls beside the input where rd is nil,
+	// -1 while closed
 	wakeMu sync.Mutex
 	wake   [2]int
 
 	resizeStopCh chan struct{}
 	resizeDoneCh chan struct{}
+}
+
+// polledInput is a terminal's input read through Go's poller
+type polledInput interface {
+	// read is Backend's Read into p: no bytes and no error once wait passes or
+	// wake is called
+	read(p []byte, wait time.Duration) (int, error)
+	wake()
+	close()
 }
 
 func newTerminal(c ColorMode) Terminal { return newTerm(newBackend(), c) }
@@ -66,14 +82,16 @@ func (b *unixBackend) Init() error {
 		}
 	}
 
-	if err := b.openWake(); err != nil {
-		b.closeTTY()
-		return err
+	if b.rd = openPolled(b.inFd); b.rd == nil {
+		if err := b.openWake(); err != nil {
+			b.closeTTY()
+			return err
+		}
 	}
 	cooked, _ := unix.IoctlGetTermios(b.inFd, tcgets)
 	old, err := term.MakeRaw(b.inFd)
 	if err != nil {
-		b.closeWake()
+		b.closeRead()
 		b.closeTTY()
 		return err
 	}
@@ -135,8 +153,18 @@ func (b *unixBackend) Fini() {
 	if b.oldTerm != nil {
 		term.Restore(b.inFd, b.oldTerm)
 	}
-	b.closeWake()
+	b.closeRead()
 	b.closeTTY()
+}
+
+// closeRead closes what Read waits on. The poller's input stays set, so a Wake
+// that comes after finds it closed and no pipe
+func (b *unixBackend) closeRead() {
+	if b.rd != nil {
+		b.rd.close()
+		return
+	}
+	b.closeWake()
 }
 
 // openWake makes the wake pipe, both ends non-blocking and closed on exec
@@ -175,8 +203,13 @@ func (b *unixBackend) closeWake() {
 	}
 }
 
-// Wake writes to the wake pipe; one already full holds a wake that is pending
+// Wake writes to the wake pipe where Read polls it; one already full holds a
+// wake that is pending
 func (b *unixBackend) Wake() {
+	if b.rd != nil {
+		b.rd.wake()
+		return
+	}
 	b.wakeMu.Lock()
 	defer b.wakeMu.Unlock()
 	if b.wake[1] >= 0 {
@@ -207,9 +240,17 @@ func (b *unixBackend) Write(p []byte) error {
 	return err
 }
 
-// Read polls the input beside the wake pipe, so a read with no limit waits on
-// the terminal without a wakeup until input or Wake
+// Read waits in Go's poller where the input has a file there, and else polls
+// it beside the wake pipe: either way a read with no limit waits on the
+// terminal without a wakeup until input or Wake
 func (b *unixBackend) Read(wait time.Duration) ([]byte, error) {
+	if b.rd != nil {
+		n, err := b.rd.read(b.buf[:], wait)
+		if err != nil || n == 0 {
+			return nil, err
+		}
+		return b.buf[:n], nil
+	}
 	b.wakeMu.Lock()
 	fds := []unix.PollFd{{Fd: int32(b.inFd), Events: unix.POLLIN}, {Fd: int32(b.wake[0]), Events: unix.POLLIN}}
 	b.wakeMu.Unlock()

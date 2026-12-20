@@ -296,18 +296,18 @@ func TestStatsCountWhatBecameOfTheFrames(t *testing.T) {
 
 // Waits says whether a frame flushed now would wait: while a write is out, and
 // while the pace holds frames for the probe's answer, and not once either ends
-func TestStatsSayWhetherAFrameWouldWait(t *testing.T) {
+func TestWaitsSaysWhetherAFrameWouldWait(t *testing.T) {
 	f := &fakeBackend{gate: make(chan struct{})}
 	term := newTerm(f, ColorMode256)
 	if err := term.Init(); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, "the first write to go out", func() bool { return term.Blocked() > 0 })
-	if !term.Stats().Waits {
+	if !term.Waits() {
 		t.Fatal("a frame flushed while a write is out would go")
 	}
 	close(f.gate)
-	waitFor(t, "the write to end", func() bool { return !term.Stats().Waits })
+	waitFor(t, "the write to end", func() bool { return !term.Waits() })
 	term.Fini()
 
 	a := &answerBackend{}
@@ -317,14 +317,14 @@ func TestStatsSayWhetherAFrameWouldWait(t *testing.T) {
 	}
 	defer term.Fini()
 	waitFor(t, "the probe", a.asks(1))
-	waitFor(t, "the probe's write to end", func() bool { return !term.Stats().Waits })
+	waitFor(t, "the probe's write to end", func() bool { return !term.Waits() })
 	term.Flush([]Cell{{Rune: 'α'}}, 1, 1)
 	waitFor(t, "the first frame, asking", a.asks(2))
-	if !term.Stats().Waits {
+	if !term.Waits() {
 		t.Fatal("a frame flushed while the probe's answer is out would go")
 	}
 	a.answer()
-	waitFor(t, "the answer", func() bool { return !term.Stats().Waits })
+	waitFor(t, "the answer", func() bool { return !term.Waits() })
 	term.Flush([]Cell{{Rune: 'β'}}, 1, 1)
 	if s := term.Stats(); s.Drawn != 2 || s.Replaced != 0 {
 		t.Fatalf("%+v; want a frame flushed while none would wait drawn at once", s)
