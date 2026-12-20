@@ -501,9 +501,13 @@ How input is read:
   after it. ESC ESC is Alt+Escape alone, Escape before a paste, and Alt with
   the key that follows otherwise (rxvt's Alt+arrows).
 - Otherwise the reader waits on input with no limit, so an idle terminal takes
-  no wakeups: on Unix the read polls the terminal beside a pipe that `Wake`
-  writes to, and only a lone ESC, a paste, a key protocol exchange or keys held
-  on a console bound the wait. Windows still checks every 10 ms inside its read.
+  no wakeups, and only a lone ESC, a paste, a key protocol exchange or keys held
+  on a console bound the wait. On Linux the wait is Go's poller's, on an epoll
+  of the terminal's input alone, so no thread blocks in a system call and input
+  costs the runtime no wakeups of its own
+  ([doc/pacing.md](doc/pacing.md#reading-the-answers)). On other Unix systems
+  the read polls the terminal beside a pipe that `Wake` writes to. Windows still
+  checks every 10 ms inside its read.
 - Partial UTF-8 and escape sequences at read boundaries are reassembled in a
   persistent buffer.
 - With paste mode off, a paste marker is not a paste. A paste whose end marker

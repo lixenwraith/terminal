@@ -292,3 +292,30 @@ a strike's texture holds a slot for every glyph of its font, so a bitmap host
 would need slots made as frames bring runes, as the page's mask makes them.
 Closes with the review, then one set baked as a font file of its own and judged
 from `dump`, and slots on demand only if it stays.
+
+## Input waits in Go's poller on Linux alone
+
+- Priority: P2
+- Affected files: `polled_linux.go`, `polled_none_unix.go`, `backend_unix.go`
+
+On FreeBSD and macOS the reader still blocks in poll(2), so each key and each
+answer of a paced terminal costs the runtime's monitor thread its wakeups there
+([pacing.md](pacing.md#reading-the-answers)). Nothing was run on either: whether
+kqueue wakes for a terminal's input alone, and how a program opens its terminal
+again as a description of its own, where `/dev/fd` hands back the same one.
+
+Closes with `openPolled` on FreeBSD, `backend_unix_test.go`'s tests passing
+there both ways, and the keys row of the table measured on it.
+
+## liblxt has no `lxt_waits`
+
+- Priority: P3
+- Affected files: `capi/capi.go`, `capi/lxt.h`, `capi/lxt.hpp`,
+  `capi/rust/lxt/src/lib.rs`
+
+`Waits` is in the `Terminal` interface from v0.23.0, and the C ABI has
+`lxt_blocked_ns` alone: a C, C++ or Rust program cannot draw only the frames
+that go at once.
+
+Closes with `lxt_waits` beside `lxt_blocked_ns`, in the headers and the crate.
+

@@ -83,3 +83,38 @@ link             frames         p50     p99     p50     p99     p50     p99
   goes at the answer itself.
 - `Waits` reads in 13 ns, and while paced a clock read more, 58 ns: 3.5 µs a
   second at 60 frames.
+
+## Reading the answers
+
+Each answer is input, so a paced program's reader wakes once a frame, as it does
+for each key. While the reader blocked in poll(2), a wake cost Go's runtime
+dozens more, 38 a key and 73 an answer below: its monitor thread polls a thread
+that has just entered a system call, every 20 µs and then less often, until it
+takes that thread's P away 10 ms on. From v0.23.0 on Linux the reader waits in
+Go's poller and no thread blocks.
+
+What the poller holds is an epoll of the terminal's input alone. It wakes for a
+file that can be written as for one that can be read, and a terminal can be
+written each time it has taken output: with the terminal itself in the poller,
+plasma's frames below cost 17 % more CPU than under poll(2) and were scheduled
+60 % more often, over seven rounds.
+
+v0.23.0 against v0.22.0 in tmux at 240x66, on a shared 4-vCPU VM with the
+program on two of its cores, the builds in turn: CPU time in milliseconds and
+times a thread was scheduled, over 10 s, the mean of the rounds.
+
+```
+                                         v0.22.0            v0.23.0
+program                    rounds      CPU    sched       CPU    sched
+vif, two bots, 24 frames/s      4     1132   29,098       744   11,619
+plasma tc, 60 frames/s          3     1699   83,373      1723   78,856
+200 keys, 20 a second           3      144    8,539        31      966
+no input, no frames             1        0        0         0        0
+```
+
+- vif's frames are small and each is answered: reading the answers was a third
+  of its CPU. Its rounds ran 1,044 to 1,192 ms before and 577 to 842 after.
+- Plasma, 525 KB a frame, is within its rounds' spread either way: 1,618 to
+  1,769 ms before, 1,689 to 1,758 after.
+- Every key typed arrived in both. FreeBSD and macOS read as before.
+
