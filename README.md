@@ -282,6 +282,18 @@ passes it to `Flush`, which diffs it against the frame flushed before:
   the cell before it costs one compare and sends nothing. A blank (a space or
   no rune, neither underlined nor reversed) shows its background alone, so it
   takes that alone, the foreground kept for the glyph after it.
+- On a terminal that repeats a character (REP, `CSI n b`), a run of cells that
+  draw alike, the same cell or blanks on one background whatever their
+  foregrounds, goes as its first cell and `CSI n b` where that is shorter than
+  the characters: a fill or a flash of the screen sends a fraction of its bytes.
+  A run is found where two cells 16 apart are alike, and 4 apart once its row
+  has had one, as a flash or a fill draws many: a row with none costs a compare
+  every 16 cells. `Init` asks on a Unix tty other than a console, on the
+  alternate screen before the first frame and the clear that wipes the question:
+  a space at the top left, `CSI 1 b` and a cursor report, which puts the cursor
+  at column 3 where the terminal repeated the space, read as such only until
+  DA1's answer after it. tmux and mosh, which keep a screen of their own, answer
+  for themselves.
 - A frame that writes is sent as one synchronized update (DEC mode 2026, 16
   bytes): a terminal that has the mode (Alacritty 0.13 and later, kitty,
   WezTerm, foot, Ghostty) draws the frame whole, never the rows a read cut it

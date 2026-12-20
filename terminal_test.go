@@ -227,10 +227,11 @@ func TestUnchangedFrameWritesNothing(t *testing.T) {
 	}
 }
 
-// After each flush the screen shows the frame, in every color mode: each cell's
-// rune, its colors as the mode draws them and its attributes, a blank by its
-// background alone, wherever in its row a change lies and however wide the row.
-// A cell of zero value is the screen as cleared, which no frame draws.
+// After each flush the screen shows the frame, in every color mode, on a terminal
+// that repeats or one that does not: each cell's rune, its colors as the mode
+// draws them and its attributes, a blank by its background alone, wherever in its
+// row a change lies and however wide the row. A repeat is sent only where it is
+// shorter. A cell of zero value is the screen as cleared, which no frame draws.
 func FuzzTheScreenShowsEachFrame(f *testing.F) {
 	for _, width := range []uint8{1, 7, 31, 32, 33, 65, 120} {
 		for mode := range uint8(4) {
@@ -252,22 +253,51 @@ func FuzzTheScreenShowsEachFrame(f *testing.F) {
 			}
 		}
 		frame := make([]Cell, w*h)
+		// A run is one cell over and over, or blanks on one background in
+		// foregrounds of their own, as a fill or a flash draws them
+		run := func() {
+			i, c, blanks := rng.IntN(len(frame)), cell(), rng.IntN(2) == 0
+			for k := i; k < min(i+1+rng.IntN(2*w), len(frame)); k++ {
+				if frame[k] = c; blanks {
+					b := cell()
+					frame[k] = Cell{Rune: b.Rune & ' ', Fg: b.Fg, Bg: c.Bg, Attrs: b.Attrs&^(blankMarks|AttrBgColor) | c.Attrs&AttrBgColor}
+				}
+				if frame[k] == (Cell{}) {
+					frame[k].Rune = ' '
+				}
+			}
+		}
+		change := func(n int) {
+			for range n {
+				if rng.IntN(4) == 0 {
+					run()
+				} else {
+					frame[rng.IntN(len(frame))] = cell()
+				}
+			}
+		}
 		for i := range frame {
 			frame[i] = cell()
 		}
-		o, term := newOutputBuffer(cm), newVT(w, h)
+		change(len(frame) / 4)
+		plain, rep := newOutputBuffer(cm), newOutputBuffer(cm)
+		rep.rep = true
+		screens := [2]*vt{newVT(w, h), newVT(w, h)}
 		for k := range 60 {
-			for range rng.IntN(len(frame)/2 + 1) {
-				frame[rng.IntN(len(frame))] = cell()
-			}
-			o.flush(frame, w, h)
-			term.play(t, string(o.buf))
-			o.buf = o.buf[:0]
-			for i, c := range frame {
-				if got, want := seen(term.screen[i]), seen(shown(c, cm)); got != want {
-					t.Fatalf("mode %d, %d wide, frame %d: cell %d shows %+v, want %+v", cm, w, k, i, got, want)
+			change(rng.IntN(len(frame)/2 + 1))
+			for s, o := range []*outputBuffer{plain, rep} {
+				o.flush(frame, w, h)
+				screens[s].play(t, string(o.buf))
+				for i, c := range frame {
+					if got, want := seen(screens[s].screen[i]), seen(shown(c, cm)); got != want {
+						t.Fatalf("mode %d, %d wide, repeats %v, frame %d: cell %d shows %+v, want %+v", cm, w, o.rep, k, i, got, want)
+					}
 				}
 			}
+			if len(rep.buf) > len(plain.buf) {
+				t.Fatalf("mode %d, %d wide, frame %d: %d bytes with repeats, %d without", cm, w, k, len(rep.buf), len(plain.buf))
+			}
+			plain.buf, rep.buf = plain.buf[:0], rep.buf[:0]
 		}
 	})
 }
@@ -299,6 +329,46 @@ func TestABlankTakesItsBackgroundAlone(t *testing.T) {
 		o.flush(c.cells, len(c.cells), 1)
 		if got, want := string(o.buf), synced("\x1b[1;1H"+c.want); got != want {
 			t.Errorf("mode %d %+v: %q, want %q", c.mode, c.cells, got, want)
+		}
+	}
+}
+
+// On a terminal that repeats, a run of cells that draw alike, the same cell or
+// blanks on one background whatever their foregrounds, goes as its first cell and
+// CSI n b where that is shorter. A run is found where cells runFar apart are
+// alike, runNear once its row has had one: from where the drawing starts, a run
+// of runFar cells and one more, and after one, of runNear and one more
+func TestRunsOfLikeCellsGoAsRepeats(t *testing.T) {
+	red, blue, gray := color.RGB{R: 200}, color.RGB{B: 200}, color.RGB{R: 9, G: 9, B: 9}
+	cells := func(n int, c ...Cell) []Cell {
+		var row []Cell
+		for i := range n {
+			row = append(row, c[i%len(c)])
+		}
+		return row
+	}
+	x, blueX := Cell{Rune: 'x', Fg: red, Bg: gray}, Cell{Rune: 'x', Fg: red, Bg: blue}
+	const pen = "\x1b[0;38;2;200;0;0;48;2;9;9;9m"
+	for _, c := range []struct {
+		name  string
+		cells []Cell
+		want  string
+	}{
+		{"17 x", cells(17, x), pen + "x\x1b[16b"},
+		{"16 x", cells(16, x), pen + strings.Repeat("x", 16)},
+		{"32 blocks after 3 x", append(cells(3, x), cells(32, Cell{Rune: '█', Fg: red, Bg: gray})...), pen + "xxx█\x1b[31b"},
+		{"blanks", cells(24, Cell{Rune: ' ', Fg: blue, Bg: gray}, Cell{Fg: red, Bg: gray, Attrs: AttrBold}),
+			"\x1b[0;38;2;0;0;200;48;2;9;9;9m \x1b[23b"},
+		{"6 after 17", append(cells(17, x), cells(6, blueX)...), pen + "x\x1b[16b\x1b[48;2;0;0;200mx\x1b[5b"},
+		{"6 alone", append(cells(3, blueX), cells(6, x)...), "\x1b[0;38;2;200;0;0;48;2;0;0;200mxxx" + "\x1b[48;2;9;9;9mxxxxxx"},
+		{"underlined spaces", append(cells(17, Cell{Rune: ' ', Fg: red, Bg: gray, Attrs: AttrUnderline}), cells(17, Cell{Rune: ' ', Fg: red, Bg: gray})...),
+			"\x1b[0;4;38;2;200;0;0;48;2;9;9;9m \x1b[16b" + pen + " \x1b[16b"},
+	} {
+		o := newOutputBuffer(ColorModeTrueColor)
+		o.rep = true
+		o.flush(c.cells, len(c.cells), 1)
+		if got, want := string(o.buf), synced("\x1b[1;1H"+c.want); got != want {
+			t.Errorf("%s: %q, want %q", c.name, got, want)
 		}
 	}
 }
@@ -339,13 +409,14 @@ func FuzzChangedCells(f *testing.F) {
 	})
 }
 
-// vt is a terminal as far as frames drive one: cursor moves, SGR and runes, the
-// cursor held at the right edge as auto-wrap off holds it. A cell holds what it
-// shows, a color as an index, RGB or the terminal's own (Attrs' color bits).
+// vt is a terminal as far as frames drive one: cursor moves, SGR, runes and REP,
+// the cursor held at the right edge as auto-wrap off holds it. A cell holds what
+// it shows, a color as an index, RGB or the terminal's own (Attrs' color bits).
 type vt struct {
 	screen      []Cell
 	width, x, y int
 	pen         Cell
+	last        rune // the last rune put, which REP repeats
 }
 
 func newVT(width, height int) *vt {
@@ -360,9 +431,8 @@ func (v *vt) play(t *testing.T, s string) {
 	for s != "" {
 		if s[0] != 0x1b {
 			r, n := utf8.DecodeRuneInString(s)
-			v.pen.Rune, s = r, s[n:]
-			v.screen[v.y*v.width+v.x] = v.pen
-			v.x = min(v.x+1, v.width-1)
+			v.put(r)
+			s = s[n:]
 			continue
 		}
 		end := 2 + strings.IndexFunc(s[2:], func(r rune) bool { return r >= 0x40 && r <= 0x7e })
@@ -377,6 +447,10 @@ func (v *vt) play(t *testing.T, s string) {
 			v.y, v.x = n[0]-1, n[1]-1
 		case final == 'C':
 			v.x = min(v.x+max(n[0], 1), v.width-1)
+		case final == 'b':
+			for range max(n[0], 1) {
+				v.put(v.last)
+			}
 		case final == 'm':
 			v.sgr(t, n)
 		case params[0] == "?2026" || params[0] == "?25":
@@ -384,6 +458,13 @@ func (v *vt) play(t *testing.T, s string) {
 			t.Fatalf("unexpected sequence ending %q", final)
 		}
 	}
+}
+
+// put draws r at the cursor in the pen and moves on, held at the right edge
+func (v *vt) put(r rune) {
+	v.pen.Rune, v.last = r, r
+	v.screen[v.y*v.width+v.x] = v.pen
+	v.x = min(v.x+1, v.width-1)
 }
 
 // sgrOn and sgrOff are the SGR parameters that set and clear style bits
@@ -560,7 +641,18 @@ func key(r rune) Event { return Event{Type: EventKey, Key: KeyRune, Rune: r} }
 // parsed is what a reader sends for input arriving in chunks without pauses,
 // and how many bytes it still holds back for the rest of a sequence
 func parsed(chunks ...string) (events []Event, held int) {
-	r := &inputReader{eventCh: make(chan Event, 4096)}
+	return parsedBy(&inputReader{}, chunks...)
+}
+
+// probing is a reader awaiting the REP probe's answers, counting the reports at
+// column 3 in reps
+func probing(reps *int) *inputReader {
+	return &inputReader{repAsked: true, repBy: time.Now().Add(time.Hour), rep: func() { *reps++ }}
+}
+
+// parsedBy is parsed by the reader r
+func parsedBy(r *inputReader, chunks ...string) (events []Event, held int) {
+	r.eventCh = make(chan Event, 4096)
 	r.pasteMode.Store(true)
 	var buf []byte
 	for _, c := range chunks {
@@ -663,24 +755,104 @@ func TestMouseReportsNameTheirButtons(t *testing.T) {
 // Whatever bytes arrive, however reads split them, the reader sends the same
 // events, holds back no more than ESC and the longest sequence, and holds
 // nothing once four DEL, which end any sequence or character, and a paste
-// end follow
+// end follow; so too while the REP probe's answers are still to come
 func FuzzInputNeverStalls(f *testing.F) {
-	for _, s := range []string{"\x1b[?65;1;9;15;18;21;22cx", "\x1b\x7fx", "\x1b\xc3\xb6", "\x1b[\rx", "\x1b[<0;1;1;1Mx", "\x1b\x1b[A", "a\x1b[200~\x1b[A\x1b[201~b"} {
+	for _, s := range []string{"\x1b[?65;1;9;15;18;21;22cx", "\x1b\x7fx", "\x1b\xc3\xb6", "\x1b[\rx", "\x1b[<0;1;1;1Mx", "\x1b\x1b[A", "a\x1b[200~\x1b[A\x1b[201~b",
+		"\x1b[1;3R\x1b[?62c\x1b[1;3R"} {
 		f.Add(s, uint(len(s)/2))
 	}
 	f.Fuzz(func(t *testing.T, in string, cut uint) {
 		cut %= uint(len(in)) + 1
-		whole, held := parsed(in)
-		if split, _ := parsed(in[:cut], in[cut:]); !slices.Equal(whole, split) {
-			t.Fatalf("%q: whole %+v, split at %d %+v", in, whole, cut, split)
-		}
-		if held > csiMaxLen+1 {
-			t.Fatalf("%q: holds %d bytes", in, held)
-		}
-		if _, held := parsed(in, "\x7f\x7f\x7f\x7f\x1b[201~"); held != 0 {
-			t.Fatalf("%q: stalled holding %d bytes", in, held)
+		for _, reader := range []func() *inputReader{func() *inputReader { return &inputReader{} }, func() *inputReader { return probing(new(int)) }} {
+			whole, held := parsedBy(reader(), in)
+			if split, _ := parsedBy(reader(), in[:cut], in[cut:]); !slices.Equal(whole, split) {
+				t.Fatalf("%q: whole %+v, split at %d %+v", in, whole, cut, split)
+			}
+			if held > csiMaxLen+1 {
+				t.Fatalf("%q: holds %d bytes", in, held)
+			}
+			if _, held := parsedBy(reader(), in, "\x7f\x7f\x7f\x7f\x1b[201~"); held != 0 {
+				t.Fatalf("%q: stalled holding %d bytes", in, held)
+			}
 		}
 	})
+}
+
+// The REP probe's cursor report is read as such only until the DA1 reply after
+// it, or its time: no key, and REP where it puts the cursor at column 3. Before
+// the probe and after, CSI 1;3R is Alt+F3, as a terminal sends that key.
+func TestTheProbesReportIsReadInItsExchangeAlone(t *testing.T) {
+	altF3 := Event{Type: EventKey, Key: KeyF3, Modifiers: ModAlt}
+	var reps int
+	if got, _ := parsedBy(probing(&reps), "\x1b[1;2R\x1b[1;3R\x1b[?62;22c\x1b[1;3R"); !slices.Equal(got, []Event{altF3}) || reps != 1 {
+		t.Errorf("in the exchange and after it: %+v and %d repeats; want Alt+F3 after its DA1 reply, and 1", got, reps)
+	}
+	late := probing(&reps)
+	late.repBy = time.Now().Add(-time.Second)
+	if got, _ := parsedBy(late, "\x1b[1;3R"); !slices.Equal(got, []Event{altF3}) || reps != 1 {
+		t.Errorf("past its time: %+v and %d repeats; want Alt+F3, and none more", got, reps)
+	}
+	if got, _ := parsed("\x1b[1;3R"); !slices.Equal(got, []Event{altF3}) {
+		t.Errorf("with no probe: %+v, want Alt+F3", got)
+	}
+}
+
+// answeringBackend is a terminal that answers what is asked of it, in order: a
+// cursor report at column 3 where it repeats and at 2 where it does not, DA1's
+// reply, and a status report
+type answeringBackend struct {
+	fakeBackend
+	repeats bool
+}
+
+func (a *answeringBackend) keySources() KeySource { return KeySourceProtocol }
+
+func (a *answeringBackend) Write(p []byte) error {
+	a.fakeBackend.Write(p)
+	report := map[bool]string{true: "\x1b[1;3R", false: "\x1b[1;2R"}[a.repeats]
+	a.mu.Lock()
+	for i := range p {
+		for _, qa := range [...][2]string{{"\x1b[6n", report}, {"\x1b[c", "\x1b[?62;22c"}, {"\x1b[5n", "\x1b[0n"}} {
+			if bytes.HasPrefix(p[i:], []byte(qa[0])) {
+				a.chunks = append(a.chunks, qa[1])
+			}
+		}
+	}
+	a.mu.Unlock()
+	a.Wake()
+	return nil
+}
+
+// A terminal whose answer to the REP probe puts the cursor at column 3 repeats:
+// a run of like cells goes to it as CSI n b, and to one that answers column 2
+// cell by cell. The probe goes on the alternate screen, ahead of the clear that
+// wipes it, and its answers reach the program as no event.
+func TestTheProbeFindsATerminalThatRepeats(t *testing.T) {
+	for _, repeats := range []bool{true, false} {
+		a := &answeringBackend{repeats: repeats}
+		a.cols = 20
+		term := newTerm(a, ColorModeTrueColor)
+		if err := term.Init(); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "the answers", func() bool { term.mu.Lock(); defer term.mu.Unlock(); return term.pace.state == paceOn })
+		init := a.written()
+		if probe := strings.Index(init, string(csiRepProbe)); probe < strings.Index(init, string(csiAltScreenEnter)) || probe > strings.Index(init, "\x1b[2J") {
+			t.Errorf("repeats %v: the probe is not between the alternate screen and the clear in %q", repeats, init)
+		}
+		term.Flush(slices.Repeat([]Cell{{Rune: 'x'}}, 20), 20, 1)
+		waitFor(t, "the frame", func() bool { return strings.Contains(a.written()[len(init):], "x") })
+		want := map[bool]string{true: "x\x1b[19b", false: strings.Repeat("x", 20)}[repeats]
+		if got := a.written()[len(init):]; !strings.Contains(got, want) {
+			t.Errorf("repeats %v: drew %q, want %q in it", repeats, got, want)
+		}
+		select {
+		case ev := <-term.input.events():
+			t.Errorf("repeats %v: an answer reached the program as %+v", repeats, ev)
+		case <-time.After(20 * time.Millisecond):
+		}
+		term.Fini()
+	}
 }
 
 // input is what a reader is given, in chunks, and the events it must send

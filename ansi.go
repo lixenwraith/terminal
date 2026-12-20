@@ -24,6 +24,10 @@ var (
 	csiSyncBegin = []byte("\x1b[?2026h")
 	csiSyncEnd   = []byte("\x1b[?2026l")
 
+	// The REP probe, DA1 after it: a space at the top left, repeated once, and a
+	// cursor report, at column 3 where the terminal repeats
+	csiRepProbe = []byte("\x1b[1;1H \x1b[1b\x1b[6n")
+
 	// DECAWM: Auto-Wrap Mode
 	// ?7l disables wrapping (cursor sticks at right edge), preventing scroll when writing to bottom-right corner
 	csiAutoWrapOn  = []byte("\x1b[?7h")

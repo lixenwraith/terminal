@@ -25,6 +25,7 @@ type outputBuffer struct {
 	cursorValid bool
 	cursorShown bool // the caller shows the cursor; a frame leaves it as it is
 	clearNext   bool // the next frame clears the screen first, inside its synchronized update
+	rep         bool // the terminal repeats the last character (REP), as Init's probe found
 
 	diff []uint64 // a row's changed cells, as ChangedCells marks them
 
@@ -233,9 +234,10 @@ func (o *outputBuffer) flush(cells []Cell, width, height int) {
 // span draws row y's changed cells, the ones m marks, from x to end, x and end-1
 // among them. A gap of up to 3 unchanged cells in the style before it is drawn
 // again, about the bytes of a cursor move; a longer one, or one an SGR would
-// interrupt, is moved over.
+// interrupt, is moved over. Where the terminal repeats, a run of cells that draw
+// alike goes as its first cell and CSI n b.
 func (o *outputBuffer) span(b []byte, row []Cell, m []uint64, x, end, y int) []byte {
-	rw := cellWords(row)
+	rw, stride := cellWords(row), runFar
 	for x < end {
 		segEnd, next := end, end
 		for p := x; ; {
@@ -252,26 +254,87 @@ func (o *outputBuffer) span(b []byte, row []Cell, m []uint64, x, end, y int) []b
 		}
 
 		b = o.moveCursorTo(b, x, y)
-		for ; x < segEnd; x++ {
-			if k := styleKey(rw, x); !o.lastValid || k != o.lastKey {
-				c := &row[x]
-				if o.lastValid && blank(c) && o.lastAttr&blankMarks == 0 {
-					b = o.appendBackground(b, c.Bg, c.Attrs)
-				} else {
-					b = o.appendStyle(b, c.Fg, c.Bg, c.Attrs)
-					o.lastKey = k
+		for x < segEnd {
+			// Cells are drawn to the end, or through a run's first and the rest repeated
+			stop, reps := segEnd, 0
+			if o.rep && segEnd-x > stride {
+				if s, e := nextRun(row, rw, x, segEnd, stride); s < segEnd {
+					stop, reps = s+1, e-s-1
 				}
 			}
-			if r := row[x].Rune; r >= ' ' && r < 0x7f {
-				b = append(b, byte(r))
-			} else {
-				b = utf8.AppendRune(b, CellRune(r))
+			for ; x < stop; x++ {
+				if k := styleKey(rw, x); !o.lastValid || k != o.lastKey {
+					c := &row[x]
+					if o.lastValid && blank(c) && o.lastAttr&blankMarks == 0 {
+						b = o.appendBackground(b, c.Bg, c.Attrs)
+					} else {
+						b = o.appendStyle(b, c.Fg, c.Bg, c.Attrs)
+						o.lastKey = k
+					}
+				}
+				if r := row[x].Rune; r >= ' ' && r < 0x7f {
+					b = append(b, byte(r))
+				} else {
+					b = utf8.AppendRune(b, CellRune(r))
+				}
+			}
+			if reps > 0 {
+				b = append(appendInt(append(b, csi...), reps), 'b')
+				x, stride = x+reps, runNear
 			}
 		}
 		o.cursorX = segEnd
 		x = next
 	}
 	return b
+}
+
+// runFar and runNear are how far apart nextRun compares cells, in a row before a
+// run was found in it and after: a run of twice as many is found wherever it
+// lies, and the search costs a compare every so many cells. A row with one run
+// has more, as a flash or a fill draws them.
+const runFar, runNear = 16, 4
+
+// nextRun is the first run from x on, before end, of cells that draw alike once
+// its first is drawn, which CSI n b sends shorter than their characters: its
+// first cell and the one past it, or end and end. A run is found where two cells
+// stride apart are the same, or blank on one background whatever their
+// foregrounds, and followed both ways from there.
+func nextRun(row []Cell, rw []uint32, x, end, stride int) (int, int) {
+	for i := x; i+stride < end; i += stride {
+		j := i + stride
+		w, v := rw[3*i:3*i+3:3*i+3], rw[3*j:3*j+3:3*j+3]
+		// Almost always the cells differ and are not both blank: a branch each
+		if (w[0]^v[0])|(w[1]^v[1])|(w[2]^v[2]) != 0 && ((w[0]|v[0])&^' ' != 0 || !blankOn(&row[j], &row[i])) {
+			continue
+		}
+		c, s, e := &row[i], i, i+1
+		if blank(c) {
+			for s > x && blankOn(&row[s-1], c) {
+				s--
+			}
+			for e < end && blankOn(&row[e], c) {
+				e++
+			}
+		} else {
+			for s > x && rw[3*s-3] == w[0] && rw[3*s-2] == w[1] && rw[3*s-1] == w[2] {
+				s--
+			}
+			for e < end && rw[3*e] == w[0] && rw[3*e+1] == w[1] && rw[3*e+2] == w[2] {
+				e++
+			}
+		}
+		if n := e - s - 1; 3+digitCount(n) < n*utf8.RuneLen(CellRune(c.Rune)) {
+			return s, e
+		}
+		i = max(i, e-stride)
+	}
+	return end, end
+}
+
+// blankOn reports whether d is a blank on blank c's background
+func blankOn(d, c *Cell) bool {
+	return blank(d) && d.Bg == c.Bg && d.Attrs&AttrBgColor == c.Attrs&AttrBgColor
 }
 
 // sameStyle reports whether the cells after ref and before j, of cellWords w,

@@ -288,10 +288,16 @@ func (t *termImpl) Init() error {
 
 	t.cursorVisible.Store(false)
 
+	// The probes: REP's ahead of the clear that wipes it, and the pace's, which
+	// paces a terminal that answers it. A console is local, and answers there
+	// would read as keys while its keyboard is raw.
+	probe := t.input.sources&KeySourceProtocol != 0 && t.input.console == nil
+	if probe {
+		o.buf = append(append(o.buf, csiRepProbe...), csiDA1...)
+		t.input.repAsked, t.input.repBy, t.input.rep = true, time.Now().Add(protoTimeout), t.repeats
+	}
 	t.output.clear(color.RGB{}, AttrBgDefault)
-	// The probe: a terminal that answers it has its frames paced. A console is
-	// local, and answers there would read as keys while its keyboard is raw.
-	if t.input.sources&KeySourceProtocol != 0 && t.input.console == nil {
+	if probe {
 		t.pace.start(time.Now())
 		o.buf = append(o.buf, csiStatus...)
 	}
@@ -301,6 +307,14 @@ func (t *termImpl) Init() error {
 
 	t.initialized = true
 	return nil
+}
+
+// repeats has frames send a run of like cells as REP, for the input reader, the
+// probe having found that the terminal repeats
+func (t *termImpl) repeats() {
+	t.mu.Lock()
+	t.output.rep = true
+	t.mu.Unlock()
 }
 
 // suspender is a backend that can hand its terminal back while the process

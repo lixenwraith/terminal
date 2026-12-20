@@ -245,6 +245,9 @@ techniques, a bullet each. Delete a note the code has since made impossible.
 
 ## termbench
 
+- termbench's backend answers no probe, so its rows encode without REP: a REP
+  row is a termbench built with the overlay `render-eval/repon.sh` prints, under
+  a `go.work` naming the checkout.
 - Bubble Tea's renderer never draws sooner than 1/120 s after its last draw, so
   no flag runs it back to back, and its process CPU holds a cold wake a frame.
   Set against a back to back wall time it read 31 to 79 times the module at
@@ -293,6 +296,16 @@ techniques, a bullet each. Delete a note the code has since made impossible.
 
 - A test over a host is deterministic with an unbuffered `Events` channel: a
   send returns once the Terminal is done with the event before it.
+- A test that finds a frame by its rune in what was written draws runes no
+  sequence holds (`α`, `β`): `Init`'s REP probe writes `b` and `c` to a
+  terminal that can be asked.
+- A test added to `span`'s per-cell loop costs more than its instructions: the
+  calls on its other paths make Go spill the loop's values at every merge. A
+  compare with the cell before cost text 15 to 20 % and plasma in 256 colors 7
+  to 12 %, with no repeat sent; `nextRun`'s search ahead of the loop is within
+  noise. The loop moved into a function of its own cost `sparse` 4.6 %, a call
+  for each of its many short segments. Compare a change there with
+  `render-eval/encvar.sh` and termbench, twelve rounds or more.
 - A fixture of symmetric glyphs passes a mirrored drawer: draw one that is not.
 - `android.DefaultCell` is 12 dp, so at density 1 a view draws with the 6x12
   strike: a test that wants 12x24 cells runs at density 2.
