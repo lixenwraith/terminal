@@ -317,9 +317,9 @@ passes it to `Flush`, which diffs it against the frame flushed before:
   than scrolling the screen up to keep it in view. A cursor shown with
   `SetCursorVisible(true)` is left as it is.
 - A frame built at a size the backend no longer has is dropped, against
-  resize-race corruption; the next, built at the new size, renders normally. A
-  size no resize posted, as where no SIGWINCH reaches the program, is posted
-  then, once.
+  resize-race corruption; the next, built at the new size, draws every cell,
+  whatever the terminal kept of the old. A size no resize posted, as where no
+  SIGWINCH reaches the program, is posted then, once.
 - A cell is one glyph in one column, on a terminal that draws ambiguous-width
   runes (box drawing, U+FFFD) narrow: a control or format character in `Rune`
   (a pasted escape, a bidi override, a line separator) is drawn as a space,
@@ -328,7 +328,7 @@ passes it to `Flush`, which diffs it against the frame flushed before:
   `CellRune(r)` is the rune a cell draws for `r`, and `OneColumn(r)` whether
   that is `r` itself, for a host that escapes or replaces the others its own way.
 
-`Sync()` has the next frame clear the screen and draw every cell, the clear
+`Sync()` has the next frame clear the screen and draw over it, the clear
 inside that frame's synchronized update, so a terminal with the mode never shows
 the screen blank between the two. Call it after any external process writes to
 the terminal.
