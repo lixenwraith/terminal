@@ -1052,6 +1052,40 @@ func TestAStoppedTerminalHoldsNoCaller(t *testing.T) {
 	term.Fini()
 }
 
+// A cursor move while a frame is held leaves the frame held, for a newer one to
+// replace, and follows whichever is drawn: a program that places a shown cursor
+// after each frame queues no frame, and the terminal takes the newest with the
+// last move after it
+func TestAMoveWhileAFrameIsHeldQueuesNoFrame(t *testing.T) {
+	f := &fakeBackend{gate: make(chan struct{}), cols: 3, rows: 2}
+	term := newTerm(f, ColorMode256)
+	if err := term.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer term.Fini()
+	waitFor(t, "the first write to go out", func() bool { return term.Blocked() > 0 })
+	term.SetCursorVisible(true)
+	for i, r := range []rune("αβγ") {
+		term.Flush(slices.Repeat([]Cell{{Rune: r}}, 6), 3, 2)
+		term.MoveCursor(i, 1)
+	}
+	term.mu.Lock()
+	queued := string(term.queued)
+	term.mu.Unlock()
+	if strings.ContainsAny(queued, "αβγ") {
+		t.Fatalf("a move queued a held frame: %q", queued)
+	}
+	close(f.gate)
+	waitFor(t, "the newest frame", func() bool { return strings.Contains(f.written(), "\x1b[2;3H") })
+	got := f.written()
+	if strings.ContainsAny(got, "αβ") || strings.Contains(got, "\x1b[2;2H") || strings.Index(got, "\x1b[2;3H") < strings.LastIndex(got, "γ") {
+		t.Fatalf("drew %q; want the newest frame alone, and the last move after it", got)
+	}
+	if s := term.Stats(); s.Drawn != 1 || s.Replaced != 2 {
+		t.Fatalf("%+v; want 1 frame drawn, 2 replaced", s)
+	}
+}
+
 // A frame of a size the terminal no longer has is dropped and posts the
 // terminal's size as one resize, however many such frames follow, and none where
 // a resize posted that size already

@@ -326,8 +326,10 @@ A terminal that stops reading (a hidden tab, a multiplexer client that went
 away, flow control) holds that goroutine in its write. While it has output to
 write, in a write or not yet taken, `Flush` keeps only the newest frame, drawn
 once that output is out, so a program that draws faster than the goroutine runs
-sends no frame it has replaced; control sequences (cursor, mouse, paste,
-`Clear`) queue behind it in call order.
+sends no frame it has replaced; control sequences (mouse, paste, `Clear`) queue
+behind it in call order. A cursor move waits with it and follows the frame drawn
+in its place, so a program that places a shown cursor after each frame queues
+none.
 `Blocked()` reports how long the write in flight has waited, so a caller can
 stop composing frames nobody will see. `Fini` waits up to two seconds for the
 restoring sequences, then restores the termios without them.

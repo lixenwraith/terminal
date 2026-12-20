@@ -190,6 +190,8 @@ type termImpl struct {
 	heldW      int
 	heldH      int
 	holding    bool
+	moveTo     [2]int // a cursor move asked for while a frame was held, to follow it
+	moving     bool
 	writeSince atomic.Int64  // unix nanoseconds the write out began; zero when none is
 	drained    chan struct{} // a drain left nothing queued
 	wake       chan struct{}
@@ -503,6 +505,7 @@ func (t *termImpl) Flush(cells []Cell, width, height int) {
 	// A frame is a whole screen, so one rendered now supersedes any held
 	t.holding = false
 	t.renderLocked(cells, width, height)
+	t.movedLocked()
 }
 
 // renderLocked diffs one frame into the queue. Caller MUST hold mu.
@@ -543,6 +546,18 @@ func (t *termImpl) releaseLocked() {
 	if t.holding {
 		t.holding = false
 		t.renderLocked(t.held, t.heldW, t.heldH)
+		t.movedLocked()
+	}
+}
+
+// movedLocked writes the cursor move asked for while a frame was held, after the
+// frame drawn in its place. Caller MUST hold mu.
+func (t *termImpl) movedLocked() {
+	if t.moving {
+		t.moving = false
+		t.output.invalidateCursor()
+		t.output.buf = appendCursorPos(t.output.buf, t.moveTo[0], t.moveTo[1])
+		t.sendLocked()
 	}
 }
 
@@ -611,11 +626,6 @@ func (t *termImpl) MoveCursor(x, y int) {
 		return
 	}
 
-	t.releaseLocked()
-	if t.output != nil {
-		t.output.invalidateCursor()
-	}
-
 	w, h := t.backend.Size()
 	if x < 0 {
 		x = 0
@@ -630,9 +640,13 @@ func (t *termImpl) MoveCursor(x, y int) {
 		y = h - 1
 	}
 
-	// Through the queue, to keep the stream's order
-	t.output.buf = appendCursorPos(t.output.buf, x, y)
-	t.sendLocked()
+	// A held frame stays held, for a newer one to replace, and the move follows
+	// whichever is drawn: a program placing a shown cursor after each frame queues
+	// no frame for it
+	t.moveTo, t.moving = [2]int{x, y}, true
+	if !t.holding {
+		t.movedLocked()
+	}
 }
 
 // Sync has the next frame clear the screen and draw every cell, since the diff
