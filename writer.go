@@ -22,6 +22,7 @@ func (t *termImpl) sendLocked() {
 // takes them leaves it in its write, and Fini stops waiting.
 func (t *termImpl) writeLoop() {
 	defer close(t.writerDone)
+	defer crashed(t.backend)
 	for {
 		select {
 		case <-t.wake:

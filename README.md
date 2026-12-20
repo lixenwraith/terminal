@@ -446,7 +446,10 @@ it gets true color; an older build gets 256. A console without VT processing
 `Init` and `Sync` clear the screen to the terminal's own background.
 `EmergencyReset(os.Stdout)` writes to the controlling terminal when stdout is
 redirected, so the reset never lands in the program's output; in a browser it
-does nothing.
+does nothing. It leaves the screen as `Fini` does, erasing nothing, and on Unix
+the tty in the mode `Init` found it in. A goroutine of the package's own that
+panics resets the same way before the panic ends the program; a panic on a
+goroutine of the program's is the program's to recover, and no signal is taken.
 
 ### RGB → 256 mapping
 
