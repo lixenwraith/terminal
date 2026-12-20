@@ -85,6 +85,13 @@ type inputReader struct {
 	write   func(seq []byte, pushed, focus bool) bool
 	status  func() // takes a status report, the answer to a frame's request
 
+	// The REP probe Init wrote ahead of any exchange: until the DA1 reply after
+	// it, or repBy, a cursor report is its answer, and one at column 3, where a
+	// repeat leaves the cursor, calls rep
+	repAsked bool
+	repBy    time.Time
+	rep      func()
+
 	// The console the backend runs on, nil for none, and how the reader
 	// switches its keyboard raw, and back
 	console    keyConsole
@@ -560,10 +567,20 @@ func (r *inputReader) parseCSI(data []byte) (int, Event) {
 			r.status()
 		}
 		return n, Event{Type: EventKey, Key: KeyNone}
+	case data[n-1] == 'R' && r.repProbe():
+		// The probe's cursor report, read outside it as F3 with modifiers
+		if v, ok := parseKeyParams(data[2 : n-1]); ok && v[0][0] == 1 && v[1][0] == 3 {
+			r.rep()
+		}
+		return n, Event{Type: EventKey, Key: KeyNone}
 	case data[2] == '?' && data[n-1] == 'c':
-		// Device attributes, which close an exchange: the terminal has
-		// answered all asked before them
-		r.exchangeDone(true)
+		// Device attributes, which close the probe or an exchange: the
+		// terminal has answered all asked before them
+		if r.repProbe() {
+			r.repAsked = false
+		} else {
+			r.exchangeDone(true)
+		}
 		return n, Event{Type: EventKey, Key: KeyNone}
 	case r.decoding && r.protoKey(data[2:n-1], data[n-1]):
 		return n, Event{Type: EventKey, Key: KeyNone}
@@ -575,6 +592,15 @@ func (r *inputReader) parseCSI(data []byte) (int, Event) {
 
 	// Unknown but valid CSI syntax - consume and return KeyNone
 	return n, Event{Type: EventKey, Key: KeyNone}
+}
+
+// repProbe reports whether the REP probe's answers are still to come: an answer
+// not in by repBy is given up, as an exchange's is
+func (r *inputReader) repProbe() bool {
+	if r.repAsked && time.Now().After(r.repBy) {
+		r.repAsked = false
+	}
+	return r.repAsked
 }
 
 // parseSS3 parses SS3 sequence without allocation, returns length even for unknown sequences

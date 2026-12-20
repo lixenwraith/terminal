@@ -34,21 +34,6 @@ Closes with one run of `cmd/example-tui`'s page in Safari and on a phone, its
 window on a desktop with a GPU and on FreeBSD, zoomed across the strikes, and
 over `ssh -X` from a machine with no GPU; what a run finds becomes its own item.
 
-## A shown cursor queues every frame
-
-- Priority: P2
-- Affected files: `terminal.go` (`MoveCursor`, `releaseLocked`), `capi/`
-
-A frame `Flush` is handed while the terminal is still taking the last one waits,
-and a newer one replaces it; `MoveCursor` first renders the frame held, so a
-program that shows the cursor, placing it after each frame, queues every frame.
-lxt-play stressed with its cursor on, on a terminal taking 200 KB/s, grew from 6
-MB to 1.8 GB in 3 s (C over liblxt; 1 GB in Go), and the write in flight
-outlived `Fini`'s 2 s, holding the tty for what the program wrote next; the frame
-a pace holds goes out the same way. Closes
-with a `MoveCursor` while a frame is held moving where that frame leaves the
-cursor, and a test that finds one frame queued after a frame held and a move.
-
 ## liblxt has no key names, and Rust's paste is lossy
 
 - Priority: P3

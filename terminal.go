@@ -130,8 +130,10 @@ type ResizeEvent struct {
 }
 
 // Stats is what a Terminal from New or NewWithBackend did with the frames handed
-// to it, and what its pace measured, for a debug log. It is read by assertion,
-// outside the Terminal interface: t.(interface{ Stats() terminal.Stats }).
+// to it and what its pace measured, for a debug log, and whether a frame flushed
+// now would wait, for a program that draws only frames that go at once. It is
+// read by assertion, outside the Terminal interface:
+// t.(interface{ Stats() terminal.Stats }).
 type Stats struct {
 	Drawn    uint64        // frames rendered for the terminal
 	Replaced uint64        // frames a newer one replaced while they waited
@@ -140,6 +142,7 @@ type Stats struct {
 	Paced    bool          // frames wait on the terminal's answers
 	Trip     time.Duration // while paced, the least time an answer took: a round trip
 	Rate     float64       // while paced, the most bytes a second answers came at lately
+	Waits    bool          // a frame flushed now would wait: a write is out or the pace holds
 }
 
 // postResize leaves re waiting in ch, in place of an older one nobody read
@@ -190,6 +193,8 @@ type termImpl struct {
 	heldW      int
 	heldH      int
 	holding    bool
+	moveTo     [2]int // a cursor move asked for while a frame was held, to follow it
+	moving     bool
 	writeSince atomic.Int64  // unix nanoseconds the write out began; zero when none is
 	drained    chan struct{} // a drain left nothing queued
 	wake       chan struct{}
@@ -288,10 +293,16 @@ func (t *termImpl) Init() error {
 
 	t.cursorVisible.Store(false)
 
+	// The probes: REP's ahead of the clear that wipes it, and the pace's, which
+	// paces a terminal that answers it. A console is local, and answers there
+	// would read as keys while its keyboard is raw.
+	probe := t.input.sources&KeySourceProtocol != 0 && t.input.console == nil
+	if probe {
+		o.buf = append(append(o.buf, csiRepProbe...), csiDA1...)
+		t.input.repAsked, t.input.repBy, t.input.rep = true, time.Now().Add(protoTimeout), t.repeats
+	}
 	t.output.clear(color.RGB{}, AttrBgDefault)
-	// The probe: a terminal that answers it has its frames paced. A console is
-	// local, and answers there would read as keys while its keyboard is raw.
-	if t.input.sources&KeySourceProtocol != 0 && t.input.console == nil {
+	if probe {
 		t.pace.start(time.Now())
 		o.buf = append(o.buf, csiStatus...)
 	}
@@ -301,6 +312,14 @@ func (t *termImpl) Init() error {
 
 	t.initialized = true
 	return nil
+}
+
+// repeats has frames send a run of like cells as REP, for the input reader, the
+// probe having found that the terminal repeats
+func (t *termImpl) repeats() {
+	t.mu.Lock()
+	t.output.rep = true
+	t.mu.Unlock()
 }
 
 // suspender is a backend that can hand its terminal back while the process
@@ -477,8 +496,7 @@ func (t *termImpl) Flush(cells []Cell, width, height int) {
 	if t.holding {
 		t.stats.Replaced++
 	}
-	paced := t.pace.state != paceOff && t.pace.holds(time.Now())
-	if t.writeSince.Load() != 0 || len(t.queued) > 0 || paced {
+	if waits, paced := t.waitsLocked(); waits {
 		t.held = append(t.held[:0], cells[:min(len(cells), width*height)]...)
 		t.heldW, t.heldH, t.holding = width, height, true
 		if paced {
@@ -489,6 +507,15 @@ func (t *termImpl) Flush(cells []Cell, width, height int) {
 	// A frame is a whole screen, so one rendered now supersedes any held
 	t.holding = false
 	t.renderLocked(cells, width, height)
+	t.movedLocked()
+}
+
+// waitsLocked reports whether a frame flushed now waits, as one does while output
+// is out or queued, and whether for the pace, which holds frames for its answers.
+// Caller MUST hold mu.
+func (t *termImpl) waitsLocked() (waits, paced bool) {
+	paced = t.pace.state != paceOff && t.pace.holds(time.Now())
+	return paced || t.writeSince.Load() != 0 || len(t.queued) > 0, paced
 }
 
 // renderLocked diffs one frame into the queue. Caller MUST hold mu.
@@ -529,6 +556,18 @@ func (t *termImpl) releaseLocked() {
 	if t.holding {
 		t.holding = false
 		t.renderLocked(t.held, t.heldW, t.heldH)
+		t.movedLocked()
+	}
+}
+
+// movedLocked writes the cursor move asked for while a frame was held, after the
+// frame drawn in its place. Caller MUST hold mu.
+func (t *termImpl) movedLocked() {
+	if t.moving {
+		t.moving = false
+		t.output.invalidateCursor()
+		t.output.buf = appendCursorPos(t.output.buf, t.moveTo[0], t.moveTo[1])
+		t.sendLocked()
 	}
 }
 
@@ -537,6 +576,7 @@ func (t *termImpl) Stats() Stats {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	s := t.stats
+	s.Waits, _ = t.waitsLocked()
 	if s.Paced = t.pace.state == paceOn; s.Paced {
 		s.Trip, s.Rate = t.pace.least, max(t.pace.rate[0], t.pace.rate[1])
 	}
@@ -597,11 +637,6 @@ func (t *termImpl) MoveCursor(x, y int) {
 		return
 	}
 
-	t.releaseLocked()
-	if t.output != nil {
-		t.output.invalidateCursor()
-	}
-
 	w, h := t.backend.Size()
 	if x < 0 {
 		x = 0
@@ -616,9 +651,13 @@ func (t *termImpl) MoveCursor(x, y int) {
 		y = h - 1
 	}
 
-	// Through the queue, to keep the stream's order
-	t.output.buf = appendCursorPos(t.output.buf, x, y)
-	t.sendLocked()
+	// A held frame stays held, for a newer one to replace, and the move follows
+	// whichever is drawn: a program placing a shown cursor after each frame queues
+	// no frame for it
+	t.moveTo, t.moving = [2]int{x, y}, true
+	if !t.holding {
+		t.movedLocked()
+	}
 }
 
 // Sync has the next frame clear the screen and draw every cell, since the diff

@@ -186,3 +186,34 @@ CIELAB (color v0.2.0), which keeps colors Redmean made gray, so a frame changes
 color more often: at 240x66 in 256 colors plasma sends 85,656 → 94,648 bytes,
 `pal256` 63,514 → 73,232 and `sparse` 37,012 → 37,561; `text` is the same, and
 no time moved. The game's frames come in palette indexes vif chose itself.
+
+v0.21.0 against v0.20.0, one VM of that kind, three builds in turn eight times,
+pinned, medians of `-runs 7`; benchstat's n=8: v0.20.0, v0.21.0 as termbench runs
+it, REP off since its backend answers no probe, and v0.21.0 built with REP on
+(render-eval's `repon.sh`), as on a terminal that answers the probe. The game's
+rows are the bot captures above. A frame in microseconds, and its bytes with REP
+on; `~` is no change benchstat found:
+
+```
+                     v0.20.0  REP off  REP on    v0.20.0     REP on
+plasma 400x120 tc       1321       ~       ~   1,560,269          ~
+plasma 240x66 tc         407       ~       ~     511,764          ~
+plasma 240x66 256        309     312     315      94,648          ~
+sparse 240x66 tc         137     141     142      63,447     63,444
+pal256 240x66 256        227       ~     234      73,232     72,672
+text 240x66 tc            55       ~       ~      16,134          ~
+fighter 240x66 tc         38       ~       ~       6,649      6,589
+cave 240x66 tc            69       ~      70      36,703     36,687
+cave 400x120 tc           93       ~       ~      22,284     22,018
+cave 240x66 256           45       ~      46       4,650      4,591
+```
+
+Two more runs of the REP-off build found no change on any of these rows; sparse
+moved 1.4 to 3.4 % between runs, as identical builds move here. With REP on, a
+row that holds no run pays the search, a compare every 16 cells. On the bot
+captures of all four scenarios at the three sizes, every frame checked against
+an emulator, REP sends 0 to 4.4 % fewer bytes at 80x24 and 240x66 and up to
+19.7 % at 400x120 (armada in truecolor); a flash of the whole field's background
+(render-eval's `fullbg`) 19,895 → 6,077 bytes. A compare of each cell with the
+one before it, inside the loop, found every run (that flash 5,058 bytes) for text
++15 to 20 % and plasma in 256 colors +7 to 12 %.

@@ -249,17 +249,17 @@ func TestATerminalIsProbedAndItsAnswerAwaited(t *testing.T) {
 	}
 	defer term.Fini()
 	waitFor(t, "the probe", a.asks(1))
-	term.Flush([]Cell{{Rune: 'a'}}, 1, 1)
+	term.Flush([]Cell{{Rune: 'α'}}, 1, 1)
 	waitFor(t, "the first frame, asking", a.asks(2))
-	term.Flush([]Cell{{Rune: 'b'}}, 1, 1)
-	term.Flush([]Cell{{Rune: 'c'}}, 1, 1)
+	term.Flush([]Cell{{Rune: 'β'}}, 1, 1)
+	term.Flush([]Cell{{Rune: 'γ'}}, 1, 1)
 	time.Sleep(20 * time.Millisecond)
-	if got := a.written(); strings.ContainsAny(got, "bc") {
+	if got := a.written(); strings.ContainsAny(got, "βγ") {
 		t.Fatalf("wrote %q before the probe was answered", got)
 	}
 	a.answer()
-	waitFor(t, "the held frame", func() bool { return strings.Contains(a.written(), "c") })
-	if got := a.written(); strings.Contains(got, "b") {
+	waitFor(t, "the held frame", func() bool { return strings.Contains(a.written(), "γ") })
+	if got := a.written(); strings.Contains(got, "β") {
 		t.Fatalf("wrote %q; want the newest held frame alone", got)
 	}
 	a.answer()
@@ -280,12 +280,12 @@ func TestStatsCountWhatBecameOfTheFrames(t *testing.T) {
 		t.Fatalf("%+v before an answer or a frame", s)
 	}
 	waitFor(t, "the probe", a.asks(1))
-	term.Flush([]Cell{{Rune: 'a'}}, 1, 1)
+	term.Flush([]Cell{{Rune: 'α'}}, 1, 1)
 	waitFor(t, "the first frame, asking", a.asks(2))
-	term.Flush([]Cell{{Rune: 'b'}}, 1, 1)
-	term.Flush([]Cell{{Rune: 'c'}}, 1, 1)
+	term.Flush([]Cell{{Rune: 'β'}}, 1, 1)
+	term.Flush([]Cell{{Rune: 'γ'}}, 1, 1)
 	a.answer()
-	waitFor(t, "the held frame", func() bool { return strings.Contains(a.written(), "c") })
+	waitFor(t, "the held frame", func() bool { return strings.Contains(a.written(), "γ") })
 	waitFor(t, "the writer to take what it holds", func() bool { return term.Stats().Bytes == uint64(len(a.written())) })
 	if s := term.Stats(); s.Drawn != 2 || s.Replaced != 1 || s.Stale != 0 || !s.Paced || s.Trip <= 0 || s.Trip > time.Since(start) {
 		t.Fatalf("%+v; want 2 frames drawn, 1 replaced, paced on a round trip under %v", s, time.Since(start))
@@ -294,8 +294,47 @@ func TestStatsCountWhatBecameOfTheFrames(t *testing.T) {
 	a.answer()
 }
 
-// A console is not paced: no request is written to it
-func TestAConsoleIsNotPaced(t *testing.T) {
+// Waits says whether a frame flushed now would wait: while a write is out, and
+// while the pace holds frames for the probe's answer, and not once either ends
+func TestStatsSayWhetherAFrameWouldWait(t *testing.T) {
+	f := &fakeBackend{gate: make(chan struct{})}
+	term := newTerm(f, ColorMode256)
+	if err := term.Init(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the first write to go out", func() bool { return term.Blocked() > 0 })
+	if !term.Stats().Waits {
+		t.Fatal("a frame flushed while a write is out would go")
+	}
+	close(f.gate)
+	waitFor(t, "the write to end", func() bool { return !term.Stats().Waits })
+	term.Fini()
+
+	a := &answerBackend{}
+	term = newTerm(a, ColorMode256)
+	if err := term.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer term.Fini()
+	waitFor(t, "the probe", a.asks(1))
+	waitFor(t, "the probe's write to end", func() bool { return !term.Stats().Waits })
+	term.Flush([]Cell{{Rune: 'α'}}, 1, 1)
+	waitFor(t, "the first frame, asking", a.asks(2))
+	if !term.Stats().Waits {
+		t.Fatal("a frame flushed while the probe's answer is out would go")
+	}
+	a.answer()
+	waitFor(t, "the answer", func() bool { return !term.Stats().Waits })
+	term.Flush([]Cell{{Rune: 'β'}}, 1, 1)
+	if s := term.Stats(); s.Drawn != 2 || s.Replaced != 0 {
+		t.Fatalf("%+v; want a frame flushed while none would wait drawn at once", s)
+	}
+	a.answer()
+}
+
+// A console is not probed, as its answers read as keys while its keyboard is raw:
+// neither the pace's request nor REP's is written to it
+func TestAConsoleIsNotProbed(t *testing.T) {
 	f := &fakeConsole{}
 	term := newTerm(f, ColorMode256)
 	if err := term.Init(); err != nil {
@@ -306,7 +345,7 @@ func TestAConsoleIsNotPaced(t *testing.T) {
 		term.Flush([]Cell{{Rune: r}}, 1, 1)
 		waitFor(t, "a frame", func() bool { return strings.ContainsRune(f.written(), r) })
 	}
-	if got := f.written(); strings.Contains(got, string(csiStatus)) {
+	if got := f.written(); strings.Contains(got, string(csiStatus)) || strings.Contains(got, string(csiRepProbe)) {
 		t.Fatalf("wrote %q to a console", got)
 	}
 }
@@ -342,10 +381,10 @@ func TestATerminalThatNeverAnswersIsWaitedOnOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer term.Fini()
-	term.Flush([]Cell{{Rune: 'a'}}, 1, 1)
-	waitFor(t, "the first frame", func() bool { return strings.Contains(a.written(), "a") })
-	term.Flush([]Cell{{Rune: 'b'}}, 1, 1)
-	for !strings.Contains(a.written(), "b") {
+	term.Flush([]Cell{{Rune: 'α'}}, 1, 1)
+	waitFor(t, "the first frame", func() bool { return strings.Contains(a.written(), "α") })
+	term.Flush([]Cell{{Rune: 'β'}}, 1, 1)
+	for !strings.Contains(a.written(), "β") {
 		if time.Since(start) > paceDead+time.Second {
 			t.Fatalf("a frame held %v for a terminal that never answered", time.Since(start))
 		}
@@ -354,8 +393,8 @@ func TestATerminalThatNeverAnswersIsWaitedOnOnce(t *testing.T) {
 	if d := time.Since(start); d < paceDead {
 		t.Fatalf("gave up on the terminal after %v, before paceDead", d)
 	}
-	term.Flush([]Cell{{Rune: 'c'}}, 1, 1)
-	waitFor(t, "a frame as drawn", func() bool { return strings.Contains(a.written(), "c") })
+	term.Flush([]Cell{{Rune: 'γ'}}, 1, 1)
+	waitFor(t, "a frame as drawn", func() bool { return strings.Contains(a.written(), "γ") })
 	if asked, _, _ := a.count(); asked != 2 {
 		t.Fatalf("asked %d times; want the probe and the first frame", asked)
 	}
@@ -377,18 +416,18 @@ func TestAHeldFrameGoesByTheDeadlineAnswersMoved(t *testing.T) {
 	term.mu.Lock()
 	term.pace.rate = [2]float64{1e9, 1e9}
 	term.mu.Unlock()
-	for _, r := range "ab" {
+	for _, r := range "αβ" {
 		term.Flush([]Cell{{Rune: r}}, 1, 1)
 		waitFor(t, "a frame", func() bool { return strings.ContainsRune(a.written(), r) })
 	}
 	term.mu.Lock()
 	term.pace.drain = true
 	term.mu.Unlock()
-	term.Flush([]Cell{{Rune: 'c'}}, 1, 1)
+	term.Flush([]Cell{{Rune: 'γ'}}, 1, 1)
 	time.Sleep(paceDead / 2)
 	a.answer() // a's: b is still out, so c waits on, its deadline moved
 	start := time.Now()
-	for !strings.Contains(a.written(), "c") {
+	for !strings.Contains(a.written(), "γ") {
 		if time.Since(start) > paceDead+time.Second {
 			t.Fatalf("a frame held %v past the last answer", time.Since(start))
 		}
