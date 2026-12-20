@@ -1,8 +1,8 @@
 //! A terminal for Rust over liblxt, the C ABI of the Go module
 //! github.com/lixenwraith/terminal: frames of cells, diffed and written without
 //! allocation, and keys, the mouse and resizes as events. Its capi/README.md
-//! states the contract: a forked child's calls fail, and while a Terminal is
-//! initialized the library takes SIGWINCH, which `on_resize` hands on.
+//! states the contract: a forked child's calls fail, and an initialized Terminal
+//! takes SIGWINCH (`on_resize`) and, until `set_signals(false)`, SIGTERM and SIGHUP.
 use std::ffi::{c_int, c_void, CStr};
 use std::fmt;
 use std::ops::{BitAnd, BitOr, BitOrAssign};
@@ -403,6 +403,13 @@ impl Terminal {
 
     pub fn set_focus(&self, on: bool) -> Result<()> {
         self.check(unsafe { sys::lxt_set_focus(self.raw(), on.into()) })
+    }
+
+    /// On, as it is until turned off, SIGTERM and SIGHUP each arrive as an
+    /// `Event::Closed` to end by; off, before `init` or after, they are the
+    /// program's own to take
+    pub fn set_signals(&self, on: bool) -> Result<()> {
+        self.check(unsafe { sys::lxt_set_signals(self.raw(), on.into()) })
     }
 
     /// Asks for keys at `report` from the first source in `allow` the terminal

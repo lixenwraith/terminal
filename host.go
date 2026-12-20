@@ -218,6 +218,9 @@ func (t *hostTerm) SetMouseMode(mode MouseMode) error {
 
 func (t *hostTerm) SetPasteMode(bool) error { return nil }
 
+// SetSignalMode does nothing: a host's own close, a window's button, is its EventClosed
+func (t *hostTerm) SetSignalMode(bool) error { return nil }
+
 // SetFocusMode passes on the focus events of a host that posts them
 func (t *hostTerm) SetFocusMode(on bool) error {
 	t.focus.Store(on)

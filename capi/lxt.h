@@ -275,6 +275,11 @@ LXT_API int lxt_set_mouse(lxt_terminal *t, int mode);
 LXT_API int lxt_set_paste(lxt_terminal *t, int on);
 LXT_API int lxt_set_focus(lxt_terminal *t, int on);
 
+/* On, as it is until turned off, the library takes SIGTERM and SIGHUP from
+ * lxt_init to lxt_fini, and each arrives as an LXT_EVENT_CLOSED to end by. Off,
+ * before lxt_init or after, they are the program's own. */
+LXT_API int lxt_set_signals(lxt_terminal *t, int on);
+
 /* Asks for keys at report (LXT_KEY_REPORT_*) from the first of allow's
  * LXT_KEY_SOURCE_* the terminal has; an LXT_EVENT_KEY_REPORT answers */
 LXT_API int lxt_set_key_report(lxt_terminal *t, int report, int allow);

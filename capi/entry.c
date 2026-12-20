@@ -94,6 +94,7 @@ LXT_API int lxt_on_resize(lxt_terminal *t, lxt_resize_fn fn, void *ctx) {
 LXT_API int lxt_set_mouse(lxt_terminal *t, int mode) { CHECK(t); return lxtgo_set_mouse(H(t), mode); }
 LXT_API int lxt_set_paste(lxt_terminal *t, int on) { CHECK(t); return lxtgo_set_paste(H(t), on != 0); }
 LXT_API int lxt_set_focus(lxt_terminal *t, int on) { CHECK(t); return lxtgo_set_focus(H(t), on != 0); }
+LXT_API int lxt_set_signals(lxt_terminal *t, int on) { CHECK(t); return lxtgo_set_signals(H(t), on != 0); }
 
 LXT_API int lxt_set_key_report(lxt_terminal *t, int report, int allow) {
 	CHECK(t);

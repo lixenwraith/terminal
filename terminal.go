@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -122,6 +123,13 @@ type Terminal interface {
 	// tell; until the first, nothing says which holds
 	SetFocusMode(on bool) error
 
+	// SetSignalMode turns on or off the taking of the signals that close a
+	// terminal (SIGTERM, SIGHUP, a Windows console's close); on until turned off,
+	// before Init or after. On, such a signal is an EventClosed, as a window's
+	// close button is, and one that finds it unread resets the terminal and ends
+	// the program as the signal would have. Off, the signals are the program's
+	SetSignalMode(on bool) error
+
 	// SetKeyReport asks for keys at level report and returns at once: releases
 	// come through the first source in allow the terminal has, the console before
 	// the protocol, and KeyReportPresses gives the source up. An EventKeyReport
@@ -184,6 +192,12 @@ type termImpl struct {
 	keyProto    bool // the key protocol's flags are pushed
 	protoFocus  bool // the key protocol reads focus reports, to end its holds
 	consoleRaw  bool // the console's keyboard is raw: mouse reports wait
+
+	// The signals that close the terminal: whether SetSignalMode has them taken,
+	// the channel they come on while they are, and the event one posts
+	signals bool
+	sigCh   chan os.Signal
+	closeCh chan struct{}
 
 	// Output reaches the terminal on writeLoop's goroutine, so a terminal that
 	// stops reading holds that goroutine rather than whoever draws. queued is what
@@ -250,6 +264,8 @@ func newTerm(b Backend, c ColorMode) *termImpl {
 		backend:     b,
 		output:      newOutputBuffer(c),
 		syntheticCh: make(chan Event, 16),
+		signals:     true,
+		closeCh:     make(chan struct{}, 1),
 		resizeCh:    make(chan ResizeEvent, 1),
 		wake:        make(chan struct{}, 1),
 		drained:     make(chan struct{}, 1),
@@ -314,6 +330,7 @@ func (t *termImpl) Init() error {
 	t.input.start()
 
 	t.initialized = true
+	t.takeSignalsLocked()
 	return nil
 }
 
@@ -470,6 +487,11 @@ func (t *termImpl) Fini() {
 	}
 
 	t.backend.Fini()
+
+	// Taken to the end: a signal while the terminal is restored kills nothing
+	t.mu.Lock()
+	t.takeSignalsLocked()
+	t.mu.Unlock()
 }
 
 func (t *termImpl) Size() (int, int) {
@@ -700,6 +722,8 @@ func (t *termImpl) PollEvent() Event {
 			Width:  re.Width,
 			Height: re.Height,
 		}
+	case <-t.closeCh:
+		return Event{Type: EventClosed}
 	}
 }
 
@@ -933,6 +957,69 @@ func (t *termImpl) idleLocked(timeout time.Duration) bool {
 		t.mu.Lock()
 	}
 	return true
+}
+
+// closer is a backend whose terminal the system closes by signal: the signals
+// that say so, and die, which ends the program as one of them would have
+type closer interface {
+	closeSignals() []os.Signal
+	die(sig os.Signal)
+}
+
+// SetSignalMode has the signals that close the terminal taken, or left
+func (t *termImpl) SetSignalMode(on bool) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.signals = on
+	t.takeSignalsLocked()
+	return nil
+}
+
+// takeSignalsLocked takes the closing signals from Init to Fini's end while the
+// signal mode is on, and gives them back otherwise; one the program was started
+// ignoring, as under nohup, stays ignored. Caller MUST hold mu.
+func (t *termImpl) takeSignalsLocked() {
+	c, ok := t.backend.(closer)
+	if !ok {
+		return
+	}
+	if !t.signals || !t.initialized || t.finalized {
+		if t.sigCh != nil {
+			signal.Stop(t.sigCh)
+			close(t.sigCh)
+			t.sigCh = nil
+		}
+		return
+	}
+	if t.sigCh != nil {
+		return
+	}
+	var sigs []os.Signal
+	for _, s := range c.closeSignals() {
+		if !signal.Ignored(s) {
+			sigs = append(sigs, s)
+		}
+	}
+	if len(sigs) == 0 {
+		return
+	}
+	t.sigCh = make(chan os.Signal, 1)
+	signal.Notify(t.sigCh, sigs...)
+	go t.closeLoop(c, t.sigCh)
+}
+
+// closeLoop posts an EventClosed for a closing signal, and for one that finds
+// that event unread resets the terminal and has the program die of it: a
+// program that polls is told, and one that does not is still ended
+func (t *termImpl) closeLoop(c closer, sigs <-chan os.Signal) {
+	for sig := range sigs {
+		select {
+		case t.closeCh <- struct{}{}:
+		default:
+			EmergencyReset(writerAdapter{t.backend})
+			c.die(sig)
+		}
+	}
 }
 
 // SetKeyReport hands the ask to the input reader, which answers it

@@ -132,6 +132,8 @@ is any difference between them beyond the ones below.
 - `q`: the terminal restored, the line of counts in the shell, and the prompt as
   it was.
 - `e`: the same without `fini`, and exit status 3 (`echo $?`).
+- `kill`, or `kill -HUP`, from another shell: as `q`, the terminal restored, the
+  line of counts in the shell and exit status 0.
 - `kill -9` from another shell: the terminal left as the program had it (the
   alternate screen, its modes, the tty raw unless the shell restores it), which
   `reset`, typed blind, mends.

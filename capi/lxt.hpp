@@ -94,6 +94,7 @@ class Terminal {
 	int set_mouse(int mode) { return lxt_set_mouse(t_, mode); }
 	int set_paste(bool on) { return lxt_set_paste(t_, on); }
 	int set_focus(bool on) { return lxt_set_focus(t_, on); }
+	int set_signals(bool on) { return lxt_set_signals(t_, on); }
 	int set_key_report(int report, int allow) { return lxt_set_key_report(t_, report, allow); }
 	int suspend() { return lxt_suspend(t_); }
 

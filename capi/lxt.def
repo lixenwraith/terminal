@@ -21,6 +21,7 @@ EXPORTS
 	lxt_set_mouse
 	lxt_set_paste
 	lxt_set_focus
+	lxt_set_signals
 	lxt_set_key_report
 	lxt_suspend
 	lxt_cell_rune

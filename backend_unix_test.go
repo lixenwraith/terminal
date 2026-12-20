@@ -1,10 +1,13 @@
-//go:build linux
+//go:build linux || freebsd
 
 package terminal
 
 import (
 	"io"
 	"os"
+	"os/signal"
+	"runtime"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -86,7 +89,7 @@ func TestUnixReadTakesInputThatIsThereWithNoWait(t *testing.T) {
 		}
 		master.Write([]byte("q"))
 		waitFor(t, "the pty to hold the key", func() bool {
-			n, err := unix.IoctlGetInt(b.inFd, unix.TIOCINQ)
+			n, err := unix.Poll([]unix.PollFd{{Fd: int32(b.inFd), Events: unix.POLLIN}}, 0)
 			return err == nil && n > 0
 		})
 		if data, err := b.Read(0); err != nil || string(data) != "q" {
@@ -121,6 +124,9 @@ func TestUnixReadEndsWhenTheTerminalHangsUp(t *testing.T) {
 // other time. A terminal can be written whenever it has taken output, and a
 // poller told so wakes for every write a frame is made of
 func TestThePollerIsToldOfInputAlone(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the poller holds the terminal itself, and is told of its output too")
+	}
 	master, tty := openPty(t)
 	if _, err := term.MakeRaw(int(tty.Fd())); err != nil {
 		t.Fatal(err)
@@ -168,7 +174,7 @@ func TestThePolledInputLeavesTheTerminalBlocking(t *testing.T) {
 	if flags&unix.O_NONBLOCK != 0 {
 		t.Error("the terminal's own description went non-blocking")
 	}
-	if err := in.ep.SetReadDeadline(time.Now().Add(time.Hour)); err != nil {
+	if err := in.waited.SetReadDeadline(time.Now().Add(time.Hour)); err != nil {
 		t.Errorf("the poller's file takes no deadline: %v", err)
 	}
 	var st, rst unix.Stat_t
@@ -208,7 +214,7 @@ func TestEmergencyResetLeavesTheModeInitFound(t *testing.T) {
 	_, tty := openPty(t)
 	t.Setenv("TERM", "xterm")
 	fd := int(tty.Fd())
-	found, err := unix.IoctlGetTermios(fd, unix.TCGETS)
+	found, err := unix.IoctlGetTermios(fd, tcgets)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,7 +224,63 @@ func TestEmergencyResetLeavesTheModeInitFound(t *testing.T) {
 	}
 	defer b.Fini()
 	EmergencyReset(io.Discard)
-	if left, _ := unix.IoctlGetTermios(fd, unix.TCGETS); left == nil || *left != *found {
+	if left, _ := unix.IoctlGetTermios(fd, tcgets); left == nil || *left != *found {
 		t.Fatalf("left %+v, found %+v", left, found)
+	}
+}
+
+// sigBackend's terminal closes by SIGUSR1, and to die of it is only noted
+type sigBackend struct {
+	fakeBackend
+	died chan os.Signal
+}
+
+func (s *sigBackend) closeSignals() []os.Signal { return []os.Signal{syscall.SIGUSR1} }
+func (s *sigBackend) die(sig os.Signal)         { s.died <- sig }
+
+// A signal that closes the terminal is an EventClosed while the signal mode is
+// on, and one more that finds that event unread resets the terminal and ends the
+// program; with the mode off the signal is the program's alone
+func TestAClosingSignalIsAnEventOrTheProgramsOwn(t *testing.T) {
+	own := make(chan os.Signal, 1)
+	signal.Notify(own, syscall.SIGUSR1) // the program's handler, which the test also lives by
+	defer signal.Stop(own)
+	b := &sigBackend{died: make(chan os.Signal, 1)}
+	term := newTerm(b, ColorModeTrueColor)
+	if err := term.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer term.Fini()
+	// signaled sends the signal and waits for the Terminal to hold so many events
+	signaled := func(unread int) {
+		syscall.Kill(os.Getpid(), syscall.SIGUSR1)
+		<-own
+		for end := time.Now().Add(time.Second); len(term.closeCh) != unread && len(b.died) == 0 && time.Now().Before(end); {
+			time.Sleep(time.Millisecond)
+		}
+	}
+	signaled(1)
+	if ev := term.PollEvent(); ev.Type != EventClosed {
+		t.Fatalf("the signal came as event %d, not EventClosed", ev.Type)
+	}
+	signaled(1)
+	signaled(2)
+	select {
+	case sig := <-b.died:
+		if out := b.written(); sig != syscall.SIGUSR1 || !strings.Contains(out, string(csiAltScreenExit)) {
+			t.Fatalf("died of %v after writing %q", sig, out)
+		}
+	default:
+		t.Fatal("a signal with the event unread ended nothing")
+	}
+	term.PollEvent()
+	if err := term.SetSignalMode(false); err != nil {
+		t.Fatal(err)
+	}
+	syscall.Kill(os.Getpid(), syscall.SIGUSR1)
+	<-own
+	time.Sleep(20 * time.Millisecond)
+	if len(term.closeCh) != 0 || len(b.died) != 0 {
+		t.Fatal("the signal reached the Terminal with its signal mode off")
 	}
 }

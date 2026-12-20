@@ -103,6 +103,13 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   the archive and the tests, and Wine runs them (`/usr/lib/wine/wine64`, a
   `WINEPREFIX` of its own made by `wineboot -i`); Rust's `x86_64-pc-windows-gnu`
   target links the archive. Nothing here links MSVC's way.
+- In a C archive Go takes SIGTERM and SIGHUP only from `signal.Notify` to
+  `Stop`: it forwards nothing to the handler it found and puts that one back at
+  the `Stop`, so one installed in between is dropped. `signal.Ignored` knows the
+  dispositions as the library loaded: a `SIG_IGN` set in `main` is taken over.
+- liblxt's pump reads each close as it comes and ends at the first, so a host
+  that hangs is reset at the third signal: `ttyleft -sig
+  1s:TERM,1500ms:TERM,2s:TERM` on one that polls nothing shows it.
 - zig (`pip install ziglang`, `python3 -m ziglang cc -target aarch64-macos` or
   `x86_64-freebsd`) builds the archive for macOS and FreeBSD and links the tests
   against it; its macOS headers have no `<util.h>`, so the pty test compiles only
@@ -292,12 +299,49 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   `ESC _ TBF ESC \`, which emulators ignore: `check` splits on it to compare
   frame by frame.
 
+## The Windows console
+
+- The console backend is tested under Wine on a pty (Python's `pty.fork`, `wine
+  t.exe -test.v` from the package directory, for `testdata`): without a pty a
+  Wine program has no console and the console tests skip. `WriteConsoleInputW`
+  puts any record in the input, which is how a test types. `wine wineconsole
+  /abs/path/prog.exe` under Xvfb is the windowed console.
+- Wine 9.0's console is no VT input host: with `ENABLE_VIRTUAL_TERMINAL_INPUT`
+  an arrow is still a press with no character. It keeps 80x24 whatever the
+  pty's size and sends a size record for `SetConsoleScreenBufferSize` and for
+  its window's resize. Byte 0x03 at the pty ends its input. A hangup, and its
+  window closed, kill the program with no `CTRL_CLOSE_EVENT`: a close is played
+  by `CreateThread` at kernel32's `CtrlRoutine` with the event's number.
+- A test typed with `WriteConsoleInputW` uses presses with virtual key 0 and a
+  repeat count of 1, which a console host that translates what is written to it
+  hands on unchanged.
+- A test added for one run without a file in the tree: `go test -overlay` with
+  a JSON that maps a path that does not exist to a scratch `_test.go`.
+
+## FreeBSD in a machine here
+
+- FreeBSD runs under `qemu-system-x86_64` with no KVM (`-accel tcg -cpu
+  Nehalem`; with `-cpu max` its `sshd -t` segfaults): the release's
+  `BASIC-CLOUDINIT-ufs.qcow2`, a `cidata` ISO (`genisoimage -volid cidata`) whose
+  `user-data` adds a key and `runcmd` lets root in, `hostfwd` to its port 22.
+  It boots in two minutes; tests are cross-built (`GOOS=freebsd go test -c`) and
+  copied in with `testdata/`.
+- It has no `/dev/ptmx`: `posix_openpt` is a system call. A session leader's
+  exit revokes its terminal, so a harness reads the termios through the master.
+  A process's own cost is `getrusage`'s context switches; emulation stretches
+  CPU time, not counts.
+
 ## The input wait
 
 - Go's poller asks epoll for writes as for reads, edge by edge, of every file
   it holds: a tty in it wakes a thread each time the terminal has taken output,
   which `strace -f -e trace=epoll_pwait` shows as `EPOLLOUT` alone. An epoll fd
   is never writable, and `os.NewFile` puts a non-blocking one in the poller.
+- Go's poller on FreeBSD takes no kqueue (it asks every file for writes, which a
+  kqueue refuses), so the terminal's input is in it directly and its write wait
+  is deleted from the poller's kqueue: `kevent` with `EV_DELETE` succeeds on the
+  one descriptor that holds it. `/dev/fd` hands back the same description there;
+  `FIODGNAME` names the device to open again.
 - `File.Fd` puts a file back in blocking mode and its deadlines stop working:
   `SyscallConn` reaches the descriptor without that. A deadline already passed
   fails a read before it looks at the descriptor.
