@@ -307,6 +307,17 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   for each of its many short segments. Compare a change there with
   `render-eval/encvar.sh` and termbench, twelve rounds or more.
 - A fixture of symmetric glyphs passes a mirrored drawer: draw one that is not.
+- `vt`, the screen fuzz's terminal, draws no color brighter under bold, so a
+  palette foreground under 8 left as `3N` as bold comes on passes the fuzz: a
+  golden stream holds its restatement (`TestAnAttributeChangeSendsWhatChanged`).
+  An encoder change is proven by mutants of `output.go` under `go test -overlay`
+  run against the fuzz's seeds, which alone reach every line of `scroll`,
+  `moveCursorTo` and `appendDelta`.
+- Work an encoder does on every frame is measured on `idle` and `sparse`, not only
+  `plasma`: three sampled row compares a frame cost `idle` 9 %, and a move pricing
+  every form where a forward along the row always wins cost `sparse` 7 %. termbench
+  has no profile flag: an overlay of its `main.go` that starts
+  `pprof.StartCPUProfile` around `runEncode` profiles one scene.
 - `android.DefaultCell` is 12 dp, so at density 1 a view draws with the 6x12
   strike: a test that wants 12x24 cells runs at density 2.
 - Tried for `Font.index` and no faster: a search without a branch (the probes

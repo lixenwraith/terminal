@@ -196,11 +196,16 @@ func (o *outputBuffer) flush(cells []Cell, width, height int) {
 	}
 	body := len(b)
 	// Inside the update, so a host that holds it never shows the screen blank
+	tries := scrollTries
+	if o.clearNext || height < scrollRows {
+		tries = 0
+	}
 	if o.clearNext {
 		b = append(append(b, csiSGR0...), csiClear...)
 		o.clearNext, o.lastValid, o.cursorValid = false, false, false
 	}
 
+	changed := 0
 	for y := 0; y < height; y++ {
 		// The row's changed cells as bits: those between the first and the last
 		// are drawn, and the front buffer takes them as one run
@@ -210,6 +215,17 @@ func (o *outputBuffer) flush(cells []Cell, width, height int) {
 		if x == width {
 			continue
 		}
+		if tries > 0 {
+			tries--
+			var moved bool
+			if b, moved, tries = o.scroll(b, cells, y, x, lastSet(o.diff)-1, changed, width, height, tries); moved {
+				o.diff = ChangedCells(o.diff, row, front)
+				if x = nextSet(o.diff, 0, width); x == width {
+					continue
+				}
+			}
+		}
+		changed++
 		end := lastSet(o.diff)
 		b = o.span(b, row, o.diff, x, end, y)
 		copy(front[x:end], row[x:end])
@@ -229,6 +245,84 @@ func (o *outputBuffer) flush(cells []Cell, width, height int) {
 	}
 	o.buf = b
 	o.lastValid = false
+}
+
+// scrollRows is the fewest rows a scroll spans: a margin, its move and its reset
+// cost some 20 bytes, about a short row's. A frame asks its first scrollTries
+// changed rows whether rows moved from there.
+const scrollRows, scrollTries = 5, 3
+
+// scroll moves the front's rows as the frame moved them, 1 to 3 up or down, from top,
+// a changed row not yet drawn, to the last changed, where half the rows changed (above
+// those above top) and most from top on are the front's moved: a margin, line feeds at
+// its foot or reverse indexes at its head, its reset, and the rows that came in cleared.
+// Row top tells first whether any moved, by x0 and x1, the first and last it changed.
+func (o *outputBuffer) scroll(b []byte, cells []Cell, top, x0, x1, above, w, h, tries int) ([]byte, bool, int) {
+	up, down, f := 0, 0, o.front
+	for k := 1; k <= 3 && top+k < h; k++ {
+		at, from := top*w, (top+k)*w
+		if up == 0 && cells[at+x0] == f[from+x0] && cells[at+x1] == f[from+x1] && o.frontRow(cells[at:at+w], top+k) {
+			up = k
+		}
+		if down == 0 && cells[from+x0] == f[at+x0] && cells[from+x1] == f[at+x1] && o.frontRow(cells[from:from+w], top) {
+			down = k
+		}
+	}
+	if up == 0 && down == 0 {
+		return b, false, tries
+	}
+	last, changed := top, above+1
+	for y := top + 1; y < h && 2*(changed+h-y) >= h; y++ {
+		if !o.frontRow(cells[y*w:(y+1)*w], y) {
+			changed, last = changed+1, y
+		}
+	}
+	span := last - top + 1
+	if 2*changed < h || span < scrollRows {
+		return b, false, 0
+	}
+	for _, k := range [...]int{up, -down} {
+		// Up, row y shows the front's row y+k; down, row y-k its row y
+		match := 0
+		for y := top; k != 0 && y+max(k, -k) <= last; y++ {
+			if k > 0 && o.frontRow(cells[y*w:(y+1)*w], y+k) || k < 0 && o.frontRow(cells[(y-k)*w:(y-k+1)*w], y) {
+				match++
+			}
+		}
+		if 2*match <= span {
+			continue
+		}
+		b = append(appendInt(append(appendInt(append(b, csi...), top+1), ';'), last+1), 'r')
+		n, from, to, in := k, top+k, top, last+1-k
+		if k > 0 {
+			b = appendCursorPos(b, 0, last)
+			for range n {
+				b = append(b, '\n')
+			}
+		} else {
+			n, from, to, in = -k, top, top-k, top
+			b = appendCursorPos(b, 0, top)
+			for range n {
+				b = append(b, csiReverseIndex...)
+			}
+		}
+		copy(o.front[to*w:(to+span-n)*w], o.front[from*w:(from+span-n)*w])
+		clear(o.front[in*w : (in+n)*w])
+		o.cursorValid = false
+		return append(b, csiMarginReset...), true, 0
+	}
+	return b, false, 0
+}
+
+// frontRow reports whether row is the front's row y, by its bytes
+func (o *outputBuffer) frontRow(row []Cell, y int) bool {
+	w := len(row)
+	return string(cellBytes(row)) == string(cellBytes(o.front[y*w:(y+1)*w]))
+}
+
+// cellBytes is cells as their bytes
+func cellBytes(c []Cell) []byte {
+	return unsafe.Slice((*byte)(unsafe.Pointer(unsafe.SliceData(c))), len(c)*int(unsafe.Sizeof(Cell{})))
 }
 
 // span draws row y's changed cells, the ones m marks, from x to end, x and end-1
@@ -428,9 +522,16 @@ func cursorForwardCost(n int) int {
 	return 3 + digitCount(n) // \x1b[nC
 }
 
+// cursorAbsoluteCost is appendCursorPos's bytes: \x1b[row;colH, \x1b[rowH in the
+// first column and \x1b[H at home
 func cursorAbsoluteCost(x, y int) int {
-	// \x1b[row;colH = 2 + digits(row) + 1 + digits(col) + 1
-	return 4 + digitCount(y+1) + digitCount(x+1)
+	switch {
+	case x > 0:
+		return 4 + digitCount(y+1) + digitCount(x+1)
+	case y > 0:
+		return 3 + digitCount(y+1)
+	}
+	return 3
 }
 
 // digitCount caps at 4: no terminal is 10000 cells across
@@ -447,14 +548,24 @@ func digitCount(n int) int {
 	return 4
 }
 
-// moveCursorTo positions cursor using most efficient method
+// moveCursorTo moves the cursor by the shortest of a cursor position, a cursor
+// forward, and a carriage return, then a line feed from the row above, then a
+// forward from the first column. Along a row a forward or a carriage return is
+// always the shortest. A line feed is never sent from the last row, where it
+// scrolls: the row below is the frame's.
 func (o *outputBuffer) moveCursorTo(b []byte, x, y int) []byte {
-	if o.cursorValid && o.cursorX == x && o.cursorY == y {
+	switch {
+	case !o.cursorValid:
+		b = appendCursorPos(b, x, y)
+	case o.cursorY == y && o.cursorX == x:
 		return b
-	}
-	if o.cursorValid && o.cursorY == y && x > o.cursorX && cursorForwardCost(x-o.cursorX) < cursorAbsoluteCost(x, y) {
+	case o.cursorY == y && x > o.cursorX:
 		b = appendCursorForward(b, x-o.cursorX)
-	} else {
+	case o.cursorY == y:
+		b = appendCursorForward(append(b, '\r'), x)
+	case o.cursorY+1 == y && (x == 0 || 2+cursorForwardCost(x) < cursorAbsoluteCost(x, y)):
+		b = appendCursorForward(append(b, '\r', '\n'), x)
+	default:
 		b = appendCursorPos(b, x, y)
 	}
 	o.cursorX = x
@@ -492,21 +603,28 @@ func (o *outputBuffer) appendStyle(b []byte, fg, bg color.RGB, attr Attr) []byte
 	}
 
 	b = append(b, csi...)
-	// If attributes changed, must reset first, then restate both colors
-	if attrChanged {
-		b = append(b, '0')
-		for _, a := range attrCodes {
-			if styleAttr&a.bit != 0 {
-				b = append(b, ';', a.code)
-			}
+	if !attrChanged {
+		if fgChanged {
+			b = o.appendColor(b, fg, attr, 30, false)
 		}
-		fgChanged, bgChanged = true, true
-	}
-	if fgChanged {
-		b = o.appendColor(b, fg, attr, 30, attrChanged)
-	}
-	if bgChanged {
-		b = o.appendColor(b, bg, attr, 40, attrChanged || fgChanged)
+		if bgChanged {
+			b = o.appendColor(b, bg, attr, 40, fgChanged)
+		}
+	} else {
+		// From the pen where that is shorter, else from a reset with both colors
+		delta := false
+		if o.lastValid && o.colorMode != ColorMode16 {
+			b, delta = o.appendDelta(b, fg, bg, attr, fgChanged, bgChanged)
+		}
+		if !delta {
+			b = append(b, '0')
+			for _, a := range attrCodes {
+				if styleAttr&a.bit != 0 {
+					b = append(b, ';', a.code)
+				}
+			}
+			b = o.appendColor(o.appendColor(b, fg, attr, 30, true), bg, attr, 40, true)
+		}
 	}
 
 	o.lastFg = fg
@@ -514,6 +632,54 @@ func (o *outputBuffer) appendStyle(b []byte, fg, bg color.RGB, attr Attr) []byte
 	o.lastAttr = attr
 	o.lastValid = true
 	return append(b, 'm')
+}
+
+// appendDelta appends the SGR parameters taking the pen's attributes to attr's, and
+// reports whether they are shorter than a reset with both colors, else appends
+// nothing: 22 for bold and dim off, the one kept put back, 23, 24, 25 and 27, those
+// turned on, and the colors that changed. A palette foreground below 8 is restated
+// as bold comes on, since appendColor writes it apart under bold.
+func (o *outputBuffer) appendDelta(b []byte, fg, bg color.RGB, attr Attr, fgChanged, bgChanged bool) ([]byte, bool) {
+	now, last := attr&AttrStyle, o.lastAttr&AttrStyle
+	off, on := last&^now, now&^last
+	at := len(b)
+	if off&(AttrBold|AttrDim) != 0 {
+		b = append(b, "22;"...)
+		on |= now & (AttrBold | AttrDim)
+	}
+	for _, a := range offCodes {
+		if off&a.bit != 0 {
+			b = append(b, a.code...)
+		}
+	}
+	for _, a := range attrCodes {
+		if on&a.bit != 0 {
+			b = append(b, a.code, ';')
+		}
+	}
+	b = b[:len(b)-1]
+	if on&AttrBold != 0 && attr&AttrFgColor == AttrFg256 && fg.R < 8 {
+		fgChanged = true
+	}
+	// The colors that changed go in both; those that did not, in the reset alone
+	delta, reset := len(b)-at, 1+2*bits.OnesCount(uint(now))
+	var scratch [24]byte
+	if delta >= reset && !fgChanged {
+		reset += len(o.appendColor(scratch[:0], fg, attr, 30, true))
+	}
+	if delta >= reset && !bgChanged {
+		reset += len(o.appendColor(scratch[:0], bg, attr, 40, true))
+	}
+	if delta >= reset {
+		return b[:at], false
+	}
+	if fgChanged {
+		b = o.appendColor(b, fg, attr, 30, true)
+	}
+	if bgChanged {
+		b = o.appendColor(b, bg, attr, 40, true)
+	}
+	return b, true
 }
 
 // blankMarks are the attributes a blank cell shows; with none it shows its
@@ -557,6 +723,13 @@ var attrCodes = [...]struct {
 	bit  Attr
 	code byte
 }{{AttrBold, '1'}, {AttrDim, '2'}, {AttrItalic, '3'}, {AttrUnderline, '4'}, {AttrBlink, '5'}, {AttrReverse, '7'}}
+
+// offCodes pairs each style bit but bold and dim, which 22 turns off together,
+// with the SGR parameter that turns it off
+var offCodes = [...]struct {
+	bit  Attr
+	code string
+}{{AttrItalic, "23;"}, {AttrUnderline, "24;"}, {AttrBlink, "25;"}, {AttrReverse, "27;"}}
 
 // appendColor appends one color's SGR parameters, after a ';' when sep, for
 // base 30 (foreground) or 40 (background), as attr says to read it: the

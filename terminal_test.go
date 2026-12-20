@@ -100,11 +100,11 @@ func (f *fakeBackend) written() string {
 	return f.out.String()
 }
 
-// synced is what a frame writing s sends with the cursor hidden: s, then a reset
-// and the cursor home, as one synchronized update that hides the cursor again as
-// it starts and ends
+// synced is what a frame of one row writing s sends with the cursor hidden: s,
+// then a reset and a carriage return home, as one synchronized update that hides
+// the cursor again as it starts and ends
 func synced(s string) string {
-	return "\x1b[?2026h\x1b[?25l" + s + "\x1b[0m\x1b[1;1H\x1b[?25l\x1b[?2026l"
+	return "\x1b[?2026h\x1b[?25l" + s + "\x1b[0m\r\x1b[?25l\x1b[?2026l"
 }
 
 // Each color mode writes each kind of color as such a terminal reads it: 16
@@ -136,7 +136,7 @@ func TestColorModesWriteWhatTheTerminalReads(t *testing.T) {
 	} {
 		o := newOutputBuffer(c.mode)
 		o.flush(c.cells, len(c.cells), 1)
-		if got, want := string(o.buf), synced("\x1b[1;1H"+c.want); got != want {
+		if got, want := string(o.buf), synced("\x1b[H"+c.want); got != want {
 			t.Errorf("mode %d %+v: %q, want %q", c.mode, c.cells, got, want)
 		}
 	}
@@ -149,7 +149,7 @@ func TestColorModesWriteWhatTheTerminalReads(t *testing.T) {
 func TestCellsSendNoControlCharacters(t *testing.T) {
 	o := newOutputBuffer(ColorMode256)
 	o.flush([]Cell{{Rune: 0x1b}, {Rune: 0x9b}, {Rune: 0x7f}, {Rune: -229}, {Rune: 0xd800}, {Rune: 0x202e}, {Rune: 0x2067}, {Rune: 0x061c}, {Rune: 0x200b}, {Rune: 0x2028}, {Rune: 'é'}}, 11, 1)
-	if got, want := string(o.buf), synced("\x1b[1;1H\x1b[0;38;5;16;48;5;16m          é"); got != want {
+	if got, want := string(o.buf), synced("\x1b[H\x1b[0;38;5;16;48;5;16m          é"); got != want {
 		t.Fatalf("%q, want %q", got, want)
 	}
 }
@@ -165,7 +165,7 @@ func TestEachCellIsOneColumn(t *testing.T) {
 		row = append(row, Cell{Rune: r})
 	}
 	o.flush(row, len(row), 1)
-	if got, want := string(o.buf), synced("\x1b[1;1H\x1b[0;38;5;16;48;5;16m"+strings.Repeat("\ufffd", 10)+"é─❤"); got != want {
+	if got, want := string(o.buf), synced("\x1b[H\x1b[0;38;5;16;48;5;16m"+strings.Repeat("\ufffd", 10)+"é─❤"); got != want {
 		t.Fatalf("%q, want %q", got, want)
 	}
 }
@@ -230,8 +230,9 @@ func TestUnchangedFrameWritesNothing(t *testing.T) {
 // After each flush the screen shows the frame, in every color mode, on a terminal
 // that repeats or one that does not: each cell's rune, its colors as the mode
 // draws them and its attributes, a blank by its background alone, wherever in its
-// row a change lies and however wide the row. A repeat is sent only where it is
-// shorter. A cell of zero value is the screen as cleared, which no frame draws.
+// row a change lies, however wide the row and however its rows moved. A repeat is
+// sent only where it is shorter. A cell of zero value is the screen as cleared,
+// which no frame draws.
 func FuzzTheScreenShowsEachFrame(f *testing.F) {
 	for _, width := range []uint8{1, 7, 31, 32, 33, 65, 120} {
 		for mode := range uint8(4) {
@@ -241,7 +242,7 @@ func FuzzTheScreenShowsEachFrame(f *testing.F) {
 	runes := []rune{' ', 0, 'a', 'é', '█', '⠿', '─'}
 	colors := []color.RGB{{}, {R: 1, G: 2, B: 3}, {R: 200, G: 10, B: 10}, {R: 9}, {R: 196}}
 	f.Fuzz(func(t *testing.T, width, mode uint8, seed uint64) {
-		w, h, cm := int(width%130)+1, 4, ColorMode(mode%4)
+		w, h, cm := int(width%130)+1, 4+int((seed>>8)%2)*8, ColorMode(mode%4)
 		rng := rand.New(rand.NewPCG(seed, uint64(width)))
 		cell := func() Cell {
 			for {
@@ -276,6 +277,23 @@ func FuzzTheScreenShowsEachFrame(f *testing.F) {
 				}
 			}
 		}
+		// Rows of a span move 1 to 3 up or down, as text scrolls under a line that
+		// stays, and the rows they leave take cells of their own
+		scroll := func() {
+			a := rng.IntN(h - 1)
+			b := a + 2 + rng.IntN(h-a-1)
+			k := 1 + rng.IntN(min(3, b-a-1))
+			fill := (b - k) * w
+			if rng.IntN(2) == 0 {
+				copy(frame[(a+k)*w:b*w], frame[a*w:(b-k)*w])
+				fill = a * w
+			} else {
+				copy(frame[a*w:(b-k)*w], frame[(a+k)*w:b*w])
+			}
+			for i := fill; i < fill+k*w; i++ {
+				frame[i] = cell()
+			}
+		}
 		for i := range frame {
 			frame[i] = cell()
 		}
@@ -284,7 +302,12 @@ func FuzzTheScreenShowsEachFrame(f *testing.F) {
 		rep.rep = true
 		screens := [2]*vt{newVT(w, h), newVT(w, h)}
 		for k := range 60 {
-			change(rng.IntN(len(frame)/2 + 1))
+			if rng.IntN(3) == 0 {
+				scroll()
+				change(rng.IntN(w + 1))
+			} else {
+				change(rng.IntN(len(frame)/2 + 1))
+			}
 			for s, o := range []*outputBuffer{plain, rep} {
 				o.flush(frame, w, h)
 				screens[s].play(t, string(o.buf))
@@ -305,7 +328,7 @@ func FuzzTheScreenShowsEachFrame(f *testing.F) {
 // A blank, a space or no rune with no underline or reverse, shows its background
 // alone: on the background the pen holds it costs no SGR, on another that
 // background alone, the pen's foreground kept for the glyph after it; a pen that
-// underlines or reverses is restated as for any cell
+// underlines or reverses changes as for any cell
 func TestABlankTakesItsBackgroundAlone(t *testing.T) {
 	red, blue, gray := color.RGB{R: 200}, color.RGB{B: 200}, color.RGB{R: 9, G: 9, B: 9}
 	pal := func(r rune, fg, bg uint8) Cell {
@@ -321,13 +344,13 @@ func TestABlankTakesItsBackgroundAlone(t *testing.T) {
 		{ColorModeTrueColor, []Cell{{Rune: 'x', Fg: red, Bg: gray}, {Fg: blue, Bg: blue}, {Rune: 'y', Fg: red, Bg: gray}},
 			"\x1b[0;38;2;200;0;0;48;2;9;9;9mx\x1b[48;2;0;0;200m \x1b[48;2;9;9;9my"},
 		{ColorModeTrueColor, []Cell{{Rune: 'x', Fg: red, Bg: gray, Attrs: AttrUnderline}, {Rune: ' ', Fg: blue, Bg: gray}},
-			"\x1b[0;4;38;2;200;0;0;48;2;9;9;9mx\x1b[0;38;2;0;0;200;48;2;9;9;9m "},
+			"\x1b[0;4;38;2;200;0;0;48;2;9;9;9mx\x1b[24;38;2;0;0;200m "},
 		{ColorMode256, []Cell{pal('x', 196, 236), pal(' ', 21, 236), pal('y', 196, 236)}, "\x1b[0;38;5;196;48;5;236mx y"},
 		{ColorMode16, []Cell{pal('x', 9, 4), pal(' ', 2, 4), pal('y', 9, 4)}, "\x1b[0;91;44mx y"},
 	} {
 		o := newOutputBuffer(c.mode)
 		o.flush(c.cells, len(c.cells), 1)
-		if got, want := string(o.buf), synced("\x1b[1;1H"+c.want); got != want {
+		if got, want := string(o.buf), synced("\x1b[H"+c.want); got != want {
 			t.Errorf("mode %d %+v: %q, want %q", c.mode, c.cells, got, want)
 		}
 	}
@@ -362,12 +385,104 @@ func TestRunsOfLikeCellsGoAsRepeats(t *testing.T) {
 		{"6 after 17", append(cells(17, x), cells(6, blueX)...), pen + "x\x1b[16b\x1b[48;2;0;0;200mx\x1b[5b"},
 		{"6 alone", append(cells(3, blueX), cells(6, x)...), "\x1b[0;38;2;200;0;0;48;2;0;0;200mxxx" + "\x1b[48;2;9;9;9mxxxxxx"},
 		{"underlined spaces", append(cells(17, Cell{Rune: ' ', Fg: red, Bg: gray, Attrs: AttrUnderline}), cells(17, Cell{Rune: ' ', Fg: red, Bg: gray})...),
-			"\x1b[0;4;38;2;200;0;0;48;2;9;9;9m \x1b[16b" + pen + " \x1b[16b"},
+			"\x1b[0;4;38;2;200;0;0;48;2;9;9;9m \x1b[16b\x1b[24m \x1b[16b"},
 	} {
 		o := newOutputBuffer(ColorModeTrueColor)
 		o.rep = true
 		o.flush(c.cells, len(c.cells), 1)
-		if got, want := string(o.buf), synced("\x1b[1;1H"+c.want); got != want {
+		if got, want := string(o.buf), synced("\x1b[H"+c.want); got != want {
+			t.Errorf("%s: %q, want %q", c.name, got, want)
+		}
+	}
+}
+
+// An attribute change from a pen sends the attributes turned off and on and the
+// colors that changed, where that is shorter than a reset and both colors: 22 for
+// bold and dim off, the one kept put back. A palette foreground below 8 is restated
+// as bold comes on, as from a reset; 16 colors restate the whole style from one.
+func TestAnAttributeChangeSendsWhatChanged(t *testing.T) {
+	red, gray, blue := color.RGB{R: 200}, color.RGB{R: 9, G: 9, B: 9}, color.RGB{B: 200}
+	const pen = "\x1b[0;1;38;2;200;0;0;48;2;9;9;9mx"
+	for _, c := range []struct {
+		name  string
+		mode  ColorMode
+		cells []Cell
+		want  string
+	}{
+		{"bold off", ColorModeTrueColor, []Cell{{Rune: 'x', Fg: red, Bg: gray, Attrs: AttrBold}, {Rune: 'y', Fg: red, Bg: gray}}, pen + "\x1b[22my"},
+		{"bold off, a background", ColorModeTrueColor, []Cell{{Rune: 'x', Fg: red, Bg: gray, Attrs: AttrBold}, {Rune: 'y', Fg: red, Bg: blue}}, pen + "\x1b[22;48;2;0;0;200my"},
+		{"bold off, dim kept", ColorModeTrueColor, []Cell{{Rune: 'x', Fg: red, Bg: gray, Attrs: AttrBold | AttrDim}, {Rune: 'y', Fg: red, Bg: gray, Attrs: AttrDim}},
+			"\x1b[0;1;2;38;2;200;0;0;48;2;9;9;9mx\x1b[22;2my"},
+		{"italic off, reverse on, a color", ColorModeTrueColor, []Cell{{Rune: 'x', Fg: red, Bg: gray, Attrs: AttrItalic | AttrUnderline},
+			{Rune: 'y', Fg: blue, Bg: gray, Attrs: AttrUnderline | AttrReverse}}, "\x1b[0;3;4;38;2;200;0;0;48;2;9;9;9mx\x1b[23;7;38;2;0;0;200my"},
+		{"both colors, from a reset", ColorModeTrueColor, []Cell{{Rune: 'x', Fg: red, Bg: gray, Attrs: AttrBold}, {Rune: 'y', Fg: blue, Bg: red}},
+			pen + "\x1b[0;38;2;0;0;200;48;2;200;0;0my"},
+		{"bold on a palette foreground", ColorMode256, []Cell{{Rune: 'x', Fg: color.RGB{R: 1}, Bg: color.RGB{R: 236}, Attrs: AttrFg256 | AttrBg256},
+			{Rune: 'y', Fg: color.RGB{R: 1}, Bg: color.RGB{R: 236}, Attrs: AttrFg256 | AttrBg256 | AttrBold}}, "\x1b[0;31;48;5;236mx\x1b[1;38;5;1my"},
+		{"16 colors", ColorMode16, []Cell{{Rune: 'x', Fg: red, Attrs: AttrBold}, {Rune: 'y', Fg: red}}, "\x1b[0;1;31;40mx\x1b[0;31;40my"},
+	} {
+		o := newOutputBuffer(c.mode)
+		o.flush(c.cells, len(c.cells), 1)
+		if got, want := string(o.buf), synced("\x1b[H"+c.want); got != want {
+			t.Errorf("%s: %q, want %q", c.name, got, want)
+		}
+	}
+}
+
+// The cursor moves by the shortest of a cursor position, its column left out in
+// the first column, a cursor forward, and a carriage return and line feed from the
+// row above with a forward after them; a frame ends home by a carriage return on
+// the first row and a position below it
+func TestTheCursorMovesTheShortestWay(t *testing.T) {
+	const w, h = 30, 4
+	a, b := Cell{Rune: 'a', Fg: color.RGB{R: 7}, Attrs: AttrFg256 | AttrBg256}, Cell{Rune: 'b', Fg: color.RGB{R: 7}, Attrs: AttrFg256 | AttrBg256}
+	frame := make([]Cell, w*h)
+	for i := range frame {
+		frame[i] = a
+	}
+	o := newOutputBuffer(ColorMode256)
+	o.flush(frame, w, h)
+	o.buf = o.buf[:0]
+	for _, at := range [][2]int{{20, 0}, {0, 1}, {9, 2}, {1, 3}} {
+		frame[at[1]*w+at[0]] = b
+	}
+	o.flush(frame, w, h)
+	want := "\x1b[?2026h\x1b[?25l\x1b[20C\x1b[0;37;40mb\r\nb\r\n\x1b[9Cb\r\n\x1b[Cb\x1b[0m\x1b[H\x1b[?25l\x1b[?2026l"
+	if got := string(o.buf); got != want {
+		t.Fatalf("%q, want %q", got, want)
+	}
+}
+
+// A frame whose rows moved by 1 to 3, where they are most of the rows it changed
+// and those half the screen, scrolls them: a margin over the changed rows from
+// the first of the frame's first three that moved, line feeds at its foot to move
+// them up or reverse indexes at its head to move them down, the margin reset, and
+// only the rows that came in drawn
+func TestMovedRowsScrollInAMargin(t *testing.T) {
+	const w, h = 3, 8
+	row := func(r rune) []Cell {
+		c := Cell{Rune: r, Fg: color.RGB{R: 7}, Attrs: AttrFg256 | AttrBg256}
+		return []Cell{c, c, c}
+	}
+	screen := func(rows string) []Cell {
+		var f []Cell
+		for _, r := range rows {
+			f = append(f, row(r)...)
+		}
+		return f
+	}
+	for _, c := range []struct {
+		name, from, to, want string
+	}{
+		{"up a row over a line that stays", "abcdefgS", "bcdefghS", "\x1b[1;7r\x1b[7H\n\x1b[r\x1b[7H\x1b[0;37;40mhhh\x1b[0m\x1b[H"},
+		{"down two rows", "abcdefgh", "zyabcdef", "\x1b[1;8r\x1b[H\x1bM\x1bM\x1b[r\x1b[H\x1b[0;37;40mzzz\r\nyyy\x1b[0m\x1b[H"},
+		{"up a row under a line that changed", "Tabcdefg", "Ubcdefgh", "\x1b[0;37;40mUUU\x1b[2;8r\x1b[8H\n\x1b[r\x1b[8Hhhh\x1b[0m\x1b[H"},
+	} {
+		o := newOutputBuffer(ColorMode256)
+		o.flush(screen(c.from), w, h)
+		o.buf = o.buf[:0]
+		o.flush(screen(c.to), w, h)
+		if got, want := string(o.buf), "\x1b[?2026h\x1b[?25l"+c.want+"\x1b[?25l\x1b[?2026l"; got != want {
 			t.Errorf("%s: %q, want %q", c.name, got, want)
 		}
 	}
@@ -409,18 +524,22 @@ func FuzzChangedCells(f *testing.F) {
 	})
 }
 
-// vt is a terminal as far as frames drive one: cursor moves, SGR, runes and REP,
-// the cursor held at the right edge as auto-wrap off holds it. A cell holds what
-// it shows, a color as an index, RGB or the terminal's own (Attrs' color bits).
+// vt is a terminal as far as frames drive one: cursor moves, carriage returns
+// and line feeds, a scroll margin and reverse index, SGR, runes and REP, the
+// cursor held at the right edge as auto-wrap off holds it. A cell holds what it
+// shows, a color as an index, RGB or the terminal's own (Attrs' color bits); a
+// row a scroll brings in is erased in the pen's background, as xterm erases it.
 type vt struct {
-	screen      []Cell
-	width, x, y int
-	pen         Cell
-	last        rune // the last rune put, which REP repeats
+	screen              []Cell
+	width, height, x, y int
+	top, bottom         int // the scroll margin's first and last rows
+	pen                 Cell
+	last                rune // the last rune put, which REP repeats
 }
 
 func newVT(width, height int) *vt {
-	v := &vt{screen: make([]Cell, width*height), width: width, pen: Cell{Rune: ' ', Attrs: AttrFgDefault | AttrBgDefault}}
+	v := &vt{screen: make([]Cell, width*height), width: width, height: height, bottom: height - 1,
+		pen: Cell{Rune: ' ', Attrs: AttrFgDefault | AttrBgDefault}}
 	for i := range v.screen {
 		v.screen[i] = v.pen
 	}
@@ -429,7 +548,19 @@ func newVT(width, height int) *vt {
 
 func (v *vt) play(t *testing.T, s string) {
 	for s != "" {
-		if s[0] != 0x1b {
+		switch {
+		case s[0] == '\r':
+			v.x, s = 0, s[1:]
+			continue
+		case s[0] == '\n':
+			v.feed(v.bottom, v.top, 1)
+			s = s[1:]
+			continue
+		case strings.HasPrefix(s, "\x1bM"):
+			v.feed(v.top, v.bottom, -1)
+			s = s[2:]
+			continue
+		case s[0] != 0x1b:
 			r, n := utf8.DecodeRuneInString(s)
 			v.put(r)
 			s = s[n:]
@@ -442,13 +573,22 @@ func (v *vt) play(t *testing.T, s string) {
 		for i, p := range params {
 			n[i], _ = strconv.Atoi(p)
 		}
+		// A parameter left out or 0 is its default
+		arg := func(i, def int) int {
+			if i < len(n) && n[i] > 0 {
+				return n[i]
+			}
+			return def
+		}
 		switch {
 		case final == 'H':
-			v.y, v.x = n[0]-1, n[1]-1
+			v.y, v.x = arg(0, 1)-1, arg(1, 1)-1
 		case final == 'C':
-			v.x = min(v.x+max(n[0], 1), v.width-1)
+			v.x = min(v.x+arg(0, 1), v.width-1)
+		case final == 'r':
+			v.top, v.bottom, v.x, v.y = arg(0, 1)-1, arg(1, v.height)-1, 0, 0
 		case final == 'b':
-			for range max(n[0], 1) {
+			for range arg(0, 1) {
 				v.put(v.last)
 			}
 		case final == 'm':
@@ -457,6 +597,26 @@ func (v *vt) play(t *testing.T, s string) {
 		default:
 			t.Fatalf("unexpected sequence ending %q", final)
 		}
+	}
+}
+
+// feed moves the cursor a row by step, toward edge, a line feed's foot or a
+// reverse index's head of the margin, where it scrolls the margin from there
+// toward from instead
+func (v *vt) feed(edge, from, step int) {
+	if v.y != edge {
+		v.y = min(max(v.y+step, 0), v.height-1)
+		return
+	}
+	w := v.width
+	if step > 0 {
+		copy(v.screen[from*w:edge*w], v.screen[(from+1)*w:(edge+1)*w])
+	} else {
+		copy(v.screen[(edge+1)*w:(from+1)*w], v.screen[edge*w:from*w])
+	}
+	erased := Cell{Rune: ' ', Bg: v.pen.Bg, Attrs: AttrFgDefault | v.pen.Attrs&AttrBgColor}
+	for i := range w {
+		v.screen[edge*w+i] = erased
 	}
 }
 
