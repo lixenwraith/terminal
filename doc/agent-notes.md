@@ -344,6 +344,11 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   unset is the zero `Style`, and `Glyphs.Line` left unset is `LineNone`, which
   draws nothing. A widget takes `Full()` itself.
 - `StatusBar` fills its row: what an app draws on that row goes after it.
+- What an exit leaves of the terminal is read on a pty: render-eval's `ttyleft`
+  runs a program, answers its requests, types keys and sends a signal at set
+  times, then prints the termios flags and the screen modes left. A panic on a
+  goroutine of the package's own ends the process, so its test runs the test
+  binary again (`TERMINAL_TEST_CRASH`) and reads that run's output.
 - What a terminal does to its screen on a resize shows only in that terminal:
   run the program in it under Xvfb, shrink it with `xdotool windowsize --sync`
   and take it with `import -window`. Alacritty, xterm and tmux all keep the

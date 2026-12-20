@@ -137,7 +137,7 @@ func TestGuardRestoresWhenTheGameIsKilled(t *testing.T) {
 		if !disarm {
 			waitFor(t, "the termios restored", restored)
 			out := readPending(t, master)
-			if !strings.Contains(out, string(csiCursorShow)) || strings.Contains(out, string(csiRIS)) {
+			if !strings.Contains(out, string(csiCursorShow)) || strings.Contains(out, "\x1bc") {
 				t.Errorf("guard wrote %q, want the cursor shown and no reset", out)
 			}
 			continue

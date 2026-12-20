@@ -3,16 +3,19 @@ package terminal
 import (
 	"bytes"
 	"cmp"
+	"errors"
 	"flag"
 	"fmt"
 	"go/format"
 	"math/rand/v2"
 	"os"
+	"os/exec"
 	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode"
@@ -1473,4 +1476,57 @@ func TestNewWithBackendFlushesToTheBackend(t *testing.T) {
 	}
 	term.Flush([]Cell{{Rune: 'x'}}, 1, 1)
 	waitFor(t, "the frame to reach the backend", func() bool { return strings.Contains(f.written(), "x") })
+}
+
+// crashBackend writes to stdout and, once armed, panics whoever reads its size:
+// the writer, drawing a frame it held
+type crashBackend struct {
+	fakeBackend
+	armed atomic.Bool
+}
+
+func (c *crashBackend) Size() (int, int) {
+	if c.armed.Load() {
+		panic("no size")
+	}
+	return 1, 1
+}
+
+func (c *crashBackend) Write(p []byte) error {
+	<-c.gate
+	_, err := os.Stdout.Write(p)
+	return err
+}
+
+// A goroutine of the package's own that panics resets the terminal and then lets
+// the panic end the program, so its message is read on the screen the program
+// found
+func TestAPanicOnTheWritersGoroutineResetsTheTerminalFirst(t *testing.T) {
+	if os.Getenv("TERMINAL_TEST_CRASH") != "" {
+		b := &crashBackend{}
+		b.gate = make(chan struct{})
+		term := NewWithBackend(b, ColorModeTrueColor)
+		if err := term.Init(); err != nil {
+			t.Fatal(err)
+		}
+		term.Flush([]Cell{{Rune: 'α'}}, 1, 1) // held behind Init's write
+		b.armed.Store(true)
+		close(b.gate)
+		time.Sleep(10 * time.Second)
+		return
+	}
+	if runtime.GOOS == "js" {
+		t.Skip("no process to run")
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$")
+	cmd.Env = append(os.Environ(), "TERMINAL_TEST_CRASH=1")
+	out, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 2 {
+		t.Fatalf("the program ended with %v, not a panic's status 2: %q", err, out)
+	}
+	left, died := bytes.Index(out, csiAltScreenExit), bytes.Index(out, []byte("panic: no size"))
+	if left < 0 || died < left {
+		t.Fatalf("no reset before the panic's message: %q", out)
+	}
 }

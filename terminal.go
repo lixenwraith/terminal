@@ -949,10 +949,10 @@ func (t *termImpl) SetKeyReport(report KeyReport, allow KeySource) error {
 	return nil
 }
 
-// EmergencyReset attempts to restore terminal to sane state
-// Call this from panic recovery if Fini() cannot be called normally. Given a
-// redirected stdout, it writes to the controlling terminal instead. In a browser
-// it does nothing: a page keeps no terminal state, and stdout is its console.
+// EmergencyReset restores the terminal where Fini cannot be called, as in a
+// panic's recovery: the screen and its modes, and the tty's mode as Init found
+// it. Given a redirected stdout, it writes to the controlling terminal instead.
+// In a browser it does nothing: a page keeps no terminal state.
 func EmergencyReset(w io.Writer) {
 	if runtime.GOOS == "js" {
 		return
@@ -986,14 +986,22 @@ func EmergencyReset(w io.Writer) {
 	w.Write(csiAltScreenExit)
 	w.Write(csiSGR0)
 	w.Write(csiAutoWrapOn)
-	w.Write(csiRIS)
 
 	// Flush if it's a file
 	if f, ok := w.(*os.File); ok {
 		f.Sync()
 	}
 
-	// Attempt raw mode reset via stty - escape sequences alone don't restore termios
-	// This is best-effort; ignore errors in crash context
+	// The sequences restore no termios: the mode Init found, best-effort
 	resetTerminalMode()
+}
+
+// crashed is deferred by each goroutine of the package's own: it resets the
+// terminal as the goroutine panics and lets the panic go on, so the program
+// dies as any panic ends it, on a screen that shows why
+func crashed(b Backend) {
+	if p := recover(); p != nil {
+		EmergencyReset(writerAdapter{b})
+		panic(p)
+	}
 }

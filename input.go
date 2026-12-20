@@ -2,9 +2,6 @@ package terminal
 
 import (
 	"bytes"
-	"fmt"
-	"os"
-	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -181,17 +178,7 @@ func (r *inputReader) events() <-chan Event {
 // readLoop is the main input reading goroutine
 func (r *inputReader) readLoop() {
 	defer close(r.doneCh)
-
-	// Panic recovery for raw input reader
-	defer func() {
-		if p := recover(); p != nil {
-			EmergencyReset(writerAdapter{r.backend})
-			// Use \r\n for clean output
-			fmt.Fprintf(os.Stderr, "\r\n\x1b[31mINPUT READER CRASHED: %v\x1b[0m\r\n", p)
-			fmt.Fprintf(os.Stderr, "Stack Trace:\r\n%s\r\n", debug.Stack())
-			os.Exit(1)
-		}
-	}()
+	defer crashed(r.backend)
 
 	for {
 		r.serviceKeys()

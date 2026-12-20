@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -39,6 +40,15 @@ type unixBackend struct {
 
 	resizeStopCh chan struct{}
 	resizeDoneCh chan struct{}
+}
+
+// rawTTY is the terminal a Terminal has raw and the mode it found it in, for
+// EmergencyReset
+var rawTTY atomic.Pointer[ttyRestore]
+
+type ttyRestore struct {
+	fd    int
+	state *term.State
 }
 
 // polledInput is a terminal's input read through Go's poller
@@ -96,6 +106,7 @@ func (b *unixBackend) Init() error {
 		return err
 	}
 	b.oldTerm = old
+	rawTTY.Store(&ttyRestore{b.inFd, old})
 	b.console = openConsole(b.in, cooked)
 	return nil
 }
@@ -152,6 +163,9 @@ func (b *unixBackend) Fini() {
 	}
 	if b.oldTerm != nil {
 		term.Restore(b.inFd, b.oldTerm)
+		if r := rawTTY.Load(); r != nil && r.state == b.oldTerm {
+			rawTTY.CompareAndSwap(r, nil)
+		}
 	}
 	b.closeRead()
 	b.closeTTY()

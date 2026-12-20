@@ -3,6 +3,7 @@
 package terminal
 
 import (
+	"io"
 	"os"
 	"syscall"
 	"testing"
@@ -198,5 +199,26 @@ func TestAResizeAsTheHandlerIsSetIsReported(t *testing.T) {
 	case <-resized:
 	case <-time.After(5 * time.Second):
 		t.Fatal("a resize as the handler was set went unreported")
+	}
+}
+
+// EmergencyReset leaves the tty in the mode Init found it in, output processing
+// and flow control as much as echo and line input
+func TestEmergencyResetLeavesTheModeInitFound(t *testing.T) {
+	_, tty := openPty(t)
+	t.Setenv("TERM", "xterm")
+	fd := int(tty.Fd())
+	found, err := unix.IoctlGetTermios(fd, unix.TCGETS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &unixBackend{in: tty, out: tty, inFd: fd, outFd: fd, wake: [2]int{-1, -1}}
+	if err := b.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer b.Fini()
+	EmergencyReset(io.Discard)
+	if left, _ := unix.IoctlGetTermios(fd, unix.TCGETS); left == nil || *left != *found {
+		t.Fatalf("left %+v, found %+v", left, found)
 	}
 }
