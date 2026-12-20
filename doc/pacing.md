@@ -51,3 +51,35 @@ link             frames      shown   p50    p99     shown   p50   p99
 - Where a game's bursts outrun the link, fewer of its frames show, and none
   late: before, the buffer showed every frame of a burst up to 8 s on. That link
   sat idle 5 % of the time paced, between bursts, where the buffer kept it full.
+
+## Drawing only frames that go
+
+A program that draws no frame while `Stats.Waits` draws only frames the terminal
+takes at once, each as new as when it went. One that draws none while the frame
+it drew last is held, as the frame counts alone tell, has that frame go when the
+hold ends, as old as the hold: about a frame's time on the link. The program
+above on v0.21.0, its captures recorded anew (cave's frames five times the bytes
+of those above), drawing every tick, none while its last is held, and none while
+one would wait; milliseconds from the draw to the screen:
+
+```
+                                every tick      last held       would wait
+link             frames         p50     p99     p50     p99     p50     p99
+2 Mb, 60 ms      fighter tc     148     271     173     336     142     258
+2 Mb, 60 ms      cave tc        726     857     846    1307     719     844
+2 Mb, 60 ms      plasma tc     4163    4231    6212    6320    4115    4180
+10 Mb, 30 ms     cave tc        143     288     166     333     135     285
+10 Mb, 30 ms     plasma tc      826     846    1228    1255     811     825
+100 Mb, 100 ms   plasma tc      205     299     229     326     188     278
+100 Mb, 2 ms     plasma tc      151     225     176     250     145     209
+```
+
+- Where the link keeps up (a game's frames behind 10 Mb or more) the three
+  showed the same frames at the same latency.
+- Where it is full, drawing none while one would wait showed a few frames fewer
+  at a lower latency, over three rounds: fighter behind 2 Mb 33.7 → 32.9 a second,
+  p50 147 → 141 ms; cave behind 10 Mb 27.5 → 27.1, 146 → 137 ms. Such a program
+  draws at its next tick after the terminal can take a frame, where a frame held
+  goes at the answer itself.
+- `Stats` reads in 28 ns, and while paced a clock read more, 75 ns: 5 µs a
+  second at 60 frames.

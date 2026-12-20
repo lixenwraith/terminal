@@ -130,8 +130,10 @@ type ResizeEvent struct {
 }
 
 // Stats is what a Terminal from New or NewWithBackend did with the frames handed
-// to it, and what its pace measured, for a debug log. It is read by assertion,
-// outside the Terminal interface: t.(interface{ Stats() terminal.Stats }).
+// to it and what its pace measured, for a debug log, and whether a frame flushed
+// now would wait, for a program that draws only frames that go at once. It is
+// read by assertion, outside the Terminal interface:
+// t.(interface{ Stats() terminal.Stats }).
 type Stats struct {
 	Drawn    uint64        // frames rendered for the terminal
 	Replaced uint64        // frames a newer one replaced while they waited
@@ -140,6 +142,7 @@ type Stats struct {
 	Paced    bool          // frames wait on the terminal's answers
 	Trip     time.Duration // while paced, the least time an answer took: a round trip
 	Rate     float64       // while paced, the most bytes a second answers came at lately
+	Waits    bool          // a frame flushed now would wait: a write is out or the pace holds
 }
 
 // postResize leaves re waiting in ch, in place of an older one nobody read
@@ -493,8 +496,7 @@ func (t *termImpl) Flush(cells []Cell, width, height int) {
 	if t.holding {
 		t.stats.Replaced++
 	}
-	paced := t.pace.state != paceOff && t.pace.holds(time.Now())
-	if t.writeSince.Load() != 0 || len(t.queued) > 0 || paced {
+	if waits, paced := t.waitsLocked(); waits {
 		t.held = append(t.held[:0], cells[:min(len(cells), width*height)]...)
 		t.heldW, t.heldH, t.holding = width, height, true
 		if paced {
@@ -506,6 +508,14 @@ func (t *termImpl) Flush(cells []Cell, width, height int) {
 	t.holding = false
 	t.renderLocked(cells, width, height)
 	t.movedLocked()
+}
+
+// waitsLocked reports whether a frame flushed now waits, as one does while output
+// is out or queued, and whether for the pace, which holds frames for its answers.
+// Caller MUST hold mu.
+func (t *termImpl) waitsLocked() (waits, paced bool) {
+	paced = t.pace.state != paceOff && t.pace.holds(time.Now())
+	return paced || t.writeSince.Load() != 0 || len(t.queued) > 0, paced
 }
 
 // renderLocked diffs one frame into the queue. Caller MUST hold mu.
@@ -566,6 +576,7 @@ func (t *termImpl) Stats() Stats {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	s := t.stats
+	s.Waits, _ = t.waitsLocked()
 	if s.Paced = t.pace.state == paceOn; s.Paced {
 		s.Trip, s.Rate = t.pace.least, max(t.pace.rate[0], t.pace.rate[1])
 	}
