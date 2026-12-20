@@ -230,9 +230,9 @@ func TestUnchangedFrameWritesNothing(t *testing.T) {
 // After each flush the screen shows the frame, in every color mode, on a terminal
 // that repeats or one that does not: each cell's rune, its colors as the mode
 // draws them and its attributes, a blank by its background alone, wherever in its
-// row a change lies, however wide the row and however its rows moved. A repeat is
-// sent only where it is shorter. A cell of zero value is the screen as cleared,
-// which no frame draws.
+// row a change lies, however wide the row and however its rows moved, a cell of
+// zero value as any other; and whatever the screen held, after a Sync or at a new
+// size. A repeat is sent only where it is shorter.
 func FuzzTheScreenShowsEachFrame(f *testing.F) {
 	for _, width := range []uint8{1, 7, 31, 32, 33, 65, 120} {
 		for mode := range uint8(4) {
@@ -245,13 +245,11 @@ func FuzzTheScreenShowsEachFrame(f *testing.F) {
 		w, h, cm := int(width%130)+1, 4+int((seed>>8)%2)*8, ColorMode(mode%4)
 		rng := rand.New(rand.NewPCG(seed, uint64(width)))
 		cell := func() Cell {
-			for {
-				c := Cell{Rune: runes[rng.IntN(len(runes))], Fg: colors[rng.IntN(len(colors))], Bg: colors[rng.IntN(len(colors))],
-					Attrs: Attr(rng.Uint32()&rng.Uint32()&rng.Uint32()) & (AttrStyle | AttrFgColor | AttrBgColor)}
-				if c != (Cell{}) {
-					return c
-				}
+			if rng.IntN(16) == 0 {
+				return Cell{}
 			}
+			return Cell{Rune: runes[rng.IntN(len(runes))], Fg: colors[rng.IntN(len(colors))], Bg: colors[rng.IntN(len(colors))],
+				Attrs: Attr(rng.Uint32()&rng.Uint32()&rng.Uint32()) & (AttrStyle | AttrFgColor | AttrBgColor)}
 		}
 		frame := make([]Cell, w*h)
 		// A run is one cell over and over, or blanks on one background in
@@ -262,9 +260,6 @@ func FuzzTheScreenShowsEachFrame(f *testing.F) {
 				if frame[k] = c; blanks {
 					b := cell()
 					frame[k] = Cell{Rune: b.Rune & ' ', Fg: b.Fg, Bg: c.Bg, Attrs: b.Attrs&^(blankMarks|AttrBgColor) | c.Attrs&AttrBgColor}
-				}
-				if frame[k] == (Cell{}) {
-					frame[k].Rune = ' '
 				}
 			}
 		}
@@ -302,6 +297,24 @@ func FuzzTheScreenShowsEachFrame(f *testing.F) {
 		rep.rep = true
 		screens := [2]*vt{newVT(w, h), newVT(w, h)}
 		for k := range 60 {
+			// A new size, or a Sync, finds the screen holding cells of its own
+			switch rng.IntN(16) {
+			case 0:
+				for was := [2]int{w, h}; was == [2]int{w, h}; {
+					w, h = 1+rng.IntN(130), 4+rng.IntN(2)*8
+				}
+				frame = make([]Cell, w*h)
+				for i := range frame {
+					frame[i] = cell()
+				}
+				screens = [2]*vt{newVT(w, h), newVT(w, h)}
+				screens[0].garble(rng)
+				screens[1].garble(rng)
+			case 1:
+				plain.clearNext, rep.clearNext = true, true
+				screens[0].garble(rng)
+				screens[1].garble(rng)
+			}
 			if rng.IntN(3) == 0 {
 				scroll()
 				change(rng.IntN(w + 1))
@@ -591,6 +604,10 @@ func (v *vt) play(t *testing.T, s string) {
 			for range arg(0, 1) {
 				v.put(v.last)
 			}
+		case final == 'J':
+			for i := range v.screen {
+				v.screen[i] = v.erased()
+			}
 		case final == 'm':
 			v.sgr(t, n)
 		case params[0] == "?2026" || params[0] == "?25":
@@ -614,10 +631,23 @@ func (v *vt) feed(edge, from, step int) {
 	} else {
 		copy(v.screen[(edge+1)*w:(from+1)*w], v.screen[edge*w:from*w])
 	}
-	erased := Cell{Rune: ' ', Bg: v.pen.Bg, Attrs: AttrFgDefault | v.pen.Attrs&AttrBgColor}
 	for i := range w {
-		v.screen[edge*w+i] = erased
+		v.screen[edge*w+i] = v.erased()
 	}
+}
+
+// erased is a cell erased in the pen's background
+func (v *vt) erased() Cell {
+	return Cell{Rune: ' ', Bg: v.pen.Bg, Attrs: AttrFgDefault | v.pen.Attrs&AttrBgColor}
+}
+
+// garble leaves the screen holding cells no frame drew and the cursor anywhere,
+// as a terminal's reflow or another program's output leaves them
+func (v *vt) garble(rng *rand.Rand) {
+	for i := range v.screen {
+		v.screen[i] = Cell{Rune: '?', Fg: color.RGB{R: 7}, Bg: color.RGB{R: uint8(rng.IntN(9))}, Attrs: AttrBold}
+	}
+	v.x, v.y = rng.IntN(v.width), rng.IntN(v.height)
 }
 
 // put draws r at the cursor in the pen and moves on, held at the right edge

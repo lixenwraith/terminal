@@ -27,7 +27,11 @@ type outputBuffer struct {
 	clearNext   bool // the next frame clears the screen first, inside its synchronized update
 	rep         bool // the terminal repeats the last character (REP), as Init's probe found
 
-	diff []uint64 // a row's changed cells, as ChangedCells marks them
+	diff []uint64 // a row's cells to draw, as ChangedCells marks them
+
+	// The rows the screen is not known to show the front's cells in, from the
+	// first up to the second: a new size's, and those a scroll brought in
+	unknown [2]int
 
 	// Style state for coalescing, the pen, and lastKey, the styleKey of a cell
 	// in the pen's style: such a cell needs no SGR
@@ -64,10 +68,7 @@ func (o *outputBuffer) resize(width, height int) {
 	}
 	o.width = width
 	o.height = height
-
-	for i := range o.front {
-		o.front[i] = Cell{Rune: 0}
-	}
+	o.unknown = [2]int{0, height}
 	o.lastValid = false
 	o.cursorValid = false
 }
@@ -197,12 +198,13 @@ func (o *outputBuffer) flush(cells []Cell, width, height int) {
 	body := len(b)
 	// Inside the update, so a host that holds it never shows the screen blank
 	tries := scrollTries
-	if o.clearNext || height < scrollRows {
+	if o.clearNext || o.unknown[1] > 0 || height < scrollRows {
 		tries = 0
 	}
 	if o.clearNext {
 		b = append(append(b, csiSGR0...), csiClear...)
-		o.clearNext, o.lastValid, o.cursorValid = false, false, false
+		o.clearNext = false
+		o.cleared(color.RGB{}, AttrBgDefault)
 	}
 
 	changed := 0
@@ -210,7 +212,7 @@ func (o *outputBuffer) flush(cells []Cell, width, height int) {
 		// The row's changed cells as bits: those between the first and the last
 		// are drawn, and the front buffer takes them as one run
 		row, front := cells[y*width:(y+1)*width], o.front[y*width:(y+1)*width]
-		o.diff = ChangedCells(o.diff, row, front)
+		o.rowDiff(row, front, y)
 		x := nextSet(o.diff, 0, width)
 		if x == width {
 			continue
@@ -219,7 +221,7 @@ func (o *outputBuffer) flush(cells []Cell, width, height int) {
 			tries--
 			var moved bool
 			if b, moved, tries = o.scroll(b, cells, y, x, lastSet(o.diff)-1, changed, width, height, tries); moved {
-				o.diff = ChangedCells(o.diff, row, front)
+				o.rowDiff(row, front, y)
 				if x = nextSet(o.diff, 0, width); x == width {
 					continue
 				}
@@ -230,6 +232,7 @@ func (o *outputBuffer) flush(cells []Cell, width, height int) {
 		b = o.span(b, row, o.diff, x, end, y)
 		copy(front[x:end], row[x:end])
 	}
+	o.unknown = [2]int{}
 
 	// A frame that changed no cell writes nothing, the reset and markers included
 	if len(b) == body {
@@ -247,6 +250,21 @@ func (o *outputBuffer) flush(cells []Cell, width, height int) {
 	o.lastValid = false
 }
 
+// rowDiff marks in diff the cells of row y to draw: those that differ from the
+// front's, and every cell where the screen is not known to show the front's
+func (o *outputBuffer) rowDiff(row, front []Cell, y int) {
+	o.diff = ChangedCells(o.diff, row, front)
+	if y < o.unknown[0] || y >= o.unknown[1] {
+		return
+	}
+	for i := range o.diff {
+		o.diff[i] = ^uint64(0)
+	}
+	if n := len(row) & 63; n != 0 {
+		o.diff[len(o.diff)-1] = 1<<n - 1
+	}
+}
+
 // scrollRows is the fewest rows a scroll spans: a margin, its move and its reset
 // cost some 20 bytes, about a short row's. A frame asks its first scrollTries
 // changed rows whether rows moved from there.
@@ -255,7 +273,7 @@ const scrollRows, scrollTries = 5, 3
 // scroll moves the front's rows as the frame moved them, 1 to 3 up or down, from top,
 // a changed row not yet drawn, to the last changed, where half the rows changed (above
 // those above top) and most from top on are the front's moved: a margin, line feeds at
-// its foot or reverse indexes at its head, its reset, and the rows that came in cleared.
+// its foot or reverse indexes at its head, its reset, and the rows that came in unknown.
 // Row top tells first whether any moved, by x0 and x1, the first and last it changed.
 func (o *outputBuffer) scroll(b []byte, cells []Cell, top, x0, x1, above, w, h, tries int) ([]byte, bool, int) {
 	up, down, f := 0, 0, o.front
@@ -307,7 +325,7 @@ func (o *outputBuffer) scroll(b []byte, cells []Cell, top, x0, x1, above, w, h, 
 			}
 		}
 		copy(o.front[to*w:(to+span-n)*w], o.front[from*w:(from+span-n)*w])
-		clear(o.front[in*w : (in+n)*w])
+		o.unknown = [2]int{in, in + n}
 		o.cursorValid = false
 		return append(b, csiMarginReset...), true, 0
 	}
@@ -779,24 +797,19 @@ func appendANSI16(b []byte, base, i uint8) []byte {
 	return appendU8(b, base+i)
 }
 
-func (o *outputBuffer) forceFullRedraw() {
-	for i := range o.front {
-		o.front[i] = Cell{Rune: 0}
-	}
-	o.lastValid = false
-	o.cursorValid = false
-}
-
 // clear renders a clear screen with specified background, attr's
 // AttrBgDefault or AttrBg256 saying how to read it
 func (o *outputBuffer) clear(bg color.RGB, attr Attr) {
 	b := append(o.buf, csiSGR0...)
 	b = o.appendColor(append(b, csi...), bg, attr, 40, false)
 	o.buf = append(append(b, 'm'), csiClear...)
+	o.cleared(bg, attr)
+}
 
-	o.lastValid = false
-	o.cursorValid = false
-
+// cleared notes a screen erased to bg, as attr says to read it: the front is
+// blanks on it, and the pen and the cursor are to be set again
+func (o *outputBuffer) cleared(bg color.RGB, attr Attr) {
+	o.lastValid, o.cursorValid, o.unknown = false, false, [2]int{}
 	for i := range o.front {
 		o.front[i] = Cell{Rune: ' ', Bg: bg, Attrs: attr & AttrBgColor}
 	}

@@ -100,7 +100,7 @@ type Terminal interface {
 	// MoveCursor positions cursor (0-indexed)
 	MoveCursor(x, y int)
 
-	// Sync has the next frame clear the screen and draw every cell
+	// Sync has the next frame clear the screen and draw over it
 	Sync()
 
 	// PollEvent blocks until next input event
@@ -393,7 +393,6 @@ func (t *termImpl) Suspend() error {
 	if mode != MouseModeNone {
 		t.setMouseModeLocked(mode)
 	}
-	o.forceFullRedraw()
 	o.clearNext = true
 	t.sendLocked()
 	if w, h := t.backend.Size(); w != o.width || h != o.height {
@@ -670,7 +669,7 @@ func (t *termImpl) MoveCursor(x, y int) {
 	}
 }
 
-// Sync has the next frame clear the screen and draw every cell, since the diff
+// Sync has the next frame clear the screen and draw over it, since the diff
 // assumes the terminal shows the front buffer
 func (t *termImpl) Sync() {
 	t.mu.Lock()
@@ -679,7 +678,6 @@ func (t *termImpl) Sync() {
 	if !t.initialized || t.finalized {
 		return
 	}
-	t.output.forceFullRedraw()
 	t.output.clearNext = true
 }
 
