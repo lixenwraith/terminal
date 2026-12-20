@@ -359,13 +359,15 @@ seconds; one that stops is not waited on past its deadline; `Fini` and `Suspend`
 read the answers still out before handing the terminal back.
 [doc/pacing.md](doc/pacing.md) has why, and what it saves and costs.
 
+`Waits()` says whether a frame flushed now would wait, a write being out or the
+pace holding frames: a program that draws none while it does draws only frames
+that go at once, each as new as when it went. Over a host it is false.
+
 A Terminal from `New` or `NewWithBackend` has `Stats()`, read by assertion
 outside the interface (`t.(interface{ Stats() terminal.Stats })`), for a debug
 log: the frames drawn, replaced while they waited and dropped for a stale size,
 the bytes handed to the terminal, and while paced, the round trip and the rate
-answers come at. `Waits` says whether a frame flushed now would wait, a write
-being out or the pace holding frames: a program that draws none while it does
-draws only frames that go at once, each as new as when it went.
+answers come at.
 
 Auto-wrap and, where the terminal follows ECMA-48 mode 8 (VTE), its own bidi
 reordering are off during the session: the bottom-right cell is writable

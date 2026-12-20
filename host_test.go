@@ -147,3 +147,11 @@ func TestATerminalOverAHostIsItsScreenAndItsEvents(t *testing.T) {
 		t.Fatalf("polled %+v over a host whose events had ended", ev)
 	}
 }
+
+// A host keeps the newest frame alone and draws it at its own pace: none
+// flushed to it would wait
+func TestNoFrameWaitsOverAHost(t *testing.T) {
+	if NewWithHost(&fakeHost{}).Waits() {
+		t.Fatal("a frame flushed to a host would wait")
+	}
+}

@@ -144,6 +144,9 @@ func (t *hostTerm) Fini() {
 
 func (t *hostTerm) ResizeChan() <-chan ResizeEvent { return t.resizeCh }
 
+// Waits is false: a host keeps the newest frame alone and draws it at its own pace
+func (t *hostTerm) Waits() bool { return false }
+
 // Clear is a frame of blank cells: a host takes frames and nothing else
 func (t *hostTerm) Clear(bg color.RGB) {
 	cols, rows := t.Size()

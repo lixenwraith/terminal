@@ -85,6 +85,12 @@ type Terminal interface {
 	// that went away, flow control) shows here instead of as a caller that waits
 	Blocked() time.Duration
 
+	// Waits reports whether a frame flushed now would be held: a write is out, or
+	// the pace holds frames for the terminal's answers. A program that draws no
+	// frame while it does draws only frames that go at once, each as new as when
+	// it went. A host draws the newest frame at its own pace and holds none
+	Waits() bool
+
 	// Clear fills screen with specified background color
 	Clear(bg color.RGB)
 
@@ -130,10 +136,8 @@ type ResizeEvent struct {
 }
 
 // Stats is what a Terminal from New or NewWithBackend did with the frames handed
-// to it and what its pace measured, for a debug log, and whether a frame flushed
-// now would wait, for a program that draws only frames that go at once. It is
-// read by assertion, outside the Terminal interface:
-// t.(interface{ Stats() terminal.Stats }).
+// to it and what its pace measured, for a debug log. It is read by assertion,
+// outside the Terminal interface: t.(interface{ Stats() terminal.Stats }).
 type Stats struct {
 	Drawn    uint64        // frames rendered for the terminal
 	Replaced uint64        // frames a newer one replaced while they waited
@@ -142,7 +146,6 @@ type Stats struct {
 	Paced    bool          // frames wait on the terminal's answers
 	Trip     time.Duration // while paced, the least time an answer took: a round trip
 	Rate     float64       // while paced, the most bytes a second answers came at lately
-	Waits    bool          // a frame flushed now would wait: a write is out or the pace holds
 }
 
 // postResize leaves re waiting in ch, in place of an older one nobody read
@@ -576,7 +579,6 @@ func (t *termImpl) Stats() Stats {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	s := t.stats
-	s.Waits, _ = t.waitsLocked()
 	if s.Paced = t.pace.state == paceOn; s.Paced {
 		s.Trip, s.Rate = t.pace.least, max(t.pace.rate[0], t.pace.rate[1])
 	}
@@ -589,6 +591,14 @@ func (t *termImpl) Blocked() time.Duration {
 		return time.Since(time.Unix(0, since))
 	}
 	return 0
+}
+
+// Waits reports whether a frame flushed now would wait on a write or on the pace
+func (t *termImpl) Waits() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	waits, _ := t.waitsLocked()
+	return waits
 }
 
 // Clear fills screen with background color

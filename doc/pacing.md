@@ -54,7 +54,7 @@ link             frames      shown   p50    p99     shown   p50   p99
 
 ## Drawing only frames that go
 
-A program that draws no frame while `Stats.Waits` draws only frames the terminal
+A program that draws no frame while `Waits()` draws only frames the terminal
 takes at once, each as new as when it went. One that draws none while the frame
 it drew last is held, as the frame counts alone tell, has that frame go when the
 hold ends, as old as the hold: about a frame's time on the link. The program
@@ -81,5 +81,5 @@ link             frames         p50     p99     p50     p99     p50     p99
   p50 147 → 141 ms; cave behind 10 Mb 27.5 → 27.1, 146 → 137 ms. Such a program
   draws at its next tick after the terminal can take a frame, where a frame held
   goes at the answer itself.
-- `Stats` reads in 28 ns, and while paced a clock read more, 75 ns: 5 µs a
+- `Waits` reads in 13 ns, and while paced a clock read more, 58 ns: 3.5 µs a
   second at 60 frames.
