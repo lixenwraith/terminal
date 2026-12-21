@@ -131,11 +131,18 @@ impl Attr {
     pub const UNDERLINE: Attr = Attr(0x8);
     pub const BLINK: Attr = Attr(0x10);
     pub const REVERSE: Attr = Attr(0x20);
-    pub const STYLE: Attr = Attr(0x3F);
     pub const FG256: Attr = Attr(0x40);
     pub const BG256: Attr = Attr(0x80);
     pub const FG_DEFAULT: Attr = Attr(0x100);
     pub const FG_COLOR: Attr = Attr(0x140);
     pub const BG_DEFAULT: Attr = Attr(0x200);
     pub const BG_COLOR: Attr = Attr(0x280);
+    pub const STRIKETHROUGH: Attr = Attr(0x400);
+    pub const UNDERLINE_DOUBLE: Attr = Attr(0x808);
+    pub const UNDERLINE_CURLY: Attr = Attr(0x1008);
+    pub const UNDERLINE_SHAPE: Attr = Attr(0x1800);
+    pub const UNDERLINE_DOTTED: Attr = Attr(0x1808);
+    pub const STYLE: Attr = Attr(0x1C3F);
+    pub const WIDE: Attr = Attr(0x2000);
+    pub const SPACER: Attr = Attr(0x4000);
 }

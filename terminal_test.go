@@ -173,6 +173,67 @@ func TestEachCellIsOneColumn(t *testing.T) {
 	}
 }
 
+// A wide rune under AttrWide, with its spacer after it (AttrSpacer, no rune), goes
+// once and takes the cursor two columns on; with no spacer after it, or at the row's
+// end, it is a cell of one column as any other, as is a spacer with no wide rune
+// before it. A change to either half draws the pair whole, and one where a pair was
+// draws what the terminal erased of it, the next pair along included.
+func TestAWideRuneIsDrawnOnceInTwoColumns(t *testing.T) {
+	st := func(r rune, a Attr) Cell { return Cell{Rune: r, Fg: color.RGB{R: 7}, Attrs: AttrFg256 | AttrBg256 | a} }
+	a, b, wide, sp := st('a', 0), st('b', 0), st('漢', AttrWide), st(0, AttrSpacer)
+	const pen = "\x1b[0;37;40m"
+	for _, c := range []struct {
+		name     string
+		from, to []Cell
+		want     string
+	}{
+		{"a pair", nil, []Cell{a, wide, sp, b}, pen + "a漢b"},
+		{"no spacer", nil, []Cell{a, wide, b}, pen + "a\ufffdb"},
+		{"at the end", nil, []Cell{a, wide}, pen + "a\ufffd"},
+		{"a spacer with a rune", nil, []Cell{wide, st('x', AttrSpacer)}, pen + "\ufffdx"},
+		{"a rune of one column", nil, []Cell{st('é', AttrWide), sp}, pen + "é "},
+		{"a rune of none", nil, []Cell{st('\u0301', AttrWide), sp}, pen + "\ufffd "},
+		{"its rune changed", []Cell{a, wide, sp, b}, []Cell{a, st('字', AttrWide), sp, b}, "\x1b[C" + pen + "字"},
+		{"its spacer's color changed", []Cell{wide, sp, b}, []Cell{wide, st(0, AttrSpacer|AttrBold), b}, pen + "漢"},
+		{"a cell over its rune", []Cell{wide, sp, b}, []Cell{a, sp, b}, pen + "a "},
+		{"a cell over its spacer", []Cell{wide, sp, b}, []Cell{wide, b, b}, pen + "\ufffdb"},
+		{"a pair over its spacer", []Cell{a, wide, sp, b}, []Cell{st('字', AttrWide), sp, sp, b}, pen + "字 "},
+		{"a rune before a spacer, and a cell after", []Cell{a, sp, b, b, b, b, b}, []Cell{wide, sp, b, b, b, b, a}, pen + "漢\x1b[4Ca"},
+	} {
+		o := newOutputBuffer(ColorMode256)
+		if c.from != nil {
+			o.flush(c.from, len(c.from), 1)
+			o.buf = o.buf[:0]
+		}
+		o.flush(c.to, len(c.to), 1)
+		want := synced("\x1b[H" + c.want)
+		if c.from != nil {
+			want = "\x1b[?2026h\x1b[?25l" + c.want + "\x1b[0m\r\x1b[?25l\x1b[?2026l"
+		}
+		if got := string(o.buf); got != want {
+			t.Errorf("%s: %q, want %q", c.name, got, want)
+		}
+	}
+}
+
+// RuneWidth is the columns a terminal draws a rune in: 2 for a wide, fullwidth or
+// emoji one, a Hangul syllable or leading jamo; 0 for a mark, a vowel or final
+// jamo, a letter its neighbor's cluster takes, a control, a format character or no
+// rune; 1 for exactly the runes a cell draws as themselves
+func TestRuneWidthIsTheColumnsATerminalDraws(t *testing.T) {
+	for r, want := range map[rune]int{'漢': 2, 'Ａ': 2, '😀': 2, '\U0001f1fa': 2, 0xac00: 2, 0x1100: 2,
+		0x0301: 0, 0x302a: 0, 0x1161: 0, 0xd7b0: 0, 0x0e33: 0, 0x093e: 0, 0x1b: 0, 0x200b: 0, 0x2028: 0, 0xd800: 0, -1: 0} {
+		if got := RuneWidth(r); got != want {
+			t.Errorf("U+%04X: %d, want %d", r, got, want)
+		}
+	}
+	for r := range rune(0x110000) {
+		if (RuneWidth(r) == 1) != OneColumn(r) {
+			t.Fatalf("U+%04X: width %d, a cell draws it as %q", r, RuneWidth(r), CellRune(r))
+		}
+	}
+}
+
 var update = flag.Bool("update", false, "write plain_table.go from drawnAs")
 
 // plain marks each BMP rune a cell draws as itself: no surrogate, and none a
@@ -180,13 +241,16 @@ var update = flag.Bool("update", false, "write plain_table.go from drawnAs")
 // plain_table.go from the tables.
 func TestPlainMarksEachRuneACellDrawsAsItself(t *testing.T) {
 	var want [0x10000 >> 6]uint64
+	held := func(r rune) bool {
+		for _, k := range drawnAs {
+			if unicode.In(r, k.runes...) {
+				return true
+			}
+		}
+		return false
+	}
 	for r := range rune(0x10000) {
-		if utf8.ValidRune(r) && !slices.ContainsFunc(drawnAs[:], func(k struct {
-			as    rune
-			runes []*unicode.RangeTable
-		}) bool {
-			return unicode.In(r, k.runes...)
-		}) {
+		if utf8.ValidRune(r) && !held(r) {
 			want[r>>6] |= 1 << (r & 63)
 		}
 	}
@@ -232,17 +296,18 @@ func TestUnchangedFrameWritesNothing(t *testing.T) {
 
 // After each flush the screen shows the frame, in every color mode, on a terminal
 // that repeats or one that does not: each cell's rune, its colors as the mode
-// draws them and its attributes, a blank by its background alone, wherever in its
-// row a change lies, however wide the row and however its rows moved, a cell of
-// zero value as any other; and whatever the screen held, after a Sync or at a new
-// size. A repeat is sent only where it is shorter.
+// draws them and its attributes, a blank by its background alone, a wide rune and
+// its spacer as the rune in two columns, wherever in its row a change lies, however
+// wide the row and however its rows moved, a cell of zero value as any other, and
+// one whose wide or spacer bit makes no pair; and whatever the screen held, after a
+// Sync or at a new size. A repeat is sent only where it is shorter.
 func FuzzTheScreenShowsEachFrame(f *testing.F) {
 	for _, width := range []uint8{1, 7, 31, 32, 33, 65, 120} {
 		for mode := range uint8(4) {
 			f.Add(width, mode, uint64(width)<<8|uint64(mode))
 		}
 	}
-	runes := []rune{' ', 0, 'a', 'é', '█', '⠿', '─'}
+	runes := []rune{' ', 0, 'a', 'é', '█', '⠿', '─', '\u0301', '漢', '😀'}
 	colors := []color.RGB{{}, {R: 1, G: 2, B: 3}, {R: 200, G: 10, B: 10}, {R: 9}, {R: 196}}
 	f.Fuzz(func(t *testing.T, width, mode uint8, seed uint64) {
 		w, h, cm := int(width%130)+1, 4+int((seed>>8)%2)*8, ColorMode(mode%4)
@@ -252,9 +317,22 @@ func FuzzTheScreenShowsEachFrame(f *testing.F) {
 				return Cell{}
 			}
 			return Cell{Rune: runes[rng.IntN(len(runes))], Fg: colors[rng.IntN(len(colors))], Bg: colors[rng.IntN(len(colors))],
-				Attrs: Attr(rng.Uint32()&rng.Uint32()&rng.Uint32()) & (AttrStyle | AttrFgColor | AttrBgColor)}
+				Attrs: Attr(rng.Uint32()&rng.Uint32()&rng.Uint32()) & (AttrStyle | AttrFgColor | AttrBgColor | AttrWide | AttrSpacer)}
 		}
 		frame := make([]Cell, w*h)
+		// A pair is a wide rune and its spacer, in the rune's style or one of its
+		// own, wherever it falls: over a row's end it makes none
+		pair := func(i int) {
+			c, sp := cell(), cell()
+			c.Rune, c.Attrs = runes[len(runes)-1-rng.IntN(2)], c.Attrs&^(AttrWide|AttrSpacer)|AttrWide
+			if rng.IntN(2) == 0 {
+				sp = c
+			}
+			sp.Rune, sp.Attrs = 0, sp.Attrs&^AttrWide|AttrSpacer
+			if frame[i] = c; i+1 < len(frame) {
+				frame[i+1] = sp
+			}
+		}
 		// A run is one cell over and over, or blanks on one background in
 		// foregrounds of their own, as a fill or a flash draws them
 		run := func() {
@@ -268,9 +346,12 @@ func FuzzTheScreenShowsEachFrame(f *testing.F) {
 		}
 		change := func(n int) {
 			for range n {
-				if rng.IntN(4) == 0 {
+				switch rng.IntN(8) {
+				case 0, 1:
 					run()
-				} else {
+				case 2, 3:
+					pair(rng.IntN(len(frame)))
+				default:
 					frame[rng.IntN(len(frame))] = cell()
 				}
 			}
@@ -327,9 +408,12 @@ func FuzzTheScreenShowsEachFrame(f *testing.F) {
 			for s, o := range []*outputBuffer{plain, rep} {
 				o.flush(frame, w, h)
 				screens[s].play(t, string(o.buf))
-				for i, c := range frame {
-					if got, want := seen(screens[s].screen[i]), seen(shown(c, cm)); got != want {
-						t.Fatalf("mode %d, %d wide, repeats %v, frame %d: cell %d shows %+v, want %+v", cm, w, o.rep, k, i, got, want)
+				for y := range h {
+					want := shownRow(frame[y*w:(y+1)*w], cm)
+					for x := range w {
+						if got, want := seen(screens[s].screen[y*w+x]), seen(want[x]); got != want {
+							t.Fatalf("mode %d, %d wide, repeats %v, frame %d: cell %d shows %+v, want %+v", cm, w, o.rep, k, y*w+x, got, want)
+						}
 					}
 				}
 			}
@@ -402,6 +486,10 @@ func TestRunsOfLikeCellsGoAsRepeats(t *testing.T) {
 		{"6 alone", append(cells(3, blueX), cells(6, x)...), "\x1b[0;38;2;200;0;0;48;2;0;0;200mxxx" + "\x1b[48;2;9;9;9mxxxxxx"},
 		{"underlined spaces", append(cells(17, Cell{Rune: ' ', Fg: red, Bg: gray, Attrs: AttrUnderline}), cells(17, Cell{Rune: ' ', Fg: red, Bg: gray})...),
 			"\x1b[0;4;38;2;200;0;0;48;2;9;9;9m \x1b[16b\x1b[24m \x1b[16b"},
+		{"blanks after a pair", append([]Cell{{Rune: '漢', Fg: red, Bg: gray, Attrs: AttrWide}, {Fg: red, Bg: gray, Attrs: AttrSpacer}}, cells(40, Cell{Rune: ' ', Fg: red, Bg: gray})...),
+			pen + "漢 \x1b[39b"},
+		{"blanks from a spacer", append(append(cells(15, Cell{Rune: ' ', Fg: red, Bg: gray}), Cell{Rune: '漢', Fg: red, Bg: gray, Attrs: AttrWide},
+			Cell{Fg: red, Bg: gray, Attrs: AttrSpacer}), cells(30, Cell{Rune: ' ', Fg: red, Bg: gray})...), pen + strings.Repeat(" ", 15) + "漢" + strings.Repeat(" ", 30)},
 	} {
 		o := newOutputBuffer(ColorModeTrueColor)
 		o.rep = true
@@ -436,6 +524,19 @@ func TestAnAttributeChangeSendsWhatChanged(t *testing.T) {
 		{"bold on a palette foreground", ColorMode256, []Cell{{Rune: 'x', Fg: color.RGB{R: 1}, Bg: color.RGB{R: 236}, Attrs: AttrFg256 | AttrBg256},
 			{Rune: 'y', Fg: color.RGB{R: 1}, Bg: color.RGB{R: 236}, Attrs: AttrFg256 | AttrBg256 | AttrBold}}, "\x1b[0;31;48;5;236mx\x1b[1;38;5;1my"},
 		{"16 colors", ColorMode16, []Cell{{Rune: 'x', Fg: red, Attrs: AttrBold}, {Rune: 'y', Fg: red}}, "\x1b[0;1;31;40mx\x1b[0;31;40my"},
+		{"strikethrough off", ColorModeTrueColor, []Cell{{Rune: 'x', Fg: red, Bg: gray, Attrs: AttrBold | AttrStrikethrough}, {Rune: 'y', Fg: red, Bg: gray, Attrs: AttrBold}},
+			"\x1b[0;1;9;38;2;200;0;0;48;2;9;9;9mx\x1b[29my"},
+		{"an underline's shape", ColorModeTrueColor, []Cell{{Rune: 'x', Fg: red, Bg: gray, Attrs: AttrUnderlineCurly}, {Rune: 'y', Fg: red, Bg: gray, Attrs: AttrUnderlineDotted},
+			{Rune: 'z', Fg: red, Bg: gray, Attrs: AttrUnderline}, {Rune: 'w', Fg: red, Bg: gray, Attrs: AttrUnderlineDouble}, {Rune: 'v', Fg: red, Bg: gray}},
+			"\x1b[0;4:3;38;2;200;0;0;48;2;9;9;9mx\x1b[4:4my\x1b[4mz\x1b[4:2mw\x1b[24mv"},
+		{"a shape alone is no underline", ColorModeTrueColor, []Cell{{Rune: 'x', Fg: red, Bg: gray, Attrs: AttrUnderlineShape}, {Rune: 'y', Fg: red, Bg: gray, Attrs: AttrUnderline}},
+			"\x1b[0;38;2;200;0;0;48;2;9;9;9mx\x1b[4my"},
+		{"16 colors draw a shape single", ColorMode16, []Cell{{Rune: 'x', Fg: red, Attrs: AttrUnderlineCurly}}, "\x1b[0;4;31;40mx"},
+		{"no color draws a shape single", ColorModeNone, []Cell{{Rune: 'x', Fg: red, Attrs: AttrUnderlineCurly}}, "\x1b[0;4mx"},
+		{"a shape, shorter than a reset", ColorMode256, []Cell{{Rune: 'x', Fg: color.RGB{R: 7}, Attrs: AttrFg256 | AttrBg256 | AttrBold | AttrItalic},
+			{Rune: 'y', Fg: color.RGB{R: 7}, Attrs: AttrFg256 | AttrBg256 | AttrUnderlineCurly}}, "\x1b[0;1;3;38;5;7;40mx\x1b[22;23;4:3my"},
+		{"a shape from a reset, shorter", ColorMode256, []Cell{{Rune: 'x', Fg: color.RGB{R: 7}, Attrs: AttrFg256 | AttrBg256 | AttrBold | AttrItalic | AttrReverse},
+			{Rune: 'y', Fg: color.RGB{R: 7}, Attrs: AttrFg256 | AttrBg256 | AttrUnderlineDotted}}, "\x1b[0;1;3;7;38;5;7;40mx\x1b[0;4:4;37;40my"},
 	} {
 		o := newOutputBuffer(c.mode)
 		o.flush(c.cells, len(c.cells), 1)
@@ -543,8 +644,9 @@ func FuzzChangedCells(f *testing.F) {
 // vt is a terminal as far as frames drive one: cursor moves, carriage returns
 // and line feeds, a scroll margin and reverse index, SGR, runes and REP, the
 // cursor held at the right edge as auto-wrap off holds it. A cell holds what it
-// shows, a color as an index, RGB or the terminal's own (Attrs' color bits); a
-// row a scroll brings in is erased in the pen's background, as xterm erases it.
+// shows, a color as an index, RGB or the terminal's own (Attrs' color bits), a
+// rune RuneWidth makes two columns wide as the rune under AttrWide and a spacer;
+// a row a scroll brings in is erased in the pen's background, as xterm erases it.
 type vt struct {
 	screen              []Cell
 	width, height, x, y int
@@ -578,16 +680,21 @@ func (v *vt) play(t *testing.T, s string) {
 			continue
 		case s[0] != 0x1b:
 			r, n := utf8.DecodeRuneInString(s)
-			v.put(r)
+			v.put(t, r)
 			s = s[n:]
 			continue
 		}
 		end := 2 + strings.IndexFunc(s[2:], func(r rune) bool { return r >= 0x40 && r <= 0x7e })
 		params, final := strings.Split(s[2:end], ";"), s[end]
 		s = s[end+1:]
-		n := make([]int, len(params))
+		// A parameter's sub-parameter, after a colon, is -1 where it has none
+		n, sub := make([]int, len(params)), make([]int, len(params))
 		for i, p := range params {
+			p, q, ok := strings.Cut(p, ":")
 			n[i], _ = strconv.Atoi(p)
+			if sub[i] = -1; ok {
+				sub[i], _ = strconv.Atoi(q)
+			}
 		}
 		// A parameter left out or 0 is its default
 		arg := func(i, def int) int {
@@ -605,14 +712,14 @@ func (v *vt) play(t *testing.T, s string) {
 			v.top, v.bottom, v.x, v.y = arg(0, 1)-1, arg(1, v.height)-1, 0, 0
 		case final == 'b':
 			for range arg(0, 1) {
-				v.put(v.last)
+				v.put(t, v.last)
 			}
 		case final == 'J':
 			for i := range v.screen {
 				v.screen[i] = v.erased()
 			}
 		case final == 'm':
-			v.sgr(t, n)
+			v.sgr(t, n, sub)
 		case params[0] == "?2026" || params[0] == "?25":
 		default:
 			t.Fatalf("unexpected sequence ending %q", final)
@@ -653,24 +760,60 @@ func (v *vt) garble(rng *rand.Rand) {
 	v.x, v.y = rng.IntN(v.width), rng.IntN(v.height)
 }
 
-// put draws r at the cursor in the pen and moves on, held at the right edge
-func (v *vt) put(r rune) {
+// put draws r at the cursor in the pen and moves on, held at the right edge: a
+// rune RuneWidth makes two columns wide fills the cell and the next. A write to
+// half of a wide rune erases its other half, to a cell no frame draws, as each
+// terminal erases it its own way.
+func (v *vt) put(t *testing.T, r rune) {
+	n, row := 1, v.screen[v.y*v.width:(v.y+1)*v.width]
+	if RuneWidth(r) == 2 {
+		if n = 2; v.x+1 == v.width {
+			t.Fatalf("a wide rune %q at the right edge", r)
+		}
+	}
+	for _, x := range []int{v.x, v.x + n - 1} {
+		switch {
+		case row[x].Attrs&AttrSpacer != 0:
+			row[x-1] = Cell{Rune: -1}
+		case row[x].Attrs&AttrWide != 0:
+			row[x+1] = Cell{Rune: -1}
+		}
+	}
 	v.pen.Rune, v.last = r, r
-	v.screen[v.y*v.width+v.x] = v.pen
-	v.x = min(v.x+1, v.width-1)
+	row[v.x] = v.pen
+	if n == 2 {
+		row[v.x].Attrs |= AttrWide
+		row[v.x+1] = Cell{Fg: v.pen.Fg, Bg: v.pen.Bg, Attrs: v.pen.Attrs | AttrSpacer}
+	}
+	v.x = min(v.x+n, v.width-1)
 }
 
-// sgrOn and sgrOff are the SGR parameters that set and clear style bits
+// sgrOn and sgrOff are the SGR parameters that set and clear style bits;
+// underlines are SGR 4's sub-parameters' shapes, 0 none
 var (
-	sgrOn  = map[int]Attr{1: AttrBold, 2: AttrDim, 3: AttrItalic, 4: AttrUnderline, 5: AttrBlink, 7: AttrReverse}
-	sgrOff = map[int]Attr{22: AttrBold | AttrDim, 23: AttrItalic, 24: AttrUnderline, 25: AttrBlink, 27: AttrReverse}
+	sgrOn      = map[int]Attr{1: AttrBold, 2: AttrDim, 3: AttrItalic, 5: AttrBlink, 7: AttrReverse, 9: AttrStrikethrough}
+	sgrOff     = map[int]Attr{22: AttrBold | AttrDim, 23: AttrItalic, 24: AttrUnderline | AttrUnderlineShape, 25: AttrBlink, 27: AttrReverse, 29: AttrStrikethrough}
+	underlines = map[int]Attr{0: 0, 1: AttrUnderline, 2: AttrUnderlineDouble, 3: AttrUnderlineCurly, 4: AttrUnderlineDotted}
 )
 
-func (v *vt) sgr(t *testing.T, n []int) {
+func (v *vt) sgr(t *testing.T, n, sub []int) {
 	for i := 0; i < len(n); i++ {
+		if sub[i] >= 0 && n[i] != 4 {
+			t.Fatalf("SGR %d with a sub-parameter", n[i])
+		}
 		switch p := n[i]; {
 		case p == 0:
 			v.pen = Cell{Rune: ' ', Attrs: AttrFgDefault | AttrBgDefault}
+		case p == 4:
+			k := sub[i]
+			if k < 0 {
+				k = 1
+			}
+			shape, ok := underlines[k]
+			if !ok {
+				t.Fatalf("SGR 4:%d", sub[i])
+			}
+			v.pen.Attrs = v.pen.Attrs&^(AttrUnderline|AttrUnderlineShape) | shape
 		case sgrOn[p] != 0:
 			v.pen.Attrs |= sgrOn[p]
 		case sgrOff[p] != 0:
@@ -703,7 +846,27 @@ func (v *vt) color(fg bool, c color.RGB, kind Attr) {
 	v.pen.Bg, v.pen.Attrs = c, v.pen.Attrs&^AttrBgColor|kind<<1
 }
 
-// shown is c as a terminal in mode shows it, its colors as vt holds them
+// shownRow is row as a terminal in mode shows it, as vt holds it: a wide rune
+// under AttrWide alone, two columns wide, with a spacer after it (AttrSpacer, no
+// rune) fills both in its style, and any other cell is shown as one
+func shownRow(row []Cell, mode ColorMode) []Cell {
+	out := make([]Cell, len(row))
+	for x := 0; x < len(row); x++ {
+		c := shown(row[x], mode)
+		if x+1 < len(row) && row[x].Attrs&(AttrWide|AttrSpacer) == AttrWide && RuneWidth(row[x].Rune) == 2 &&
+			row[x+1].Attrs&AttrSpacer != 0 && row[x+1].Rune == 0 {
+			out[x], out[x+1] = c, Cell{Fg: c.Fg, Bg: c.Bg, Attrs: c.Attrs | AttrSpacer}
+			out[x].Rune, out[x].Attrs = row[x].Rune, c.Attrs|AttrWide
+			x++
+			continue
+		}
+		out[x] = c
+	}
+	return out
+}
+
+// shown is c as a terminal in mode shows it in one column, its colors as vt holds
+// them: an underline's shape shows with one alone, and not in 16 colors or none
 func shown(c Cell, mode ColorMode) Cell {
 	channel := func(v color.RGB, palette, own bool) (color.RGB, Attr) {
 		switch {
@@ -722,13 +885,17 @@ func shown(c Cell, mode ColorMode) Cell {
 	}
 	fg, fk := channel(c.Fg, c.Attrs&AttrFg256 != 0, c.Attrs&AttrFgDefault != 0)
 	bg, bk := channel(c.Bg, c.Attrs&AttrBg256 != 0, c.Attrs&AttrBgDefault != 0)
-	return Cell{Rune: CellRune(c.Rune), Fg: fg, Bg: bg, Attrs: c.Attrs&AttrStyle | fk | bk<<1}
+	style := c.Attrs & AttrStyle
+	if style&AttrUnderline == 0 || mode == ColorMode16 || mode == ColorModeNone {
+		style &^= AttrUnderlineShape
+	}
+	return Cell{Rune: CellRune(c.Rune), Fg: fg, Bg: bg, Attrs: style | fk | bk<<1}
 }
 
 // seen is what of a shown cell the eye sees: all of it, but a space neither
-// underlined nor reversed shows its background alone
+// underlined, reversed nor struck through shows its background alone
 func seen(c Cell) Cell {
-	if c.Rune == ' ' && c.Attrs&(AttrUnderline|AttrReverse) == 0 {
+	if c.Rune == ' ' && c.Attrs&(AttrUnderline|AttrReverse|AttrStrikethrough) == 0 {
 		return Cell{Rune: ' ', Bg: c.Bg, Attrs: c.Attrs & AttrBgColor}
 	}
 	return c

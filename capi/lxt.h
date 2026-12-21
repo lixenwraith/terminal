@@ -28,8 +28,10 @@ extern "C" {
 /* A Terminal: the tty, its screen and its input */
 typedef struct lxt_terminal lxt_terminal;
 
-/* One glyph in one column, 12 bytes as Go's terminal.Cell; attrs is LXT_ATTR_*
- * bits, and with LXT_ATTR_FG256 or LXT_ATTR_BG256 fg[0] or bg[0] is a palette index */
+/* One glyph in one column, or under LXT_ATTR_WIDE a wide rune in this one and the
+ * next, an LXT_ATTR_SPACER with no rune; 12 bytes as Go's terminal.Cell. attrs is
+ * LXT_ATTR_* bits, and with LXT_ATTR_FG256 or LXT_ATTR_BG256 fg[0] or bg[0] is a
+ * palette index */
 typedef struct lxt_cell {
 	uint32_t rune;
 	uint8_t fg[3];
@@ -197,13 +199,20 @@ typedef void (*lxt_resize_fn)(void *ctx, int cols, int rows);
 #define LXT_ATTR_UNDERLINE 0x8
 #define LXT_ATTR_BLINK 0x10
 #define LXT_ATTR_REVERSE 0x20
-#define LXT_ATTR_STYLE 0x3F
 #define LXT_ATTR_FG256 0x40
 #define LXT_ATTR_BG256 0x80
 #define LXT_ATTR_FG_DEFAULT 0x100
 #define LXT_ATTR_FG_COLOR 0x140
 #define LXT_ATTR_BG_DEFAULT 0x200
 #define LXT_ATTR_BG_COLOR 0x280
+#define LXT_ATTR_STRIKETHROUGH 0x400
+#define LXT_ATTR_UNDERLINE_DOUBLE 0x808
+#define LXT_ATTR_UNDERLINE_CURLY 0x1008
+#define LXT_ATTR_UNDERLINE_SHAPE 0x1800
+#define LXT_ATTR_UNDERLINE_DOTTED 0x1808
+#define LXT_ATTR_STYLE 0x1C3F
+#define LXT_ATTR_WIDE 0x2000
+#define LXT_ATTR_SPACER 0x4000
 /* END GENERATED */
 
 #if defined(__cplusplus)

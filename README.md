@@ -289,8 +289,8 @@ passes it to `Flush`, which diffs it against the frame flushed before:
   attributes turned off and on and the colors that changed, where that is
   shorter than a reset and both colors; 16 colors restate the style from a
   reset, as a console's bright colors set bold. A blank (a space or no rune,
-  neither underlined nor reversed) shows its background alone, so it takes that
-  alone, the foreground kept for the glyph after it.
+  neither underlined, reversed nor struck through) shows its background alone,
+  so it takes that alone, the foreground kept for the glyph after it.
 - A frame whose rows moved 1 to 3 up or down scrolls them, where at least half
   the rows changed and most of those from the first that moved are the last
   frame's moved: a margin over them (DECSTBM), as many line feeds at its foot or
@@ -328,7 +328,8 @@ passes it to `Flush`, which diffs it against the frame flushed before:
   runes (box drawing, U+FFFD) narrow: a control or format character in `Rune`
   (a pasted escape, a bidi override, a line separator) is drawn as a space,
   and a rune a terminal draws in no column, in two or in its neighbor's
-  cluster (a combining or spacing mark, a wide or emoji rune) as U+FFFD.
+  cluster (a combining or spacing mark, a wide or emoji rune) as U+FFFD, but
+  for a wide rune and its spacer, a pair ([below](#cells-and-attributes)).
   `CellRune(r)` is the rune a cell draws for `r`, and `OneColumn(r)` whether
   that is `r` itself, for a host that escapes or replaces the others its own way.
 
@@ -406,10 +407,27 @@ type Cell struct {
 ```
 
 `Attr` is a bitmask: `AttrBold`, `AttrDim`, `AttrItalic`, `AttrUnderline`,
-`AttrBlink`, `AttrReverse`.
+`AttrBlink`, `AttrReverse`, `AttrStrikethrough`. An underline's shape is two
+bits beside it, which `AttrUnderlineShape` masks: `AttrUnderlineDouble`,
+`AttrUnderlineCurly` and `AttrUnderlineDotted` are `AttrUnderline` with a shape,
+sent as SGR 4:2, 4:3 and 4:4. In 16 colors or none, as a text console is
+driven, a shape goes as a single underline: a Linux console drops a whole
+sequence that holds a sub-parameter.
 
-`Attr` is 16 bits wide; the bits above the styles say how to read a cell's
-colors:
+A wide rune fills two cells: the first holds it under `AttrWide`, the second is
+its spacer, under `AttrSpacer` with no rune. The pair goes as the rune once, in
+the first cell's style, and the cursor is taken two columns on. Where the two
+make no pair (a rune of another width, no spacer after it, the row's end), each
+is a cell of one column as any other: a wide rune U+FFFD, a spacer a space. A
+change to either half draws the pair whole, and one where a pair was draws what
+the terminal erased of it.
+`RuneWidth(r)` is the columns a terminal draws `r` in, by the tables `CellRune`
+reads: 2 for a wide, fullwidth or emoji rune, the one a cell holds under
+`AttrWide`; 0 for a mark, a joining letter, a control or a format character; 1
+for the rest, exactly the runes a cell draws as themselves. An emulator fills
+its cells by it.
+
+`Attr` is 16 bits wide; past the styles, bits say how to read a cell's colors:
 - With `AttrFg256` / `AttrBg256` set, `Fg.R` / `Bg.R` holds an xterm-256
   palette index directly and `G`/`B` are ignored. This allows exact palette
   output on true color terminals and skips RGB → palette conversion. Indices

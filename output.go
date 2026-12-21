@@ -28,6 +28,7 @@ type outputBuffer struct {
 	rep         bool // the terminal repeats the last character (REP), as Init's probe found
 
 	diff []uint64 // a row's cells to draw, as ChangedCells marks them
+	wide []bool   // the front's rows that may hold a rune under AttrWide
 
 	// The rows the screen is not known to show the front's cells in, from the
 	// first up to the second: a new size's, and those a scroll brought in
@@ -65,6 +66,9 @@ func (o *outputBuffer) resize(width, height int) {
 		o.front = make([]Cell, size)
 	} else {
 		o.front = o.front[:size]
+	}
+	if len(o.wide) < height {
+		o.wide = make([]bool, height)
 	}
 	o.width = width
 	o.height = height
@@ -227,6 +231,10 @@ func (o *outputBuffer) flush(cells []Cell, width, height int) {
 				}
 			}
 		}
+		if o.wide[y] {
+			o.widen(row, front)
+			x = nextSet(o.diff, 0, width)
+		}
 		changed++
 		end := lastSet(o.diff)
 		b = o.span(b, row, o.diff, x, end, y)
@@ -257,11 +265,31 @@ func (o *outputBuffer) rowDiff(row, front []Cell, y int) {
 	if y < o.unknown[0] || y >= o.unknown[1] {
 		return
 	}
+	o.wide[y] = false // drawn whole, the row sets it again
 	for i := range o.diff {
 		o.diff[i] = ^uint64(0)
 	}
 	if n := len(row) & 63; n != 0 {
 		o.diff[len(o.diff)-1] = 1<<n - 1
+	}
+}
+
+// widen marks the rest of each pair, of the front or of row, that a marked cell
+// is half of: a terminal that writes one half of a pair erases the other, and a
+// pair is drawn whole. A chain of pairs, the front's overlapping row's, is
+// followed to its end either way.
+func (o *outputBuffer) widen(row, front []Cell) {
+	m, w := o.diff, len(row)
+	pair := func(x int) bool { return pairs(front, x) || pairs(row, x) }
+	for x := nextSet(m, 0, w); x+1 < w; x = nextSet(m, x+1, w) {
+		if pair(x) {
+			m[(x+1)>>6] |= 1 << ((x + 1) & 63)
+		}
+	}
+	for y := nextSet(m, 1, w); y < w; y = nextSet(m, y+1, w) {
+		for x := y - 1; x >= 0 && m[x>>6]>>(x&63)&1 == 0 && pair(x); x-- {
+			m[x>>6] |= 1 << (x & 63)
+		}
 	}
 }
 
@@ -325,6 +353,7 @@ func (o *outputBuffer) scroll(b []byte, cells []Cell, top, x0, x1, above, w, h, 
 			}
 		}
 		copy(o.front[to*w:(to+span-n)*w], o.front[from*w:(from+span-n)*w])
+		copy(o.wide[to:to+span-n], o.wide[from:from+span-n])
 		o.unknown = [2]int{in, in + n}
 		o.cursorValid = false
 		return append(b, csiMarginReset...), true, 0
@@ -347,7 +376,7 @@ func cellBytes(c []Cell) []byte {
 // among them. A gap of up to 3 unchanged cells in the style before it is drawn
 // again, about the bytes of a cursor move; a longer one, or one an SGR would
 // interrupt, is moved over. Where the terminal repeats, a run of cells that draw
-// alike goes as its first cell and CSI n b.
+// alike goes as its first cell and CSI n b. A wide rune goes once for its pair.
 func (o *outputBuffer) span(b []byte, row []Cell, m []uint64, x, end, y int) []byte {
 	rw, stride := cellWords(row), runFar
 	for x < end {
@@ -386,8 +415,10 @@ func (o *outputBuffer) span(b []byte, row []Cell, m []uint64, x, end, y int) []b
 				}
 				if r := row[x].Rune; r >= ' ' && r < 0x7f {
 					b = append(b, byte(r))
+				} else if c := CellRune(r); c != utf8.RuneError {
+					b = utf8.AppendRune(b, c)
 				} else {
-					b = utf8.AppendRune(b, CellRune(r))
+					b, x = o.glyph(b, row, x, y)
 				}
 			}
 			if reps > 0 {
@@ -395,10 +426,28 @@ func (o *outputBuffer) span(b []byte, row []Cell, m []uint64, x, end, y int) []b
 				x, stride = x+reps, runNear
 			}
 		}
-		o.cursorX = segEnd
+		o.cursorX = x
 		x = next
 	}
 	return b
+}
+
+// glyph draws row[x], whose rune a cell draws as U+FFFD alone: under AttrWide with
+// its spacer after it, the rune in both and the next cell to draw past the spacer
+func (o *outputBuffer) glyph(b []byte, row []Cell, x, y int) ([]byte, int) {
+	if row[x].Attrs&AttrWide != 0 {
+		if o.wide[y] = true; pairs(row, x) {
+			return utf8.AppendRune(b, row[x].Rune), x + 1
+		}
+	}
+	return utf8.AppendRune(b, utf8.RuneError), x
+}
+
+// pairs reports whether row[x] and row[x+1] are a pair: a rune two columns wide
+// under AttrWide and not AttrSpacer, then its spacer, under AttrSpacer with no rune
+func pairs(row []Cell, x int) bool {
+	return row[x].Attrs&(AttrWide|AttrSpacer) == AttrWide && x+1 < len(row) &&
+		row[x+1].Attrs&AttrSpacer != 0 && row[x+1].Rune == 0 && RuneWidth(row[x].Rune) == 2
 }
 
 // runFar and runNear are how far apart nextRun compares cells, in a row before a
@@ -421,6 +470,9 @@ func nextRun(row []Cell, rw []uint32, x, end, stride int) (int, int) {
 			continue
 		}
 		c, s, e := &row[i], i, i+1
+		if c.Attrs&(AttrWide|AttrSpacer) != 0 {
+			continue // the half of a pair, or a cell that may be one, draws apart
+		}
 		if blank(c) {
 			for s > x && blankOn(&row[s-1], c) {
 				s--
@@ -444,9 +496,10 @@ func nextRun(row []Cell, rw []uint32, x, end, stride int) (int, int) {
 	return end, end
 }
 
-// blankOn reports whether d is a blank on blank c's background
+// blankOn reports whether d is a blank on blank c's background, and no half of
+// a pair
 func blankOn(d, c *Cell) bool {
-	return blank(d) && d.Bg == c.Bg && d.Attrs&AttrBgColor == c.Attrs&AttrBgColor
+	return blank(d) && d.Bg == c.Bg && d.Attrs&(AttrBgColor|AttrWide|AttrSpacer) == c.Attrs&AttrBgColor
 }
 
 // sameStyle reports whether the cells after ref and before j, of cellWords w,
@@ -466,7 +519,8 @@ func OneColumn(r rune) bool { return CellRune(r) == r }
 
 // CellRune is the rune a cell draws for r, one glyph in one column where the
 // terminal draws ambiguous-width runes (box drawing, U+FFFD) narrow: r itself, or
-// a space or U+FFFD in place of a rune that would not take one column
+// a space or U+FFFD in place of a rune that would not take one column. A pair, a
+// wide rune under AttrWide and its spacer, draws the rune itself in two.
 func CellRune(r rune) rune {
 	if uint32(r) < 0x10000 && plain[r>>6]&(1<<(r&63)) != 0 {
 		return r
@@ -474,7 +528,7 @@ func CellRune(r rune) rune {
 	if !utf8.ValidRune(r) {
 		return ' '
 	}
-	for _, k := range drawnAs {
+	for _, k := range &drawnAs {
 		if unicode.In(r, k.runes...) {
 			return k.as
 		}
@@ -482,56 +536,88 @@ func CellRune(r rune) rune {
 	return r
 }
 
+// RuneWidth is the columns a terminal draws r in, by the tables CellRune reads: 2
+// for a wide, fullwidth or emoji rune, 0 for one it acts on, hides or draws in
+// none or its neighbor's cluster, 1 for any other. A cell under AttrWide holds a
+// rune of 2.
+func RuneWidth(r rune) int {
+	switch {
+	case uint32(r) < 0x10000 && plain[r>>6]&(1<<(r&63)) != 0:
+		return 1
+	case !utf8.ValidRune(r):
+		return 0
+	}
+	for _, k := range &drawnAs {
+		if unicode.In(r, k.runes...) {
+			return k.width
+		}
+	}
+	return 1
+}
+
 // drawnAs is the glyph a cell draws for each kind of rune that would not take
-// one column: a space for one a terminal acts on, hides or reorders text by
-// (a control, a format character, a line separator), U+FFFD for one it draws
-// in none or two or joins to a neighbor (a mark, a wide or emoji rune)
+// one column, and the columns a terminal draws it in, the first kind a rune is
+// of: a space for one a terminal acts on, hides or reorders text by (a control,
+// a format character, a line separator), U+FFFD for one it draws in none or
+// joins to a neighbor (a mark, a joining letter) and for a wide or emoji rune
 var drawnAs = [...]struct {
 	as    rune
+	width int
 	runes []*unicode.RangeTable
 }{
-	{' ', []*unicode.RangeTable{unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp}},
-	{utf8.RuneError, []*unicode.RangeTable{wideOrJoining, unicode.Mn, unicode.Me, unicode.Mc}},
+	{' ', 0, []*unicode.RangeTable{unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp}},
+	{utf8.RuneError, 0, []*unicode.RangeTable{joining, unicode.Mn, unicode.Me, unicode.Mc}},
+	{utf8.RuneError, 2, []*unicode.RangeTable{wide}},
 }
 
 // plain, the BMP runes a cell draws as themselves, is written out from drawnAs in
 // plain_table.go, so a start builds nothing
 //go:generate go test -run ^TestPlainMarksEachRuneACellDrawsAsItself$ -update
 
-// wideOrJoining is what a terminal draws in two columns, East Asian wide and
-// fullwidth and emoji presentation as of Unicode 17, and the letters a
-// grapheme cluster joins to a neighbor (Hangul jamo, Prepend, SpacingMark and
-// Extend ones); a range spans the unassigned code points between its runes
-var wideOrJoining = &unicode.RangeTable{
-	R16: []unicode.Range16{
-		{0x0D4E, 0x0D4E, 1}, {0x0E33, 0x0E33, 1}, {0x0EB3, 0x0EB3, 1},
-		{0x1100, 0x11FF, 1}, {0x231A, 0x231B, 1}, {0x2329, 0x232A, 1}, {0x23E9, 0x23EC, 1},
-		{0x23F0, 0x23F0, 1}, {0x23F3, 0x23F3, 1}, {0x25FD, 0x25FE, 1}, {0x2614, 0x2615, 1},
-		{0x2630, 0x2637, 1}, {0x2648, 0x2653, 1}, {0x267F, 0x267F, 1}, {0x268A, 0x268F, 1},
-		{0x2693, 0x2693, 1}, {0x26A1, 0x26A1, 1}, {0x26AA, 0x26AB, 1}, {0x26BD, 0x26BE, 1},
-		{0x26C4, 0x26C5, 1}, {0x26CE, 0x26CE, 1}, {0x26D4, 0x26D4, 1}, {0x26EA, 0x26EA, 1},
-		{0x26F2, 0x26F3, 1}, {0x26F5, 0x26F5, 1}, {0x26FA, 0x26FA, 1}, {0x26FD, 0x26FD, 1},
-		{0x2705, 0x2705, 1}, {0x270A, 0x270B, 1}, {0x2728, 0x2728, 1}, {0x274C, 0x274C, 1},
-		{0x274E, 0x274E, 1}, {0x2753, 0x2755, 1}, {0x2757, 0x2757, 1}, {0x2795, 0x2797, 1},
-		{0x27B0, 0x27B0, 1}, {0x27BF, 0x27BF, 1}, {0x2B1B, 0x2B1C, 1}, {0x2B50, 0x2B50, 1},
-		{0x2B55, 0x2B55, 1}, {0x2E80, 0x303E, 1}, {0x3041, 0x3247, 1}, {0x3250, 0xA4C6, 1},
-		{0xA960, 0xA97C, 1}, {0xAC00, 0xD7FF, 1}, {0xF900, 0xFAFF, 1}, {0xFE10, 0xFE19, 1},
-		{0xFE30, 0xFE6B, 1}, {0xFF01, 0xFF60, 1}, {0xFF9E, 0xFF9F, 1}, {0xFFE0, 0xFFE6, 1},
-	},
-	R32: []unicode.Range32{
-		{0x111C2, 0x111C3, 1}, {0x113D1, 0x113D1, 1}, {0x1193F, 0x1193F, 1}, {0x11941, 0x11941, 1},
-		{0x11A84, 0x11A89, 1}, {0x11D46, 0x11D46, 1}, {0x11F02, 0x11F02, 1},
-		{0x16FE0, 0x1B2FB, 1}, {0x1D300, 0x1D376, 1}, {0x1F004, 0x1F004, 1}, {0x1F0CF, 0x1F0CF, 1},
-		{0x1F18E, 0x1F18E, 1}, {0x1F191, 0x1F19A, 1}, {0x1F1E6, 0x1F320, 1}, {0x1F32D, 0x1F335, 1},
-		{0x1F337, 0x1F37C, 1}, {0x1F37E, 0x1F393, 1}, {0x1F3A0, 0x1F3CA, 1}, {0x1F3CF, 0x1F3D3, 1},
-		{0x1F3E0, 0x1F3F0, 1}, {0x1F3F4, 0x1F3F4, 1}, {0x1F3F8, 0x1F43E, 1}, {0x1F440, 0x1F440, 1},
-		{0x1F442, 0x1F4FC, 1}, {0x1F4FF, 0x1F53D, 1}, {0x1F54B, 0x1F54E, 1}, {0x1F550, 0x1F567, 1},
-		{0x1F57A, 0x1F57A, 1}, {0x1F595, 0x1F596, 1}, {0x1F5A4, 0x1F5A4, 1}, {0x1F5FB, 0x1F64F, 1},
-		{0x1F680, 0x1F6C5, 1}, {0x1F6CC, 0x1F6CC, 1}, {0x1F6D0, 0x1F6D2, 1}, {0x1F6D5, 0x1F6DF, 1},
-		{0x1F6EB, 0x1F6EC, 1}, {0x1F6F4, 0x1F6FC, 1}, {0x1F7E0, 0x1F7F0, 1}, {0x1F90C, 0x1F93A, 1},
-		{0x1F93C, 0x1F945, 1}, {0x1F947, 0x1F9FF, 1}, {0x1FA70, 0x1FAF8, 1}, {0x20000, 0x3FFFF, 1},
-	},
-}
+// wide is what a terminal draws in two columns, East Asian wide and fullwidth
+// and emoji presentation as of Unicode 17, and joining the letters a grapheme
+// cluster joins to a neighbor (Hangul's vowel and final jamo, Prepend,
+// SpacingMark and Extend ones); a range spans the unassigned code points between
+// its runes
+var (
+	wide = &unicode.RangeTable{
+		R16: []unicode.Range16{
+			{0x1100, 0x115F, 1}, {0x231A, 0x231B, 1}, {0x2329, 0x232A, 1}, {0x23E9, 0x23EC, 1},
+			{0x23F0, 0x23F0, 1}, {0x23F3, 0x23F3, 1}, {0x25FD, 0x25FE, 1}, {0x2614, 0x2615, 1},
+			{0x2630, 0x2637, 1}, {0x2648, 0x2653, 1}, {0x267F, 0x267F, 1}, {0x268A, 0x268F, 1},
+			{0x2693, 0x2693, 1}, {0x26A1, 0x26A1, 1}, {0x26AA, 0x26AB, 1}, {0x26BD, 0x26BE, 1},
+			{0x26C4, 0x26C5, 1}, {0x26CE, 0x26CE, 1}, {0x26D4, 0x26D4, 1}, {0x26EA, 0x26EA, 1},
+			{0x26F2, 0x26F3, 1}, {0x26F5, 0x26F5, 1}, {0x26FA, 0x26FA, 1}, {0x26FD, 0x26FD, 1},
+			{0x2705, 0x2705, 1}, {0x270A, 0x270B, 1}, {0x2728, 0x2728, 1}, {0x274C, 0x274C, 1},
+			{0x274E, 0x274E, 1}, {0x2753, 0x2755, 1}, {0x2757, 0x2757, 1}, {0x2795, 0x2797, 1},
+			{0x27B0, 0x27B0, 1}, {0x27BF, 0x27BF, 1}, {0x2B1B, 0x2B1C, 1}, {0x2B50, 0x2B50, 1},
+			{0x2B55, 0x2B55, 1}, {0x2E80, 0x303E, 1}, {0x3041, 0x3247, 1}, {0x3250, 0xA4C6, 1},
+			{0xA960, 0xA97C, 1}, {0xAC00, 0xD7AF, 1}, {0xF900, 0xFAFF, 1}, {0xFE10, 0xFE19, 1},
+			{0xFE30, 0xFE6B, 1}, {0xFF01, 0xFF60, 1}, {0xFFE0, 0xFFE6, 1},
+		},
+		R32: []unicode.Range32{
+			{0x16FE0, 0x1B2FB, 1}, {0x1D300, 0x1D376, 1}, {0x1F004, 0x1F004, 1}, {0x1F0CF, 0x1F0CF, 1},
+			{0x1F18E, 0x1F18E, 1}, {0x1F191, 0x1F19A, 1}, {0x1F1E6, 0x1F320, 1}, {0x1F32D, 0x1F335, 1},
+			{0x1F337, 0x1F37C, 1}, {0x1F37E, 0x1F393, 1}, {0x1F3A0, 0x1F3CA, 1}, {0x1F3CF, 0x1F3D3, 1},
+			{0x1F3E0, 0x1F3F0, 1}, {0x1F3F4, 0x1F3F4, 1}, {0x1F3F8, 0x1F43E, 1}, {0x1F440, 0x1F440, 1},
+			{0x1F442, 0x1F4FC, 1}, {0x1F4FF, 0x1F53D, 1}, {0x1F54B, 0x1F54E, 1}, {0x1F550, 0x1F567, 1},
+			{0x1F57A, 0x1F57A, 1}, {0x1F595, 0x1F596, 1}, {0x1F5A4, 0x1F5A4, 1}, {0x1F5FB, 0x1F64F, 1},
+			{0x1F680, 0x1F6C5, 1}, {0x1F6CC, 0x1F6CC, 1}, {0x1F6D0, 0x1F6D2, 1}, {0x1F6D5, 0x1F6DF, 1},
+			{0x1F6EB, 0x1F6EC, 1}, {0x1F6F4, 0x1F6FC, 1}, {0x1F7E0, 0x1F7F0, 1}, {0x1F90C, 0x1F93A, 1},
+			{0x1F93C, 0x1F945, 1}, {0x1F947, 0x1F9FF, 1}, {0x1FA70, 0x1FAF8, 1}, {0x20000, 0x3FFFF, 1},
+		},
+	}
+	joining = &unicode.RangeTable{
+		R16: []unicode.Range16{
+			{0x0D4E, 0x0D4E, 1}, {0x0E33, 0x0E33, 1}, {0x0EB3, 0x0EB3, 1}, {0x1160, 0x11FF, 1},
+			{0xD7B0, 0xD7FF, 1}, {0xFF9E, 0xFF9F, 1},
+		},
+		R32: []unicode.Range32{
+			{0x111C2, 0x111C3, 1}, {0x113D1, 0x113D1, 1}, {0x1193F, 0x1193F, 1}, {0x11941, 0x11941, 1},
+			{0x11A84, 0x11A89, 1}, {0x11D46, 0x11D46, 1}, {0x11F02, 0x11F02, 1},
+		},
+	}
+)
 
 func cursorForwardCost(n int) int {
 	if n == 1 {
@@ -610,6 +696,15 @@ func (o *outputBuffer) appendStyle(b []byte, fg, bg color.RGB, attr Attr) []byte
 	bgChanged := !o.lastValid || bg != o.lastBg || (attr&AttrBgColor) != (o.lastAttr&AttrBgColor)
 	styleAttr := attr & AttrStyle
 	attrChanged := !o.lastValid || styleAttr != o.lastAttr&AttrStyle
+	if attrChanged {
+		// The pen's styles are as they show: an underline's shape with one alone,
+		// and where the mode sends one
+		if attr&AttrUnderline == 0 || o.colorMode == ColorMode16 || o.colorMode == ColorModeNone {
+			attr &^= AttrUnderlineShape
+		}
+		styleAttr = attr & AttrStyle
+		attrChanged = !o.lastValid || styleAttr != o.lastAttr&AttrStyle
+	}
 	// A text console's bright colors (90-97) set bold, which only a reset
 	// clears: 16 colors restate the whole style from one
 	if o.colorMode == ColorMode16 && (fgChanged || bgChanged) {
@@ -636,9 +731,9 @@ func (o *outputBuffer) appendStyle(b []byte, fg, bg color.RGB, attr Attr) []byte
 		}
 		if !delta {
 			b = append(b, '0')
-			for _, a := range attrCodes {
-				if styleAttr&a.bit != 0 {
-					b = append(b, ';', a.code)
+			for _, a := range &attrCodes {
+				if styleAttr&a.mask == a.is {
+					b = a.append(append(b, ';'))
 				}
 			}
 			b = o.appendColor(o.appendColor(b, fg, attr, 30, true), bg, attr, 40, true)
@@ -654,9 +749,10 @@ func (o *outputBuffer) appendStyle(b []byte, fg, bg color.RGB, attr Attr) []byte
 
 // appendDelta appends the SGR parameters taking the pen's attributes to attr's, and
 // reports whether they are shorter than a reset with both colors, else appends
-// nothing: 22 for bold and dim off, the one kept put back, 23, 24, 25 and 27, those
-// turned on, and the colors that changed. A palette foreground below 8 is restated
-// as bold comes on, since appendColor writes it apart under bold.
+// nothing: 22 for bold and dim off, the one kept put back, 23 to 29 for the others
+// turned off, those turned on, an underline in a new shape among them, and the
+// colors that changed. A palette foreground below 8 is restated as bold comes on,
+// since appendColor writes it apart under bold.
 func (o *outputBuffer) appendDelta(b []byte, fg, bg color.RGB, attr Attr, fgChanged, bgChanged bool) ([]byte, bool) {
 	now, last := attr&AttrStyle, o.lastAttr&AttrStyle
 	off, on := last&^now, now&^last
@@ -665,22 +761,29 @@ func (o *outputBuffer) appendDelta(b []byte, fg, bg color.RGB, attr Attr, fgChan
 		b = append(b, "22;"...)
 		on |= now & (AttrBold | AttrDim)
 	}
-	for _, a := range offCodes {
+	if (now^last)&AttrUnderlineShape != 0 {
+		on |= now & AttrUnderline
+	}
+	for _, a := range &offCodes {
 		if off&a.bit != 0 {
 			b = append(b, a.code...)
 		}
 	}
-	for _, a := range attrCodes {
-		if on&a.bit != 0 {
-			b = append(b, a.code, ';')
+	for _, a := range &attrCodes {
+		if on&a.mask != 0 && now&a.mask == a.is {
+			b = append(a.append(b), ';')
 		}
 	}
 	b = b[:len(b)-1]
 	if on&AttrBold != 0 && attr&AttrFgColor == AttrFg256 && fg.R < 8 {
 		fgChanged = true
 	}
-	// The colors that changed go in both; those that did not, in the reset alone
-	delta, reset := len(b)-at, 1+2*bits.OnesCount(uint(now))
+	// The colors that changed go in both; those that did not, in the reset alone,
+	// which names each style, an underline's shape after it
+	delta, reset := len(b)-at, 1+2*bits.OnesCount(uint(now&^AttrUnderlineShape))
+	if now&AttrUnderlineShape != 0 {
+		reset += 2
+	}
 	var scratch [24]byte
 	if delta >= reset && !fgChanged {
 		reset += len(o.appendColor(scratch[:0], fg, attr, 30, true))
@@ -702,7 +805,7 @@ func (o *outputBuffer) appendDelta(b []byte, fg, bg color.RGB, attr Attr, fgChan
 
 // blankMarks are the attributes a blank cell shows; with none it shows its
 // background alone
-const blankMarks = AttrUnderline | AttrReverse
+const blankMarks = AttrUnderline | AttrReverse | AttrStrikethrough
 
 // blank reports whether c draws its background alone: a space or no rune, and
 // no attribute that marks a blank
@@ -736,18 +839,37 @@ func (o *outputBuffer) reduced(c color.RGB) color.RGB {
 	return color.RGB{R: color.RGBTo256(c)}
 }
 
-// attrCodes pairs each style bit with its SGR parameter, in emission order
-var attrCodes = [...]struct {
-	bit  Attr
-	code byte
-}{{AttrBold, '1'}, {AttrDim, '2'}, {AttrItalic, '3'}, {AttrUnderline, '4'}, {AttrBlink, '5'}, {AttrReverse, '7'}}
+// attrCodes pairs each style, the bits of mask holding is, with its SGR parameter
+// and sub-parameter, in emission order: an underline's shapes are one each
+var attrCodes = [...]attrCode{
+	{AttrBold, AttrBold, '1', 0}, {AttrDim, AttrDim, '2', 0}, {AttrItalic, AttrItalic, '3', 0},
+	{underline, AttrUnderline, '4', 0}, {underline, AttrUnderlineDouble, '4', '2'},
+	{underline, AttrUnderlineCurly, '4', '3'}, {underline, AttrUnderlineDotted, '4', '4'},
+	{AttrBlink, AttrBlink, '5', 0}, {AttrReverse, AttrReverse, '7', 0}, {AttrStrikethrough, AttrStrikethrough, '9', 0},
+}
+
+// underline masks an underline and its shape
+const underline = AttrUnderline | AttrUnderlineShape
+
+type attrCode struct {
+	mask, is  Attr
+	code, sub byte
+}
+
+// append appends a's parameter, and its sub-parameter where it has one
+func (a attrCode) append(b []byte) []byte {
+	if b = append(b, a.code); a.sub != 0 {
+		b = append(b, ':', a.sub)
+	}
+	return b
+}
 
 // offCodes pairs each style bit but bold and dim, which 22 turns off together,
-// with the SGR parameter that turns it off
+// with the SGR parameter that turns it off, an underline in any shape
 var offCodes = [...]struct {
 	bit  Attr
 	code string
-}{{AttrItalic, "23;"}, {AttrUnderline, "24;"}, {AttrBlink, "25;"}, {AttrReverse, "27;"}}
+}{{AttrItalic, "23;"}, {AttrUnderline, "24;"}, {AttrBlink, "25;"}, {AttrReverse, "27;"}, {AttrStrikethrough, "29;"}}
 
 // appendColor appends one color's SGR parameters, after a ';' when sep, for
 // base 30 (foreground) or 40 (background), as attr says to read it: the
@@ -813,6 +935,7 @@ func (o *outputBuffer) cleared(bg color.RGB, attr Attr) {
 	for i := range o.front {
 		o.front[i] = Cell{Rune: ' ', Bg: bg, Attrs: attr & AttrBgColor}
 	}
+	clear(o.wide)
 }
 
 func (o *outputBuffer) invalidateCursor() {

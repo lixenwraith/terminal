@@ -77,8 +77,9 @@ bits!(Modifier, KeySource, MouseMode, Attr);
 
 include!("consts.rs");
 
-/// One glyph in one column, as the Go package's terminal.Cell; with
-/// `Attr::FG256` or `Attr::BG256` the color's first byte is a palette index
+/// One glyph in one column, or under `Attr::WIDE` a wide rune in this one and
+/// the next, an `Attr::SPACER` with no rune, as the Go package's terminal.Cell;
+/// with `Attr::FG256` or `Attr::BG256` the color's first byte is a palette index
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Cell {
