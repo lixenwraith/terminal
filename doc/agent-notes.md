@@ -372,6 +372,25 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   noise. The loop moved into a function of its own cost `sparse` 4.6 %, a call
   for each of its many short segments. Compare a change there with
   `render-eval/encvar.sh` and termbench, twelve rounds or more.
+- A value `span`'s non-ASCII path still needs after a call is spilled before the
+  ASCII test, a store each ASCII cell: an inlined `utf8.AppendRune` there carries
+  a `growslice` that needs the rune, as a read of the cell after `CellRune` needs
+  its index. Hand the rune to the call and branch on what it returns. `go tool
+  objdump -s 'outputBuffer\)\.span$'` of an eval test binary shows the store
+  beside `CMPL R9, $0x5f`, the ASCII test.
+- A test on `appendStyle`'s colors-only path, two instructions a call, cost 256
+  colors 2 to 4.5 % in time and truecolor nothing, as its registers moved around
+  the `reduced` calls: an attribute change goes to `appendAttrs`, off that path.
+  Instruction counts missed it; termbench's rows in 256 colors caught it. A loop
+  over a table of every style costs each change a pass of its rows, sparse 2 %
+  for one more: `appendDelta` walks the bits that changed (`m &= m - 1`).
+- `callgrind_annotate --auto=yes <file>.cg output.go` gives each line's count of
+  an `irbench.sh` run, which tells a branch's cost from a spill's. A change
+  elsewhere can add alignment NOPs to a function that did not change (`CellRune`,
+  two a call), and `range` over an array copies it to the stack (`range &table`).
+- A row's `o.wide`, set where it may hold a wide rune, only lets `widen` run: kept
+  too long it marks nothing in a row with no pair, so a mutant that clears it
+  less changes no byte and survives by design.
 - A fixture of symmetric glyphs passes a mirrored drawer: draw one that is not.
 - `vt`, the screen fuzz's terminal, draws no color brighter under bold, so a
   palette foreground under 8 left as `3N` as bold comes on passes the fuzz: a
