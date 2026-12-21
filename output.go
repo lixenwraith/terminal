@@ -694,52 +694,61 @@ func (o *outputBuffer) appendStyle(b []byte, fg, bg color.RGB, attr Attr) []byte
 	}
 	fgChanged := !o.lastValid || fg != o.lastFg || (attr&AttrFgColor) != (o.lastAttr&AttrFgColor)
 	bgChanged := !o.lastValid || bg != o.lastBg || (attr&AttrBgColor) != (o.lastAttr&AttrBgColor)
-	styleAttr := attr & AttrStyle
-	attrChanged := !o.lastValid || styleAttr != o.lastAttr&AttrStyle
-	if attrChanged {
-		// The pen's styles are as they show: an underline's shape with one alone,
-		// and where the mode sends one
-		if attr&AttrUnderline == 0 || o.colorMode == ColorMode16 || o.colorMode == ColorModeNone {
-			attr &^= AttrUnderlineShape
-		}
-		styleAttr = attr & AttrStyle
-		attrChanged = !o.lastValid || styleAttr != o.lastAttr&AttrStyle
-	}
+	attrChanged := !o.lastValid || attr&AttrStyle != o.lastAttr&AttrStyle
 	// A text console's bright colors (90-97) set bold, which only a reset
 	// clears: 16 colors restate the whole style from one
 	if o.colorMode == ColorMode16 && (fgChanged || bgChanged) {
 		attrChanged = true
 	}
-
-	if !fgChanged && !bgChanged && !attrChanged {
+	if attrChanged {
+		return o.appendAttrs(b, fg, bg, attr, fgChanged, bgChanged)
+	}
+	if !fgChanged && !bgChanged {
 		return b
 	}
 
 	b = append(b, csi...)
-	if !attrChanged {
-		if fgChanged {
-			b = o.appendColor(b, fg, attr, 30, false)
-		}
-		if bgChanged {
-			b = o.appendColor(b, bg, attr, 40, fgChanged)
-		}
-	} else {
-		// From the pen where that is shorter, else from a reset with both colors
-		delta := false
-		if o.lastValid && o.colorMode != ColorMode16 {
-			b, delta = o.appendDelta(b, fg, bg, attr, fgChanged, bgChanged)
-		}
-		if !delta {
-			b = append(b, '0')
-			for _, a := range &attrCodes {
-				if styleAttr&a.mask == a.is {
-					b = a.append(append(b, ';'))
-				}
-			}
-			b = o.appendColor(o.appendColor(b, fg, attr, 30, true), bg, attr, 40, true)
-		}
+	if fgChanged {
+		b = o.appendColor(b, fg, attr, 30, false)
+	}
+	if bgChanged {
+		b = o.appendColor(b, bg, attr, 40, fgChanged)
+	}
+	o.lastFg = fg
+	o.lastBg = bg
+	o.lastAttr = attr
+	o.lastValid = true
+	return append(b, 'm')
+}
+
+// appendAttrs is appendStyle where the styles changed, or 16 colors restate them:
+// from the pen where that is shorter, else from a reset with both colors. The
+// pen's styles are as they show, an underline's shape with one alone and where
+// the mode sends one, so a change of a shape that does not show leaves the colors
+// to appendStyle.
+func (o *outputBuffer) appendAttrs(b []byte, fg, bg color.RGB, attr Attr, fgChanged, bgChanged bool) []byte {
+	if attr&AttrUnderline == 0 || o.colorMode == ColorMode16 || o.colorMode == ColorModeNone {
+		attr &^= AttrUnderlineShape
+	}
+	styleAttr := attr & AttrStyle
+	if o.lastValid && styleAttr == o.lastAttr&AttrStyle && (o.colorMode != ColorMode16 || !fgChanged && !bgChanged) {
+		return o.appendStyle(b, fg, bg, attr)
 	}
 
+	b = append(b, csi...)
+	delta := false
+	if o.lastValid && o.colorMode != ColorMode16 {
+		b, delta = o.appendDelta(b, fg, bg, attr, fgChanged, bgChanged)
+	}
+	if !delta {
+		b = append(b, '0')
+		for _, a := range &attrCodes {
+			if styleAttr&a.mask == a.is {
+				b = a.append(append(b, ';'))
+			}
+		}
+		b = o.appendColor(o.appendColor(b, fg, attr, 30, true), bg, attr, 40, true)
+	}
 	o.lastFg = fg
 	o.lastBg = bg
 	o.lastAttr = attr
