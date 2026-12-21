@@ -2,9 +2,14 @@ package terminal
 
 import (
 	"encoding/binary"
+	"fmt"
+	"os"
+	"regexp"
 	"slices"
+	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/lixenwraith/color"
 )
@@ -151,5 +156,64 @@ func TestARuneFrameCarriesEachCellAsADrawerPaintsIt(t *testing.T) {
 	want = slices.Concat([]uint32{66, 1, 2}, want[7:11], []uint32{65}, want[20:])
 	if got := words(RuneFrame(nil, wide, 66, 1, []uint64{1 << 1, 1 << 1})); !slices.Equal(got, want) {
 		t.Fatalf("a frame of cells 1 and 65 is %#x, want %#x", got, want)
+	}
+}
+
+// pageTables is the block of web/frame.js written from this package: the code
+// points a cell draws as a space and as U+FFFD, a range its first and last, the
+// palette, and the attributes and colors CellColors reads
+func pageTables() string {
+	var b strings.Builder
+	b.WriteString("/* BEGIN GENERATED: go test -run TestThePagesEncoderIsWrittenFromGo -update; do not edit */\n")
+	ranges := func(name string, as rune) {
+		fmt.Fprintf(&b, "    const %s = [", name)
+		for r, n := rune(0), 0; r <= unicode.MaxRune; r++ {
+			if r == as || CellRune(r) != as {
+				continue
+			}
+			first := r
+			for r < unicode.MaxRune && r+1 != as && CellRune(r+1) == as {
+				r++
+			}
+			if n%6 == 0 {
+				b.WriteString("\n       ")
+			}
+			fmt.Fprintf(&b, " 0x%x, 0x%x,", first, r)
+			n++
+		}
+		b.WriteString("\n    ];\n")
+	}
+	ranges("SPACE", ' ')
+	ranges("REPLACED", unicode.ReplacementChar)
+	rgb := func(c color.RGB) uint32 { return uint32(c.R)<<16 | uint32(c.G)<<8 | uint32(c.B) }
+	b.WriteString("    const XTERM =")
+	for i := range 256 {
+		if i%16 == 0 {
+			b.WriteString(map[bool]string{true: "\n        '", false: "' +\n        '"}[i == 0])
+		}
+		fmt.Fprintf(&b, "%06x", rgb(color.Xterm256(uint8(i))))
+	}
+	fmt.Fprintf(&b, "';\n    const ATTR_DIM = %#x, ATTR_REVERSE = %#x, ATTR_FG256 = %#x, ATTR_BG256 = %#x,\n"+
+		"        ATTR_FG_DEFAULT = %#x, ATTR_BG_DEFAULT = %#x, DEFAULT_FG = %#x, DEFAULT_BG = %#x;\n",
+		AttrDim, AttrReverse, AttrFg256, AttrBg256, AttrFgDefault, AttrBgDefault, rgb(defaultFg), rgb(defaultBg))
+	b.WriteString("    /* END GENERATED */")
+	return b.String()
+}
+
+// web/frame.js, which encodes where no Go runs, holds this package's tables as
+// they are: -update writes them
+func TestThePagesEncoderIsWrittenFromGo(t *testing.T) {
+	src, err := os.ReadFile("web/frame.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := regexp.MustCompile(`(?s)/\* BEGIN GENERATED.*?/\* END GENERATED \*/`).ReplaceAllLiteralString(string(src), pageTables())
+	switch {
+	case *update:
+		if err := os.WriteFile("web/frame.js", []byte(want), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	case string(src) != want:
+		t.Fatal("web/frame.js is not what the package makes it: run go test -run TestThePagesEncoderIsWrittenFromGo -update")
 	}
 }

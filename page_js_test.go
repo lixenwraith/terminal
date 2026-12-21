@@ -3,10 +3,19 @@
 package terminal
 
 import (
+	"bytes"
+	"encoding/binary"
+	"math/rand/v2"
+	"os"
 	"slices"
+	"strings"
 	"syscall/js"
 	"testing"
 	"time"
+	"unicode"
+	"unsafe"
+
+	"github.com/lixenwraith/color"
 )
 
 // pageWorker defines the bridge as a page's worker does, over a page that answers
@@ -130,5 +139,154 @@ func TestNewsInitOpensThePageAndFailsWhereNoneIs(t *testing.T) {
 	defer term.Fini()
 	if cols, rows := term.Size(); cols != 100 || rows != 30 || term.ColorMode() != ColorModeTrueColor {
 		t.Fatalf("the page is %dx%d in %v", cols, rows, term.ColorMode())
+	}
+}
+
+// TestThePagesEncoderEncodesAsGoDoes: web/frame.js, the encoder of a page that
+// runs no Go, draws each code point as CellRune does and gives the frames Frames
+// takes with RuneFrame: every cell at first and after a sync, then the cells
+// changed, and none where nothing did.
+func TestThePagesEncoderEncodesAsGoDoes(t *testing.T) {
+	src, err := os.ReadFile("web/frame.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	js.Global().Call("eval", string(src))
+	frame := js.Global().Get("TerminalFrame")
+	t.Cleanup(func() { js.Global().Delete("TerminalFrame") })
+	array := func(b []byte) js.Value {
+		a := js.Global().Get("Uint8Array").New(len(b))
+		js.CopyBytesToJS(a, b)
+		return a
+	}
+
+	drawn := make([]byte, 4*(unicode.MaxRune+2))
+	for r := rune(0); r <= unicode.MaxRune+1; r++ {
+		binary.LittleEndian.PutUint32(drawn[4*r:], uint32(CellRune(r)))
+	}
+	differs := js.Global().Call("eval", `(function(frame, drawn) {
+		const want = new Uint32Array(drawn.buffer);
+		for (let r = 0; r < want.length; r++) if (frame.cellRune(r) !== want[r]) return r;
+		return frame.cellRune(0xffffffff) === 0x20 ? -1 : 0xffffffff;
+	})`)
+	if r := differs.Invoke(frame, array(drawn)).Int(); r >= 0 {
+		t.Fatalf("the page draws %U as %U, a cell as %U", r, frame.Call("cellRune", r).Int(), CellRune(rune(r)))
+	}
+
+	const cols, rows = 9, 5
+	rng := rand.New(rand.NewPCG(1, 2))
+	runes := []rune{'a', 'é', '─', ' ', 0, 0x301, '一', 0x1f600, 0x1b, 0xd800, -1}
+	mutate := func(cells []Cell, n int) {
+		for range n {
+			v := rng.Uint64()
+			cells[rng.IntN(len(cells))] = Cell{Rune: runes[rng.IntN(len(runes))],
+				Fg: color.RGB{R: uint8(v), G: uint8(v >> 8), B: uint8(v >> 16)},
+				Bg: color.RGB{R: uint8(v >> 24), G: uint8(v >> 32), B: uint8(v >> 40)}, Attrs: Attr(v>>48) &^ (1 << 15)}
+		}
+	}
+	enc := frame.Call("encoder")
+	take := func(cells []Cell) []byte {
+		raw := unsafe.Slice((*byte)(unsafe.Pointer(unsafe.SliceData(cells))), len(cells)*int(unsafe.Sizeof(Cell{})))
+		got := enc.Call("encode", array(raw), cols, rows)
+		if got.IsNull() {
+			return nil
+		}
+		out := make([]byte, got.Get("byteLength").Int())
+		js.CopyBytesToGo(out, got)
+		return out
+	}
+	next, shown := make([]Cell, cols*rows), make([]Cell, cols*rows)
+	for round := range 24 {
+		var want []byte
+		switch mutate(next, round); {
+		case round == 0 || round == 12: // the first frame, and the one after a sync
+			want = RuneFrame(nil, next, cols, rows, nil)
+		case !slices.Equal(next, shown):
+			want = RuneFrame(nil, next, cols, rows, ChangedCells(nil, next, shown))
+		}
+		if got := take(next); !bytes.Equal(got, want) {
+			t.Fatalf("round %d: the page encodes\n%x, Go\n%x", round, got, want)
+		}
+		if copy(shown, next); round == 11 {
+			enc.Call("sync")
+		}
+	}
+}
+
+// scriptedPage is a page with no browser under it, what page.js touches of one
+// standing still: it opens with a program of its own script that draws "Hi" on
+// a background in row 1 through frame.js, and answers what came of it
+const scriptedPage = `(async function() {
+	const noop = function() {}, painted = [];
+	function context() {
+		return new Proxy({}, {
+			get(t, k) {
+				if (k === 'measureText') return () => ({ width: 8, fontBoundingBoxAscent: 12, fontBoundingBoxDescent: 4 });
+				if (k === 'fillRect') return (x, y, w, h) => painted.push([t.fillStyle, x, y, w, h].join(' '));
+				return k in t ? t[k] : noop;
+			},
+			set(t, k, v) { t[k] = v; return true; },
+		});
+	}
+	function element(w, h) {
+		let ctx;
+		return { clientWidth: w, clientHeight: h, addEventListener: noop, setAttribute: noop, focus: noop,
+			getBoundingClientRect: () => ({ left: 0, top: 0 }), getContext: kind => kind === '2d' ? ctx ||= context() : null };
+	}
+	const had = ['window', 'matchMedia', 'devicePixelRatio', 'addEventListener', 'ResizeObserver', 'document']
+		.map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)]);
+	Object.assign(globalThis, { window: globalThis, devicePixelRatio: 1, addEventListener: noop,
+		matchMedia: () => ({ matches: false, addEventListener: noop, removeEventListener: noop }),
+		ResizeObserver: function() { this.observe = noop; },
+		document: { createElement: () => element(0, 0), addEventListener: noop, documentElement: element(640, 384) } });
+	try {
+		PAGE; FRAME;
+		const events = [];
+		let surface;
+		const page = TerminalPage.open({ container: element(640, 384), canvas: element(640, 384), input: element(0, 0),
+			program: ev => events.push(ev), extend: s => { surface = s; return { frame: noop, fit: noop }; } });
+		await null;
+		const { cols, rows } = events[0], cells = new DataView(new ArrayBuffer(cols * rows * 12));
+		for (const [i, ch] of ['H', 'i'].entries()) {
+			cells.setUint32((cols + 2 + i) * 12, ch.codePointAt(0), true);
+			cells.setUint8((cols + 2 + i) * 12 + 7, 0x10);
+		}
+		const encoder = TerminalFrame.encoder();
+		page.post({ type: 'frame', data: encoder.encode(cells.buffer, cols, rows) });
+		return JSON.stringify({ events: events, running: page.running, text: surface.text(cols + 2) + surface.text(cols + 3),
+			again: encoder.encode(cells.buffer, cols, rows), painted: painted.filter(p => p.startsWith('rgb(16,0,0)')) });
+	} finally {
+		for (const [name, was] of had) was ? Object.defineProperty(globalThis, name, was) : delete globalThis[name];
+		delete globalThis.TerminalPage;
+		delete globalThis.TerminalFrame;
+	}
+})()`
+
+// TestAPageDrawsTheFramesItsOwnScriptEncodes: a page opened with a program of
+// its own script and no Go tells it the grid once open has returned, draws the
+// frame frame.js encoded of its cells, each in its cell, and answers it drawn.
+func TestAPageDrawsTheFramesItsOwnScriptEncodes(t *testing.T) {
+	src := scriptedPage
+	for mark, file := range map[string]string{"PAGE;": "web/page.js", "FRAME;": "web/frame.js"} {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		src = strings.Replace(src, mark, string(b), 1)
+	}
+	done := make(chan string, 1)
+	settle := js.FuncOf(func(_ js.Value, args []js.Value) any {
+		if args[0].Type() != js.TypeString {
+			args[0] = js.Global().Call("String", args[0])
+		}
+		done <- args[0].String()
+		return nil
+	})
+	defer settle.Release()
+	js.Global().Call("eval", src).Call("then", settle, settle)
+	const want = `{"events":[{"type":"resize","cols":80,"rows":24},{"type":"drawn"}],"running":true,"text":"Hi",` +
+		`"again":null,"painted":["rgb(16,0,0) 16 16 8 16","rgb(16,0,0) 24 16 8 16"]}`
+	if got := <-done; got != want {
+		t.Fatalf("the page answered\n%s, want\n%s", got, want)
 	}
 }

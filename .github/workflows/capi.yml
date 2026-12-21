@@ -1,10 +1,12 @@
 name: C ABI
 
-# liblxt, its headers and the Rust crates over it, for every push to main and every
-# pull request; a v* tag drafts a release of the archives, which a person
-# publishes. capi/release.sh does the work: tiers 1 and 2 are tested on their own
-# system, the Rust crates against the archive packed; tier 3 is tested where a
-# runner runs it and built alone where none does (capi/README.md lists them).
+# liblxt, its headers and the Rust crates and the Python and JavaScript packages
+# over it, for every push to main and every pull request; a v* tag drafts a release
+# of the archives, the wheels and the npm packages, which a person publishes.
+# capi/release.sh does the work: tiers 1 and 2 are tested on their own system, the
+# Rust crates against the archive packed; tier 3 is tested where a runner runs it
+# and built alone where none does (capi/README.md lists them). capi/packages.sh
+# packs and tests the wheel and the npm packages of each tier-1 system.
 on:
   push:
     branches: [main]
@@ -22,6 +24,9 @@ permissions: {}
 env:
   VERSION: ${{ github.ref_type == 'tag' && github.ref_name || 'dev' }}
   ZIG: '0.15.1'
+  NODE: '24.24.0'
+  BUN: '1.5.0'
+  DENO: '2.9.9'
 
 jobs:
   linux:
@@ -65,6 +70,19 @@ jobs:
           mkdir -p "$RUNNER_TEMP/lxt"
           tar -xzf dist/lxt-*.tar.gz -C "$RUNNER_TEMP/lxt"
           LXT_LIB_DIR=$(echo "$RUNNER_TEMP"/lxt/lxt-*/lib) "$HOME/.cargo/bin/cargo" test --manifest-path capi/rust/Cargo.toml
+
+      - name: Set up Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE }}
+
+      - name: Test and pack the Python and JavaScript packages
+        env:
+          PYTHON: /opt/python/cp313-cp313/bin/python
+          PIP_ALSO: numpy
+        run: |
+          npm install --global --silent "bun@$BUN" "deno@$DENO"
+          capi/packages.sh linux-${{ matrix.arch }} "${VERSION#v}"
 
       - name: Upload the archive
         uses: actions/upload-artifact@v6
@@ -110,6 +128,18 @@ jobs:
           mkdir -p "$RUNNER_TEMP/lxt"
           tar -xzf dist/lxt-*.tar.gz -C "$RUNNER_TEMP/lxt"
           LXT_LIB_DIR=$(echo "$RUNNER_TEMP"/lxt/lxt-*/lib) cargo test --manifest-path capi/rust/Cargo.toml
+
+      - name: Set up Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE }}
+
+      - name: Test and pack the Python and JavaScript packages
+        env:
+          PIP_ALSO: numpy
+        run: |
+          npm install --global --silent "bun@$BUN" "deno@$DENO"
+          capi/packages.sh darwin-${{ matrix.arch }} "${VERSION#v}"
 
       - name: Upload the archive
         uses: actions/upload-artifact@v6
@@ -164,6 +194,27 @@ jobs:
           lib=$(echo "$(cygpath -u "$RUNNER_TEMP")"/lxt/lxt-*/lib)
           export PATH="$lib:$PATH"
           LXT_LIB_DIR=$(cygpath -w "$lib") cargo test --manifest-path capi/rust/Cargo.toml
+
+      - name: Set up Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE }}
+
+      # Node for Windows comes without its headers; MinGW links the addon against
+      # an import library of the calls it makes
+      - name: Test and pack the Python and JavaScript packages
+        env:
+          PYTHON: python
+          PIP_ALSO: numpy
+        run: |
+          set -euo pipefail
+          temp=$(cygpath -u "$RUNNER_TEMP") # tar takes a drive's colon for a host's
+          curl -fsSL -o "$temp/headers.tar.gz" "https://nodejs.org/dist/v$NODE/node-v$NODE-headers.tar.gz"
+          echo "5e9405ddbc35b4272cea7c6a45065eb446d88793dc0a4ff8756a91af82c472a5  $temp/headers.tar.gz" | sha256sum -c -
+          tar -xzf "$temp/headers.tar.gz" -C "$temp"
+          export NODE_HEADERS="$(cygpath -m "$RUNNER_TEMP")/node-v$NODE/include/node"
+          npm install --global --silent "bun@$BUN" "deno@$DENO"
+          capi/packages.sh windows-amd64 "${VERSION#v}"
 
       - name: Upload the archive
         uses: actions/upload-artifact@v6
@@ -377,7 +428,7 @@ jobs:
           release: '15.1'
           envs: VERSION
           usesh: true
-          prepare: pkg install -y go rust
+          prepare: pkg install -y go rust python3 node npm deno
           run: |
             set -eu
             export GOTOOLCHAIN=auto
@@ -385,6 +436,10 @@ jobs:
             mkdir -p /tmp/lxt
             tar -xzf dist/lxt-*.tar.gz -C /tmp/lxt
             LXT_LIB_DIR=$(echo /tmp/lxt/lxt-*/lib) cargo test --manifest-path capi/rust/Cargo.toml
+            # cffi and pip as the system packages them, for its own python3; Bun has no FreeBSD
+            py=$(python3 -c 'import sys; print("py%d%d" % sys.version_info[:2])')
+            pkg install -y "$py-cffi" "$py-pip"
+            VENV='--system-site-packages --without-pip' RUNTIMES='node deno' capi/packages.sh freebsd-amd64 "${VERSION#v}"
 
       - name: Upload the archive
         uses: actions/upload-artifact@v6
@@ -410,7 +465,7 @@ jobs:
           path: dist
 
       - name: Sum the archives
-        run: cd dist && sha256sum lxt-* >SHA256SUMS
+        run: cd dist && sha256sum lxt-* liblxt-* lixenwraith-* >SHA256SUMS
 
       # A tag that already has a release gets the archives added to it, as it is
       - name: Draft the tagged release
@@ -426,6 +481,6 @@ jobs:
           fi
           flags=(--draft --verify-tag)
           case $GITHUB_REF_NAME in *-*) flags+=(--prerelease) ;; esac
-          notes="Built from ${GITHUB_SHA}. Each lxt archive is liblxt, the module's C ABI, for one system: include/ holds lxt.h and lxt.hpp, lib/ the shared library and the static archive (with lxt.lib on Windows), LICENSES/ what they carry. The Linux ones need glibc 2.28 or later. capi/README.md has the contract; SHA256SUMS covers every archive."
+          notes="Built from ${GITHUB_SHA}. Each lxt archive is liblxt, the module's C ABI, for one system: include/ holds lxt.h and lxt.hpp, lib/ the shared library and the static archive (with lxt.lib on Windows), LICENSES/ what they carry. The Linux ones need glibc 2.28 or later. Each wheel and each npm package of one system holds that system's shared library, for Python and for Node, Bun and Deno. capi/README.md has the contract; SHA256SUMS covers every file."
           gh release create "$GITHUB_REF_NAME" dist/* "${flags[@]}" \
             --title "terminal $GITHUB_REF_NAME" --notes "$notes"

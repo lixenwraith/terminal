@@ -8,7 +8,7 @@ use core::ffi::{c_char, c_int, c_void};
 use core::marker::{PhantomData, PhantomPinned};
 
 pub const LXT_ABI_MAJOR: u32 = 1;
-pub const LXT_ABI_MINOR: u32 = 0;
+pub const LXT_ABI_MINOR: u32 = 1;
 
 pub const LXT_OK: c_int = 0;
 pub const LXT_EFAIL: c_int = -1;
@@ -18,6 +18,8 @@ pub const LXT_EFORK: c_int = -3;
 pub const LXT_FLAG_LOST: u8 = 1;
 pub const LXT_FLAG_FOCUSED: u8 = 2;
 pub const LXT_FLAG_TOUCH: u8 = 4;
+
+pub const LXT_KEEP_BG: u32 = 0x10000;
 
 include!("consts.rs");
 
@@ -59,6 +61,18 @@ pub struct lxt_event {
     pub text: *const c_char,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct lxt_region {
+    pub cells: *mut lxt_cell,
+    pub cols: i32,
+    pub rows: i32,
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
 pub type lxt_resize_fn = Option<unsafe extern "C" fn(ctx: *mut c_void, cols: c_int, rows: c_int)>;
 
 extern "C" {
@@ -97,6 +111,17 @@ extern "C" {
     pub fn lxt_set_key_report(t: *mut lxt_terminal, report: c_int, allow: c_int) -> c_int;
     pub fn lxt_suspend(t: *mut lxt_terminal) -> c_int;
     pub fn lxt_cell_rune(r: i32) -> i32;
+    pub fn lxt_text(
+        r: *const lxt_region,
+        x: c_int,
+        y: c_int,
+        s: *const c_char,
+        len: c_int,
+        fg: u32,
+        bg: u32,
+        attrs: u32,
+    ) -> c_int;
+    pub fn lxt_fill(r: *const lxt_region, fg: u32, bg: u32, attrs: u32) -> c_int;
     pub fn lxt_emergency_reset();
 }
 

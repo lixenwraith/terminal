@@ -11,7 +11,7 @@ extern "C" {
 
 /* The ABI this header describes; lxt_abi() returns the library's */
 #define LXT_ABI_MAJOR 1
-#define LXT_ABI_MINOR 0
+#define LXT_ABI_MINOR 1
 
 #if defined(_WIN32) && defined(LXT_BUILD)
 #define LXT_API __declspec(dllexport)
@@ -66,6 +66,17 @@ typedef struct lxt_event {
 #define LXT_FLAG_LOST 1    /* a release made for a hold whose own cannot arrive */
 #define LXT_FLAG_FOCUSED 2 /* a focus event: the screen has focus now */
 #define LXT_FLAG_TOUCH 4   /* a mouse event from a touch */
+
+/* The w by h cells at (x, y) of a frame, cells[row*cols + col] of cols by rows:
+ * what lxt_text and lxt_fill draw in, cut to the frame */
+typedef struct lxt_region {
+	lxt_cell *cells;
+	int32_t cols, rows;
+	int32_t x, y, w, h;
+} lxt_region;
+
+/* In a drawing call's attrs, past a cell's bits: the cells keep their background */
+#define LXT_KEEP_BG 0x10000
 
 /* Called on a thread of the library's as the screen's size changes */
 typedef void (*lxt_resize_fn)(void *ctx, int cols, int rows);
@@ -396,6 +407,16 @@ LXT_API int lxt_suspend(lxt_terminal *t);
 /* The rune a cell draws for r: r itself, or a space or U+FFFD in its place;
  * LXT_EFORK in a forked child */
 LXT_API int32_t lxt_cell_rune(int32_t r);
+
+/* Text draws the len bytes of UTF-8 at s from column x of r's row y, a rune a
+ * cell, cut at r's edges: in fg on bg, each 0xRRGGBB or under LXT_ATTR_FG256 and
+ * LXT_ATTR_BG256 a palette index, with attrs' style and color bits. It returns the
+ * runes of s, the columns it takes uncut. No terminal is needed, on any thread. */
+LXT_API int lxt_text(const lxt_region *r, int x, int y, const char *s, int len, uint32_t fg, uint32_t bg,
+                     uint32_t attrs);
+
+/* Fill draws a space in every cell of r, styled as lxt_text styles its runes */
+LXT_API int lxt_fill(const lxt_region *r, uint32_t fg, uint32_t bg, uint32_t attrs);
 
 /* Restores the controlling terminal from a crash path, where lxt_fini cannot run */
 LXT_API void lxt_emergency_reset(void);

@@ -26,9 +26,11 @@ sustained 60fps full-screen redraws in cell-based applications.
   `go.sum` to the root as it moves `window/`'s, and it takes no tag.
 - The last is `capi/`, liblxt, the C ABI: a cgo command in a module of its own,
   built with `-buildmode=c-shared` and `c-archive`, with the C and C++ headers and
-  the Rust crates over it (`capi/rust/`, which depend on nothing else). It
-  requires the root as `termbench/` does and takes no tag; the release workflow
-  builds it from the checkout. cgo stays out of the root.
+  the Rust crates over it (`capi/rust/`, which depend on nothing else), the
+  Python package (`capi/python/`, on cffi alone, numpy where a program has it)
+  and the JavaScript one (`capi/js/`, on nothing). It requires the root as
+  `termbench/` does and takes no tag; the release workflow builds it from the
+  checkout. cgo stays out of the root.
 
 ## Commits and PRs
 
@@ -43,8 +45,9 @@ sustained 60fps full-screen redraws in cell-based applications.
 touches, and the cross builds: `GOOS=freebsd GOARCH=amd64`,
 `GOOS=windows GOARCH=amd64` and `GOOS=js GOARCH=wasm` `go build ./...`, every
 package and command building for a browser. CI (`.github/workflows/capi.yml`)
-runs `capi/`'s tests on each system `capi/README.md` lists and nothing else: the
-gates are the check of the rest.
+runs `capi/`'s tests on each system `capi/README.md` lists and, on its tier-1
+systems, `capi/packages.sh`, the Python and JavaScript packages' tests and the
+page's of `web/frame.js`, and nothing else: the gates are the check of the rest.
 - A change to the root package runs its browser tests under Node:
   `env -i PATH="$PATH" HOME="$HOME" GOOS=js GOARCH=wasm go test
   -exec="$(go env GOROOT)/lib/wasm/go_js_wasm_exec" -run Page .`
@@ -65,6 +68,7 @@ gates are the check of the rest.
   from the Go package (`-update` rewrites them) and runs C, C++, a loader and a
   pseudo-terminal against both libraries; and in `capi/rust/` `cargo test`,
   `cargo fmt --check` and `cargo clippy --all-targets`. `capi/release.sh TARGET`
-  is what CI runs on each system.
+  is what CI runs on each system, and after it `capi/packages.sh TARGET`, which
+  a change to `capi/python/`, `capi/js/` or `web/frame.js` runs too.
 - A change to code a fuzz target reads runs that target a minute
   (`go test -run '^$' -fuzz '^FuzzChangedCells$' -fuzztime=1m`).

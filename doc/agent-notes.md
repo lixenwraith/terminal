@@ -163,6 +163,33 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   and `/root/.ccr/ca-bundle.crt` mounted as its own CA bundle (for `apk`); Docker
   Hub may answer 429 where quay.io does not. `manylinux2014_i686` runs 386 natively
   with the host's static Go mounted, `release.sh` setting `GOARCH` from the target.
+- The names: PyPI's `lxt` and npm's `lxt` are other projects' (2026-12), so the
+  wheel is `liblxt` and the npm packages are scoped. cffi keeps nothing alive for
+  a pointer stored in a struct: a `Frame` holds its `lxt_region`, a `Region` its
+  frame. `python capi/python/bench.py` imports the tree's package, which holds
+  no library: `LXT_LIBRARY` names one.
+- Node: a callback from `uv_poll` goes through `napi_make_callback`, or a
+  promise it resolves runs a loop turn late. Node for Windows ships no headers
+  and no import library: `build.sh` takes the headers of nodejs.org's tarball and
+  makes the library from a `.def` of the `napi_` calls the addon names, of
+  `node.exe`. `bun test.mjs` is `bun test`: `bun ./test.mjs`. Bun's FFI has no
+  call off the loop, Deno's `nonblocking` symbol does.
+- What `SA_ONSTACK` a runtime's handlers carry shows through a three-line C
+  function over `sigaction(sig, NULL, &sa)`, loaded by each runtime's FFI: none
+  at start, all after the library loads, none for a first listener added after.
+  Bun installs its SIGWINCH handler at the first read of `process.stdout`, over
+  Go's if `init` came first, and the library then gets no resize; Deno's chains
+  to Go's; Node has its own on a tty from its start and never reinstalls it.
+  The flood that shows the crash is a pty parent's `kill` of SIGWINCH and
+  SIGUSR2, 8 each half millisecond, at a loop that fills, writes and flushes;
+  it ends in `unexpected return pc for runtime.sigpanic`, the signal's number
+  among the stack's words.
+- A paced flush's mean moves with a few slow wakes: the benchmarks take the
+  median of 300. From C it costs what it costs a runtime, so the boundary and
+  the pacing, not an FFI, are what a frame pays over Go's own.
+- This session's machine downloads no Playwright browser, and its Wine 9.0
+  aborts in `wineboot` (`free(): invalid pointer`): the page run by its own
+  script is tested under Node against a Proxy canvas, and Windows by CI alone.
 
 ## The font bake
 

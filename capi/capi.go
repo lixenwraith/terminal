@@ -24,6 +24,7 @@ import (
 
 	"github.com/lixenwraith/color"
 	"github.com/lixenwraith/terminal"
+	"github.com/lixenwraith/terminal/tui"
 )
 
 func main() {}
@@ -572,6 +573,58 @@ func lxtgo_suspend(p C.uintptr_t) (rc C.int) {
 //export lxtgo_cell_rune
 func lxtgo_cell_rune(r C.int32_t) C.int32_t {
 	return C.int32_t(terminal.CellRune(rune(r)))
+}
+
+// region is r as tui draws in one: its cells are the caller's, entry.c having
+// checked that cols by rows of them are there
+func region(r *C.lxt_region) tui.Region {
+	var cells []terminal.Cell
+	if n := int(r.cols) * int(r.rows); n > 0 {
+		cells = unsafe.Slice((*terminal.Cell)(unsafe.Pointer(r.cells)), n)
+	}
+	return tui.NewRegion(cells, int(r.cols), int(r.x), int(r.y), int(r.w), int(r.h))
+}
+
+// style is a drawing call's colors and attrs: opaque, a zero background black,
+// unless LXT_KEEP_BG leaves each cell its own
+func style(fg, bg, attrs C.uint32_t) tui.Style {
+	a := terminal.Attr(attrs)
+	s := tui.Style{Fg: ink(fg, a&terminal.AttrFg256 != 0), Bg: ink(bg, a&terminal.AttrBg256 != 0), Attr: a}
+	if attrs&C.LXT_KEEP_BG != 0 {
+		return s.Transparent()
+	}
+	return s.Opaque()
+}
+
+// ink is a call's color as a cell holds it: 0xRRGGBB, or a palette index in R
+func ink(c C.uint32_t, palette bool) color.RGB {
+	if palette {
+		return color.RGB{R: uint8(c)}
+	}
+	return color.RGB{R: uint8(c >> 16), G: uint8(c >> 8), B: uint8(c)}
+}
+
+//export lxtgo_text
+func lxtgo_text(r *C.lxt_region, x, y C.int, s *C.char, n C.int, fg, bg, attrs C.uint32_t) (rc C.int) {
+	defer func() {
+		if recover() != nil {
+			rc = C.LXT_EFAIL
+		}
+	}()
+	text := unsafe.String((*byte)(unsafe.Pointer(s)), int(n))
+	region(r).TextStyled(int(x), int(y), text, style(fg, bg, attrs))
+	return C.int(tui.RuneLen(text))
+}
+
+//export lxtgo_fill
+func lxtgo_fill(r *C.lxt_region, fg, bg, attrs C.uint32_t) (rc C.int) {
+	defer func() {
+		if recover() != nil {
+			rc = C.LXT_EFAIL
+		}
+	}()
+	region(r).FillStyle(style(fg, bg, attrs))
+	return C.LXT_OK
 }
 
 //export lxtgo_emergency_reset

@@ -1,8 +1,8 @@
 # terminal
 
 **Highly Optimized and Extremely Fast terminal control in Go, with bindings to
-other languages (C, C++, Rust), and on most platforms (Linux, Windows, FreeBSD,
-Android, Browser WASM).**
+other languages (C, C++, Rust, Python, JavaScript), and on most platforms (Linux,
+Windows, FreeBSD, Android, Browser WASM).**
 
 Direct ANSI terminal control for Go with zero-allocation rendering. A program
 fills a grid of cells and hands it to `Flush`, which diffs it against the last
@@ -775,6 +775,7 @@ script, which draws them, rather than as a module a page calls into.
   window](#in-a-desktop-window) builds it.
 - [`capi`](capi/README.md) — liblxt, the Terminal as a C library for C, C++,
   Rust and any language with a C FFI, a frame one call over the caller's cells:
-  `lxt.h`, `lxt.hpp` for C++20 and the Rust crates, in a nested module built with
-  cgo, so the root keeps its imports. A release carries it built for Linux,
-  FreeBSD, macOS, Windows and Android.
+  `lxt.h`, `lxt.hpp` for C++20, the Rust crates, the Python package and the one
+  for Node, Bun and Deno, in a nested module built with cgo, so the root keeps
+  its imports. A release carries it built for Linux, FreeBSD, macOS, Windows
+  and Android.

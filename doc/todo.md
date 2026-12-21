@@ -28,9 +28,12 @@ Each host that draws was run without its real hardware:
   of the other byte order, a visual with red in the low byte.
 - The Android view: its tests. A strike swap under a drawer's own thread needs an
   app on a device.
+- The page run by its own script (`program`, `web/frame.js`): under Node alone,
+  against a canvas that records its calls. Not run: a browser.
 
 Closes with one run of `cmd/example-tui`'s page in Safari and on a phone, its
-`extra.js` menu and copy tried on Windows and macOS, and of a program in the
+`extra.js` menu and copy tried on Windows and macOS, a page drawing `frame.js`'s
+frames in a browser, and of a program in the
 window on a desktop with a GPU and on FreeBSD, zoomed across the strikes, and
 over `ssh -X` from a machine with no GPU; what a run finds becomes its own item.
 
@@ -46,30 +49,31 @@ the names `keynames.go` holds; `lxt.hpp` leaves `lxt_emergency_reset` and
 `lxt_key_name` (or the names in the generated block), the two calls in
 `lxt.hpp`, and the paste's bytes as sent in Rust, at the next minor.
 
-## Python and JavaScript packages
+## The wheels and the npm packages reach no registry
 
-- Priority: P1
-- Affected files: `capi/` (calls for text and fill), `web/`, packages beside
-  `capi/rust/`
+- Priority: P2
+- Affected files: `.github/workflows/capi.yml`, `capi/python/wheel.py`,
+  `capi/js/package.json`, `web/package.json`
 
-The shared library loads in Python and Node as it is; each runtime owes its own:
+A release drafts them beside the archives and publishes none: `liblxt` for PyPI,
+which takes no FreeBSD wheel, and `@lixenwraith/lxt`, its package of each system
+and `@lixenwraith/terminal-page` for npm, none of whose names is held yet.
+Closes with the names held and the release workflow publishing each.
 
-- Python: a cffi ABI-mode module, wheels `py3-none-<platform>` from the release
-  archives, a frame as a numpy-optional view of the 12-byte cell, asyncio through
-  `lxt_ready`; a finalizer that takes a forked child's `LXT_EFORK` as nothing to
-  finish, and Ctrl+C a key, not `KeyboardInterrupt`.
-- Node: an N-API addon prebuilt per platform under `optionalDependencies`, events
-  through `uv_poll` on `lxt_ready`, never a blocking poll on the loop; libuv's and
-  V8's signal handlers lack `SA_ONSTACK`, which 30,000 SIGWINCH did not turn into
-  a crash under Bun. Bun's `bun:ffi` and Deno's `Deno.dlopen` load it as it is.
-- Both: calls that write text and fill a region of the caller's cells
-  (`tui.Region`), since a cell written from an interpreter costs more than the
-  frame.
-- A browser: no liblxt, the drawer being JavaScript already: `web/page.js` as a
-  package with a `RuneFrame` encoder in JavaScript, for a page that runs no Go.
+## A signal listener added late runs on Go's stacks
 
-Closes with a wheel and an addon for each tier-1 target, each drawing and closing
-a session from its event loop, and the page package drawing a frame it encoded.
+- Priority: P2
+- Affected files: `capi/entry.c`, `capi/js/`, `capi/README.md`
+
+Node, Bun and Deno install signal handlers without `SA_ONSTACK`, which Go gives
+only to those it finds as the library loads. The JavaScript packages load it at
+their first call, so a listener added before a `Terminal` is made is safe; the
+first listener of a signal added after is not: 320 to 27,264 of 30,000 SIGWINCH
+and SIGUSR2 at a program drawing frames ended each runtime, in eleven runs of
+eleven. A C host that installs a handler late without the flag is as exposed.
+Closes with the library keeping such a handler off a goroutine's stack whenever
+it was installed (`SA_ONSTACK` given again at `lxt_init` and at a poll, or its
+threads' masks), and that flood passed with the listeners added after `lxt_init`.
 
 ## liblxt on musl and on freebsd-arm64
 
@@ -369,7 +373,9 @@ no close event. Not run on Windows: that a console host queues its VT sequences
 as key presses, a UTF-16 unit each, and Ctrl+Space as a press with no character
 and no scan code; a size record for each resize of the alternate screen; a
 console's close as `EventClosed` inside the system's 5 seconds; Alt with the
-number pad on a host from before 2023; liblxt's DLL with `lxt_set_signals`.
+number pad on a host from before 2023; liblxt's DLL with `lxt_set_signals`; a
+session of the Python or the JavaScript package, whose tests CI runs there with
+no console.
 Closes with `go test .` run in a console and a session typed in conhost on
 Windows 10 and 11, Windows Terminal and OpenSSH's.
 

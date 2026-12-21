@@ -105,6 +105,30 @@ LXT_API int lxt_suspend(lxt_terminal *t) { CHECK(t); return lxtgo_suspend(H(t));
 
 LXT_API int32_t lxt_cell_rune(int32_t r) { return FORKED ? LXT_EFORK : lxtgo_cell_rune(r); }
 
+// drawable is whether r names cells a call may write and attrs only what it reads
+static int drawable(const lxt_region *r, uint32_t attrs) {
+	return r && r->cols >= 0 && r->rows >= 0 && (r->cols == 0 || r->rows <= INT_MAX / r->cols) &&
+	       (r->cells || !r->cols || !r->rows) &&
+	       !(attrs & ~(uint32_t)(LXT_ATTR_STYLE | LXT_ATTR_FG_COLOR | LXT_ATTR_BG_COLOR | LXT_KEEP_BG));
+}
+
+LXT_API int lxt_text(const lxt_region *r, int x, int y, const char *s, int len, uint32_t fg, uint32_t bg,
+                     uint32_t attrs) {
+	if (FORKED)
+		return LXT_EFORK;
+	if (!drawable(r, attrs) || len < 0 || (!s && len))
+		return LXT_EINVAL;
+	return lxtgo_text((lxt_region *)r, x, y, (char *)s, len, fg, bg, attrs);
+}
+
+LXT_API int lxt_fill(const lxt_region *r, uint32_t fg, uint32_t bg, uint32_t attrs) {
+	if (FORKED)
+		return LXT_EFORK;
+	if (!drawable(r, attrs))
+		return LXT_EINVAL;
+	return lxtgo_fill((lxt_region *)r, fg, bg, attrs);
+}
+
 LXT_API void lxt_emergency_reset(void) {
 	if (!FORKED)
 		lxtgo_emergency_reset();

@@ -1,0 +1,15 @@
+{
+  "name": "@lixenwraith/terminal-page",
+  "version": "0.0.0",
+  "description": "The page a program built on lixenwraith/terminal runs in, and a frame encoder for a page whose program is its own script",
+  "license": "BSD-3-Clause",
+  "repository": "github:lixenwraith/terminal",
+  "files": [
+    "page.js",
+    "extra.js",
+    "frame.js",
+    "worker.js",
+    "page.css",
+    "index.html"
+  ]
+}
