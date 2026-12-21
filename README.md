@@ -555,6 +555,24 @@ shell could continue the process: stops ignored, the process leading its
 session (run with `exec`, or as a terminal's own command), its parent gone or
 in another session; and while a console's keyboard is raw.
 
+### Sending input
+
+A program that is a terminal to another, an emulator or a multiplexer with a
+child on a pseudo-terminal, sends that child its input as a terminal would:
+
+- `AppendKey` appends a key event's bytes for the modes the child set
+  (`KeyModes`): the cursor keys' application mode, and the key protocol's flags,
+  zero for a legacy terminal's bytes. It sends nothing for what the modes
+  cannot say, a release without the protocol's event types among them.
+- `AppendMouse` appends a pointer event as `MouseEncodingSGR` or
+  `MouseEncodingX10`; which events the child asked for is the program's to
+  decide.
+- `AppendPaste` appends a paste, between the paste's marks with every end mark
+  in the text taken out, or typed, each line ended as Enter ends it; and
+  `AppendFocus` a focus report.
+
+Input parsing reads back what they append as the event sent.
+
 ### Key releases
 
 A terminal reports presses: a key held down arrives as more presses at the
