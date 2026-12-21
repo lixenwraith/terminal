@@ -6,31 +6,40 @@ import (
 	"sync"
 )
 
-// KeyReport is how much a terminal reports of each key
+// KeyReport is how much a terminal reports of each key (bitmask); zero is
+// presses, each key as a legacy terminal sends it, and a key held down repeats
+// as more presses
 type KeyReport uint8
 
 const (
-	KeyReportPresses  KeyReport = iota // presses; a key held down repeats as more presses
-	KeyReportReleases                  // presses, repeats and releases, each with its KeyAction
+	KeyReportPresses  KeyReport = 0      // presses alone
+	KeyReportReleases KeyReport = 1 << 0 // presses, repeats and releases, each with its KeyAction
+	KeyReportFull     KeyReport = 1 << 1 // each key named apart from what it types, with every modifier
 )
 
+// String returns the report's names, Presses or Releases and then Full, joined by |
 func (r KeyReport) String() string {
-	if r == KeyReportReleases {
-		return "Releases"
+	name := "Presses"
+	if r&KeyReportReleases != 0 {
+		name = "Releases"
 	}
-	return "Presses"
+	if r&KeyReportFull != 0 {
+		name += "|Full"
+	}
+	return name
 }
 
-// KeySource is where key releases come from (bitmask). SetKeyReport tries the
-// sources a game allows in the order below; a terminal with none of them
-// reports presses, as every terminal does until a game asks.
+// KeySource is where key releases and keys in full come from (bitmask).
+// SetKeyReport tries the sources a game allows in the order below; a terminal
+// with none of them reports presses, as every terminal does until a game asks,
+// and keys in full as far as its bytes say.
 type KeySource uint8
 
 const (
 	// KeySourceConsole is the kernel console's own keyboard, switched to raw
-	// keycodes while releases are asked for: the Linux console on the VT the
-	// game runs on, and FreeBSD's vt(4). Never over ssh, where the keyboard is
-	// the far terminal's.
+	// keycodes while releases or keys in full are asked for: the Linux console
+	// on the VT the game runs on, and FreeBSD's vt(4). Never over ssh, where the
+	// keyboard is the far terminal's.
 	KeySourceConsole KeySource = 1 << iota
 
 	// KeySourceProtocol is the terminal's key event protocol (CSI u with event
@@ -150,7 +159,7 @@ type HostKeys struct {
 func (k *HostKeys) Ask(report KeyReport, allow KeySource, can bool) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	k.releases = can && report == KeyReportReleases && allow&KeySourceHost != 0
+	k.releases = can && report&KeyReportReleases != 0 && allow&KeySourceHost != 0
 	answer := Event{Type: EventKeyReport}
 	if k.releases {
 		answer.Report, answer.Source = KeyReportReleases, KeySourceHost

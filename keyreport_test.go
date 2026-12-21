@@ -78,8 +78,8 @@ func TestFocusEndsHolds(t *testing.T) {
 	}
 }
 
-// A terminal with no source of releases answers every ask with presses and
-// sends the terminal nothing for it
+// A terminal with no source of releases answers every ask with presses, and an
+// ask for keys in full with them from its bytes, and sends the terminal nothing
 func TestKeyReportWithoutSourceIsPresses(t *testing.T) {
 	f := &fakeBackend{}
 	term := newTerm(f, ColorMode256)
@@ -90,10 +90,10 @@ func TestKeyReportWithoutSourceIsPresses(t *testing.T) {
 	waitFor(t, "Init's output", func() bool { return f.written() != "" })
 	before := f.written()
 
-	if err := term.SetKeyReport(KeyReportReleases+1, KeySourceProtocol); err == nil {
+	if err := term.SetKeyReport(KeyReportFull<<1, KeySourceProtocol); err == nil {
 		t.Fatal("an unknown report was taken")
 	}
-	for _, report := range []KeyReport{KeyReportReleases, KeyReportPresses} {
+	for _, report := range []KeyReport{KeyReportReleases, KeyReportPresses, KeyReportReleases | KeyReportFull, KeyReportPresses} {
 		if err := term.SetKeyReport(report, KeySourceConsole|KeySourceProtocol); err != nil {
 			t.Fatal(err)
 		}
@@ -101,7 +101,7 @@ func TestKeyReportWithoutSourceIsPresses(t *testing.T) {
 		go func() { got <- term.PollEvent() }()
 		select {
 		case ev := <-got:
-			if ev != (Event{Type: EventKeyReport, Report: KeyReportPresses}) {
+			if ev != (Event{Type: EventKeyReport, Report: report & KeyReportFull}) {
 				t.Fatalf("asked for %v: %+v", report, ev)
 			}
 		case <-time.After(2 * time.Second):

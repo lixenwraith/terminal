@@ -145,10 +145,11 @@ type Terminal interface {
 	SetSignalMode(on bool) error
 
 	// SetKeyReport asks for keys at level report and returns at once: releases
-	// come through the first source in allow the terminal has, the console before
-	// the protocol, and KeyReportPresses gives the source up. An EventKeyReport
-	// follows with what the terminal reports now, asks not yet acted on answered
-	// together by the latest; a change of source ends the holds it leaves as Lost
+	// and keys in full come through the first source in allow the terminal has,
+	// the console before the protocol, keys in full from its bytes with none,
+	// and KeyReportPresses gives the source up. An EventKeyReport follows with
+	// what the terminal reports now, asks not yet acted on answered together by
+	// the latest; a change of source ends the holds it leaves as Lost
 	SetKeyReport(report KeyReport, allow KeySource) error
 }
 
@@ -1093,7 +1094,7 @@ func (t *termImpl) closeLoop(c closer, sigs <-chan os.Signal) {
 
 // SetKeyReport hands the ask to the input reader, which answers it
 func (t *termImpl) SetKeyReport(report KeyReport, allow KeySource) error {
-	if report > KeyReportReleases {
+	if report&^(KeyReportReleases|KeyReportFull) != 0 {
 		return fmt.Errorf("terminal: unknown key report %d", report)
 	}
 	t.mu.Lock()

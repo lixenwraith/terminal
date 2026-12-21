@@ -78,7 +78,7 @@ func (r *inputReader) rawConsole() {
 		return
 	}
 	r.holds = KeyHolds{}
-	r.source, r.report = KeySourceConsole, KeyReportReleases
+	r.source = KeySourceConsole
 }
 
 // consoleRead reads raw keycodes, and ends every hold while another console

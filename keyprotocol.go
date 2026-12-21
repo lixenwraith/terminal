@@ -70,10 +70,10 @@ func backendKeySources(b Backend) KeySource {
 	return 0
 }
 
-// askKeys hands an ask to the reader; with no source, every ask comes to
-// presses at once
+// askKeys hands an ask to the reader; with no source, every ask but one for
+// keys in full comes to presses at once
 func (r *inputReader) askKeys(report KeyReport, allow KeySource) {
-	if r.sources == 0 {
+	if r.sources == 0 && report&KeyReportFull == 0 {
 		r.sendEvent(Event{Type: EventKeyReport, Report: KeyReportPresses})
 		return
 	}
@@ -133,7 +133,10 @@ func (r *inputReader) reconcile() {
 	for r.answer && r.exchange == exchangeNone {
 		switch target := r.target(); {
 		case target == r.source:
-			r.answer = false
+			r.answer, r.report = false, r.want.report
+			if r.source == 0 {
+				r.report &= KeyReportFull // a terminal's bytes say no release
+			}
 			r.sendEvent(Event{Type: EventKeyReport, Report: r.report, Source: r.source})
 		case r.source != 0:
 			r.leave()
@@ -189,7 +192,7 @@ func (r *inputReader) exchangeDone(answered bool) {
 			// Keys held across the switch were reported as presses; their next
 			// repeat starts their hold
 			r.holds = KeyHolds{}
-			r.source, r.report, r.focus = KeySourceProtocol, KeyReportReleases, true
+			r.source, r.focus = KeySourceProtocol, true
 			r.write(nil, true, true)
 		} else {
 			r.protoHas = -1
@@ -222,28 +225,14 @@ const protoNamed = 0x110000
 var tildeKeys = map[int32]Key{
 	1: KeyHome, 2: KeyInsert, 3: KeyDelete, 4: KeyEnd, 5: KeyPageUp, 6: KeyPageDown, 7: KeyHome, 8: KeyEnd,
 	11: KeyF1, 12: KeyF2, 13: KeyF3, 14: KeyF4, 15: KeyF5, 17: KeyF6, 18: KeyF7, 19: KeyF8,
-	20: KeyF9, 21: KeyF10, 23: KeyF11, 24: KeyF12,
+	20: KeyF9, 21: KeyF10, 23: KeyF11, 24: KeyF12, 29: KeyMenu, 57427: KeyKPBegin,
 }
 
 // letterKeys are the keys reported as CSI 1 ; modifiers letter
 var letterKeys = map[byte]Key{
-	'A': KeyUp, 'B': KeyDown, 'C': KeyRight, 'D': KeyLeft, 'H': KeyHome, 'F': KeyEnd,
+	'A': KeyUp, 'B': KeyDown, 'C': KeyRight, 'D': KeyLeft, 'H': KeyHome, 'F': KeyEnd, 'E': KeyKPBegin,
 	'P': KeyF1, 'Q': KeyF2, 'S': KeyF4, // F3 as CSI R would read as a cursor position report
 }
-
-// Keypad keys by protocol code: those that type a character, and those that
-// move as their main-block twins with Num Lock off
-var (
-	keypadRunes = map[int32]rune{
-		57399: '0', 57400: '1', 57401: '2', 57402: '3', 57403: '4', 57404: '5', 57405: '6', 57406: '7',
-		57407: '8', 57408: '9', 57409: '.', 57410: '/', 57411: '*', 57412: '-', 57413: '+', 57415: '=',
-		57416: ',',
-	}
-	keypadKeys = map[int32]Key{
-		57414: KeyEnter, 57417: KeyLeft, 57418: KeyRight, 57419: KeyUp, 57420: KeyDown, 57421: KeyPageUp,
-		57422: KeyPageDown, 57423: KeyHome, 57424: KeyEnd, 57425: KeyInsert, 57426: KeyDelete,
-	}
-)
 
 // keyParams are a key report's parameters: up to three fields split by ';',
 // each of subfields split by ':', an absent one -1
@@ -285,14 +274,15 @@ func parseKeyParams(p []byte) (v keyParams, ok bool) {
 // it means at the level in force. It is false for a sequence that is no key
 // report, which the legacy tables then read.
 //
-// Each press reads as the key a legacy terminal sends for it reads (Alacritty's
+// In full (KeyReportFull) a key reads as the protocol reports it. Otherwise
+// each press reads as the key a legacy terminal sends for it reads (Alacritty's
 // encoding is the reference), so a game sees the same keys with the protocol
 // on: Shift goes into the character, Ctrl with a character becomes its control
-// key, Alt stays a modifier, and Super and the locks are not reported. Keys a
+// key, Alt stays a modifier, and Super and the locks are not reported; keys a
 // legacy terminal sends nothing for (lone modifiers, media keys, F13 and up)
-// are dropped, but for a modifier pressed or let go while a mouse button is
-// held: a drag in place, as a window reports it, so a drop's copy or move can
-// follow the key before the pointer moves.
+// are dropped. At every level a modifier pressed or let go while a mouse button
+// is held is a drag in place, as a window reports it, so a drop's copy or move
+// can follow the key before the pointer moves.
 func (r *inputReader) protoKey(params []byte, final byte) bool {
 	v, ok := parseKeyParams(params)
 	if !ok {
@@ -306,6 +296,7 @@ func (r *inputReader) protoKey(params []byte, final byte) bool {
 	case 3:
 		action = KeyRelease
 	}
+	full := r.report&KeyReportFull != 0
 	ev := Event{Type: EventKey, Action: action}
 	var code uint32
 	switch final {
@@ -319,11 +310,22 @@ func (r *inputReader) protoKey(params []byte, final byte) bool {
 				text = append(text, rune(c))
 			}
 		}
-		if num >= protoLeftShift && num <= protoRightMeta {
-			if r.held != MouseBtnNone && action != KeyRepeat {
-				r.sendEvent(Event{Type: EventMouse, MouseX: r.at[0], MouseY: r.at[1], MouseBtn: r.held,
-					MouseAction: MouseActionDrag, Modifiers: keyModifiers(mods)})
+		modifier := num >= protoLeftShift && num <= protoRightMeta
+		if modifier && r.held != MouseBtnNone && action != KeyRepeat {
+			r.sendEvent(Event{Type: EventMouse, MouseX: r.at[0], MouseY: r.at[1], MouseBtn: r.held,
+				MouseAction: MouseActionDrag, Modifiers: keyModifiers(mods)})
+		}
+		if full {
+			if ev = protoFull(num, v[0][1], v[0][2], mods, text, action); ev.Key == KeyNone {
+				return true
 			}
+			if ev.Rune != 0 || ev.Key != KeyRune {
+				code = uint32(num) // text with no key behind it has no hold
+			}
+			r.sendKey(code, ev)
+			return true
+		}
+		if modifier {
 			return true
 		}
 		if !protoCodeKey(num, v[0][1], mods, text, &ev) {
@@ -341,24 +343,70 @@ func (r *inputReader) protoKey(params []byte, final byte) bool {
 				}
 			}()
 		}
+		r.sendKey(code, ev)
+		return true
 	case '~':
 		if ev.Key = tildeKeys[num]; ev.Key == KeyNone {
-			return true // F13 and up, keypad Begin: no legacy key
+			return true // F13 and up in this form: no key
 		}
-		ev.Modifiers = keyModifiers(mods)
-		code = protoNamed + uint32(ev.Key)
 	default:
 		if num > 1 {
 			return false
 		}
 		if ev.Key = letterKeys[final]; ev.Key == KeyNone {
-			return final == 'E' // keypad Begin
+			return false
 		}
-		ev.Modifiers = keyModifiers(mods)
-		code = protoNamed + uint32(ev.Key)
 	}
-	r.sendKey(code, ev)
+	switch {
+	case full:
+		ev.Modifiers, ev.Report = Modifier(mods), KeyReportFull
+	case ev.Key > KeyCtrlUnderscore:
+		return true // Menu, the keypad's Begin: no legacy key
+	default:
+		ev.Modifiers = keyModifiers(mods)
+	}
+	r.sendKey(protoNamed+uint32(ev.Key), ev)
 	return true
+}
+
+// protoFull is the key a CSI u report names, in full: KeyNone for a code that
+// names none and comes with no text
+func protoFull(num, shifted, base, mods int32, text []rune, action KeyAction) Event {
+	ev := Event{Type: EventKey, Action: action, Modifiers: Modifier(mods), Report: KeyReportFull}
+	switch k := protoKey(num); {
+	case k != KeyNone:
+		ev.Key = k
+	case num == 27:
+		ev.Key = KeyEscape
+	case num == 13:
+		ev.Key = KeyEnter
+	case num == 9:
+		ev.Key = KeyTab
+	case num == 127, num == 8:
+		ev.Key = KeyBackspace
+	default:
+		ev.Key = KeyRune
+		if c := rune(num); printable(c) && (c < 0xe000 || c > 0xf8ff) {
+			ev.Rune = c
+			if shifted > 0 && printable(rune(shifted)) {
+				ev.Shifted = rune(shifted)
+			}
+			if base > 0 && printable(rune(base)) && rune(base) != c {
+				ev.Base = rune(base)
+			}
+		}
+	}
+	switch len(text) {
+	case 0:
+	case 1:
+		ev.Text = runeText(text[0])
+	default:
+		ev.Text = string(text)
+	}
+	if ev.Key == KeyRune && ev.Rune == 0 && ev.Text == "" {
+		ev.Key = KeyNone
+	}
+	return ev
 }
 
 // protoCodeKey reads the key a CSI u report's code names into ev, as a legacy
@@ -369,52 +417,60 @@ func protoCodeKey(num, shifted, mods int32, text []rune, ev *Event) bool {
 		alt = ModAlt
 	}
 	shift, ctrl := mods&1 != 0, mods&4 != 0
-	switch {
-	case num == 27:
-		ev.Key, ev.Modifiers = KeyEscape, alt
-	case num == 13:
-		ev.Key, ev.Modifiers = KeyEnter, alt
-	case num == 9 && shift:
-		ev.Key, ev.Modifiers = KeyBacktab, ModShift|alt
-	case num == 9:
-		ev.Key, ev.Modifiers = KeyTab, alt
-	case num == 127, num == 8:
-		ev.Key, ev.Modifiers = KeyBackspace, alt
-	case keypadKeys[num] != KeyNone:
-		ev.Key = keypadKeys[num]
-		if ev.Key == KeyEnter {
-			ev.Modifiers = alt
-		} else {
-			ev.Modifiers = keyModifiers(mods)
+	ch := rune(num)
+	if k := protoKey(num); keypad(k) {
+		var twin Key
+		switch twin, ch = keypadTwin(k); twin {
+		case KeyNone:
+			return false
+		case KeyEnter:
+			ev.Key, ev.Modifiers = KeyEnter, alt
+			return true
+		case KeyRune:
+		default:
+			ev.Key, ev.Modifiers = twin, keyModifiers(mods)
+			return true
 		}
-	default:
-		ch, ok := keypadRunes[num]
-		if !ok {
-			ch = rune(num)
-		}
-		if !ok && (num >= 0xe000 && num <= 0xf8ff || !printable(ch)) {
+	} else {
+		switch {
+		case num == 27:
+			ev.Key, ev.Modifiers = KeyEscape, alt
+			return true
+		case num == 13:
+			ev.Key, ev.Modifiers = KeyEnter, alt
+			return true
+		case num == 9 && shift:
+			ev.Key, ev.Modifiers = KeyBacktab, ModShift|alt
+			return true
+		case num == 9:
+			ev.Key, ev.Modifiers = KeyTab, alt
+			return true
+		case num == 127, num == 8:
+			ev.Key, ev.Modifiers = KeyBackspace, alt
+			return true
+		case num >= 0xe000 && num <= 0xf8ff, !printable(ch):
 			return false // the protocol's own keys, and codes no key types
 		}
-		if shift && shifted > 0 {
-			ch = rune(shifted)
+	}
+	if shift && shifted > 0 {
+		ch = rune(shifted)
+	}
+	if ctrl {
+		if k, ok := ControlKey(ch); ok {
+			ev.Key, ev.Modifiers = k, alt
+			return true
 		}
-		if ctrl {
-			if k, ok := ControlKey(ch); ok {
-				ev.Key, ev.Modifiers = k, alt
-				return true
-			}
-			if k, ok := ControlKey(rune(num)); ok {
-				ev.Key, ev.Modifiers = k, alt
-				return true
-			}
+		if k, ok := ControlKey(rune(num)); ok {
+			ev.Key, ev.Modifiers = k, alt
+			return true
 		}
-		if len(text) > 0 {
-			ch = text[0]
-		}
-		ev.Key, ev.Rune, ev.Modifiers = KeyRune, ch, alt
-		if ctrl {
-			ev.Modifiers |= ModCtrl
-		}
+	}
+	if len(text) > 0 {
+		ch = text[0]
+	}
+	ev.Key, ev.Rune, ev.Modifiers = KeyRune, ch, alt
+	if ctrl {
+		ev.Modifiers |= ModCtrl
 	}
 	return true
 }

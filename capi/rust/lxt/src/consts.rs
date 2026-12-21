@@ -62,6 +62,91 @@ impl Key {
     pub const CTRL_BRACKET_RIGHT: Key = Key(58);
     pub const CTRL_CARET: Key = Key(59);
     pub const CTRL_UNDERSCORE: Key = Key(60);
+    pub const CAPS_LOCK: Key = Key(61);
+    pub const SCROLL_LOCK: Key = Key(62);
+    pub const NUM_LOCK: Key = Key(63);
+    pub const PRINT_SCREEN: Key = Key(64);
+    pub const PAUSE: Key = Key(65);
+    pub const MENU: Key = Key(66);
+    pub const F13: Key = Key(67);
+    pub const F14: Key = Key(68);
+    pub const F15: Key = Key(69);
+    pub const F16: Key = Key(70);
+    pub const F17: Key = Key(71);
+    pub const F18: Key = Key(72);
+    pub const F19: Key = Key(73);
+    pub const F20: Key = Key(74);
+    pub const F21: Key = Key(75);
+    pub const F22: Key = Key(76);
+    pub const F23: Key = Key(77);
+    pub const F24: Key = Key(78);
+    pub const F25: Key = Key(79);
+    pub const F26: Key = Key(80);
+    pub const F27: Key = Key(81);
+    pub const F28: Key = Key(82);
+    pub const F29: Key = Key(83);
+    pub const F30: Key = Key(84);
+    pub const F31: Key = Key(85);
+    pub const F32: Key = Key(86);
+    pub const F33: Key = Key(87);
+    pub const F34: Key = Key(88);
+    pub const F35: Key = Key(89);
+    pub const KP0: Key = Key(90);
+    pub const KP1: Key = Key(91);
+    pub const KP2: Key = Key(92);
+    pub const KP3: Key = Key(93);
+    pub const KP4: Key = Key(94);
+    pub const KP5: Key = Key(95);
+    pub const KP6: Key = Key(96);
+    pub const KP7: Key = Key(97);
+    pub const KP8: Key = Key(98);
+    pub const KP9: Key = Key(99);
+    pub const KP_DECIMAL: Key = Key(100);
+    pub const KP_DIVIDE: Key = Key(101);
+    pub const KP_MULTIPLY: Key = Key(102);
+    pub const KP_SUBTRACT: Key = Key(103);
+    pub const KP_ADD: Key = Key(104);
+    pub const KP_ENTER: Key = Key(105);
+    pub const KP_EQUAL: Key = Key(106);
+    pub const KP_SEPARATOR: Key = Key(107);
+    pub const KP_LEFT: Key = Key(108);
+    pub const KP_RIGHT: Key = Key(109);
+    pub const KP_UP: Key = Key(110);
+    pub const KP_DOWN: Key = Key(111);
+    pub const KP_PAGE_UP: Key = Key(112);
+    pub const KP_PAGE_DOWN: Key = Key(113);
+    pub const KP_HOME: Key = Key(114);
+    pub const KP_END: Key = Key(115);
+    pub const KP_INSERT: Key = Key(116);
+    pub const KP_DELETE: Key = Key(117);
+    pub const KP_BEGIN: Key = Key(118);
+    pub const MEDIA_PLAY: Key = Key(119);
+    pub const MEDIA_PAUSE: Key = Key(120);
+    pub const MEDIA_PLAY_PAUSE: Key = Key(121);
+    pub const MEDIA_REVERSE: Key = Key(122);
+    pub const MEDIA_STOP: Key = Key(123);
+    pub const MEDIA_FAST_FORWARD: Key = Key(124);
+    pub const MEDIA_REWIND: Key = Key(125);
+    pub const MEDIA_TRACK_NEXT: Key = Key(126);
+    pub const MEDIA_TRACK_PREVIOUS: Key = Key(127);
+    pub const MEDIA_RECORD: Key = Key(128);
+    pub const VOLUME_DOWN: Key = Key(129);
+    pub const VOLUME_UP: Key = Key(130);
+    pub const VOLUME_MUTE: Key = Key(131);
+    pub const LEFT_SHIFT: Key = Key(132);
+    pub const LEFT_CTRL: Key = Key(133);
+    pub const LEFT_ALT: Key = Key(134);
+    pub const LEFT_SUPER: Key = Key(135);
+    pub const LEFT_HYPER: Key = Key(136);
+    pub const LEFT_META: Key = Key(137);
+    pub const RIGHT_SHIFT: Key = Key(138);
+    pub const RIGHT_CTRL: Key = Key(139);
+    pub const RIGHT_ALT: Key = Key(140);
+    pub const RIGHT_SUPER: Key = Key(141);
+    pub const RIGHT_HYPER: Key = Key(142);
+    pub const RIGHT_META: Key = Key(143);
+    pub const ISO_LEVEL3_SHIFT: Key = Key(144);
+    pub const ISO_LEVEL5_SHIFT: Key = Key(145);
 }
 
 impl Modifier {
@@ -69,6 +154,11 @@ impl Modifier {
     pub const SHIFT: Modifier = Modifier(0x1);
     pub const ALT: Modifier = Modifier(0x2);
     pub const CTRL: Modifier = Modifier(0x4);
+    pub const SUPER: Modifier = Modifier(0x8);
+    pub const HYPER: Modifier = Modifier(0x10);
+    pub const META: Modifier = Modifier(0x20);
+    pub const CAPS_LOCK: Modifier = Modifier(0x40);
+    pub const NUM_LOCK: Modifier = Modifier(0x80);
 }
 
 impl KeyAction {
@@ -78,8 +168,9 @@ impl KeyAction {
 }
 
 impl KeyReport {
-    pub const PRESSES: KeyReport = KeyReport(0);
-    pub const RELEASES: KeyReport = KeyReport(1);
+    pub const PRESSES: KeyReport = KeyReport(0x0);
+    pub const RELEASES: KeyReport = KeyReport(0x1);
+    pub const FULL: KeyReport = KeyReport(0x2);
 }
 
 impl KeySource {
