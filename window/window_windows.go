@@ -22,11 +22,13 @@ type native struct {
 	full     bool            // borderless over its monitor
 	before   windowPlacement // where it was before that
 
-	// The key last gone down, as its scan code with the extended bit, and whether
-	// the characters TranslateMessage queues behind it are its press
-	down  uint32
-	typed bool
-	high  rune // a surrogate pair's first half, its second to come
+	// The key last gone down, as its scan code with the extended bit, whether
+	// the characters TranslateMessage queues behind it are its press, and that
+	// key in full as it went down, their text to come
+	down    uint32
+	typed   bool
+	pending terminal.Event
+	high    rune // a surrogate pair's first half, its second to come
 
 	wheelV, wheelH int    // wheel movement short of a step
 	buttons        uint16 // a bit by terminal.MouseButton for each press posted and not let go

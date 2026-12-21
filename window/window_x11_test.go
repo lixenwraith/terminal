@@ -25,23 +25,39 @@ import (
 	"github.com/lixenwraith/terminal/glyph"
 )
 
-// TestAKeysymIsTheKeyOrTheCharacterItNames: a keysym is the non-printing key it
-// names or the character of a Latin-1, keypad or Unicode one, and neither for a
-// modifier's
-func TestAKeysymIsTheKeyOrTheCharacterItNames(t *testing.T) {
+// TestAKeyPressIsTheKeyInFullItsKeysymsName: a press is the key its keysym names,
+// or the character it types: the key by its keysym with Shift and Lock cleared, with
+// the character Shift gives while Shift is down, the first group's beneath where it
+// differs, its text with no Ctrl, and the modifiers the state holds and a modifier
+// key adds; a dead key, which types nothing, is none
+func TestAKeyPressIsTheKeyInFullItsKeysymsName(t *testing.T) {
+	const shift, ctrl, num, super = stateShift, stateControl, stateMod2, stateMod4
+	full := func(k terminal.Key, r, shifted, base rune, text string, m terminal.Modifier) terminal.Event {
+		return terminal.Event{Type: terminal.EventKey, Key: k, Rune: r, Shifted: shifted, Base: base, Text: text, Modifiers: m}
+	}
+	es := uint64(0x01000441) // с, a Cyrillic layout's in Unicode
 	for _, c := range []struct {
-		keysym uint64
-		key    terminal.Key
-		r      rune
+		name                             string
+		keysym, unshifted, shifted, base uint64
+		state                            uint32
+		want                             terminal.Event
 	}{
-		{'a', terminal.KeyNone, 'a'}, {0xe9, terminal.KeyNone, 'é'}, {0x010003bb, terminal.KeyNone, 'λ'},
-		{0xffb7, terminal.KeyNone, '7'}, {0xffab, terminal.KeyNone, '+'}, {0xffae, terminal.KeyNone, '.'},
-		{0xffaf, terminal.KeyNone, '/'}, {0xffbd, terminal.KeyNone, '='}, // KP_7, KP_Add, KP_Decimal, KP_Divide, KP_Equal
-		{0xff0d, terminal.KeyEnter, 0}, {0xfe20, terminal.KeyBacktab, 0}, {0xff9f, terminal.KeyDelete, 0},
-		{0xffe1, terminal.KeyNone, 0}, // Shift_L
+		{"a", 'a', 'a', 'A', 'a', 0, full(terminal.KeyRune, 'a', 0, 0, "a", 0)},
+		{"shift+a", 'A', 'a', 'A', 'a', shift, full(terminal.KeyRune, 'a', 'A', 0, "A", terminal.ModShift)},
+		{"ctrl+shift+t", 'T', 't', 'T', 't', ctrl | shift, full(terminal.KeyRune, 't', 'T', 0, "", terminal.ModCtrl|terminal.ModShift)},
+		{"ctrl+с", es, es, es - 0x20, 'c', ctrl, full(terminal.KeyRune, 'с', 0, 'c', "", terminal.ModCtrl)},
+		{"super+λ", 0x010003bb, 0x010003bb, 0x0100039b, 'l', super, full(terminal.KeyRune, 'λ', 0, 'l', "λ", terminal.ModSuper)},
+		{"keypad 1, num lock on", 0xffb1, 0xffb1, 0xff9c, 0xff9c, num, full(terminal.KeyKP1, 0, 0, 0, "1", terminal.ModNumLock)},
+		{"keypad end", 0xff9c, 0xff9c, 0xffb1, 0xff9c, 0, full(terminal.KeyKPEnd, 0, 0, 0, "", 0)},
+		{"shift+tab", 0xfe20, 0xff09, 0xfe20, 0xff09, shift, full(terminal.KeyTab, 0, 0, 0, "", terminal.ModShift)},
+		{"left shift going down", 0xffe1, 0xffe1, 0xffe1, 0xffe1, 0, full(terminal.KeyLeftShift, 0, 0, 0, "", terminal.ModShift)},
+		{"left super going down", 0xffeb, 0xffeb, 0xffeb, 0xffeb, 0, full(terminal.KeyLeftSuper, 0, 0, 0, "", terminal.ModSuper)},
+		{"f13", 0xffca, 0xffca, 0xffca, 0xffca, 0, full(terminal.KeyF13, 0, 0, 0, "", 0)},
+		{"volume up", 0x1008ff13, 0x1008ff13, 0x1008ff13, 0x1008ff13, 0, full(terminal.KeyVolumeUp, 0, 0, 0, "", 0)},
+		{"a dead key", 0xfe51, 0xfe51, 0xfe51, 'e', 0, full(terminal.KeyNone, 0, 0, 0, "", 0)},
 	} {
-		if key, r := keysymKeys[c.keysym], keysymRune(c.keysym); key != c.key || r != c.r {
-			t.Errorf("keysym %#x is key %v, character %q; want %v, %q", c.keysym, key, r, c.key, c.r)
+		if got := keyIn(c.keysym, c.unshifted, c.shifted, c.base, c.state); got != c.want {
+			t.Errorf("%s: %+v, want %+v", c.name, got, c.want)
 		}
 	}
 }
@@ -134,7 +150,9 @@ func TestFocusLeavingAndComingBackIsPosted(t *testing.T) {
 	lost.Action, lost.Lost = terminal.KeyRelease, true
 	focus := func(in bool) terminal.Event { return terminal.Event{Type: terminal.EventFocus, Focused: in} }
 	w.keys.Ask(terminal.KeyReportReleases, terminal.KeySourceHost, true)
-	w.keys.Down(38, key, false)
+	typed := key
+	typed.Text = "a" // the key in full, as the window hands it on
+	w.keys.Down(38, typed, false)
 	posted()
 	for _, c := range []struct {
 		name         string
@@ -335,6 +353,74 @@ func TestCtrlShiftVOrShiftInsertPastesTheClipboard(t *testing.T) {
 			first := append(got, terminal.Event{})[0]
 			t.Errorf("%s: posted %d events, the first of type %d, key %s and %d bytes of text; want one paste of %d",
 				c.name, len(got), first.Type, terminal.KeyName(first.Key), len(first.Text), len(c.text))
+		}
+	}
+}
+
+// TestAKeyIsReportedInFullAsTheServersKeymapHasIt: asked for keys in full, a press
+// is the key the server's keymap names at each level, Shift's character beneath
+// it, the first group's key beneath a second group's character, and the keypad
+// by Num Lock; with Ctrl Xlib names a key by the first group where the second's
+// character has no control byte, as xterm reads it
+func TestAKeyIsReportedInFullAsTheServersKeymapHasIt(t *testing.T) {
+	xvfb(t)
+	setxkbmap, err := exec.LookPath("setxkbmap")
+	if err != nil {
+		t.Skip("no setxkbmap to give the server a second layout")
+	}
+	if out, err := exec.Command(setxkbmap, "-layout", "us,de").CombinedOutput(); err != nil {
+		t.Skipf("setxkbmap: %v %s", err, out)
+	}
+	lib, err := purego.Dlopen(libX11, purego.RTLD_NOW|purego.RTLD_GLOBAL)
+	if err != nil {
+		t.Skip(err)
+	}
+	var xKeysymToKeycode func(dpy uintptr, keysym uint64) uint8
+	purego.RegisterLibFunc(&xKeysymToKeycode, lib, "XKeysymToKeycode")
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	cfg := Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 10}
+	w := newWindow(cfg)
+	if err := w.open(cfg); err != nil {
+		t.Skip(err)
+	}
+	defer w.release()
+	go w.keys.Ask(terminal.KeyReportFull, terminal.KeySourceHost, true)
+	if ev := <-w.events; ev.Type != terminal.EventKeyReport || ev.Report != terminal.KeyReportFull {
+		t.Fatalf("asked for keys in full: %+v", ev)
+	}
+	full := func(k terminal.Key, r, shifted, base rune, text string, m terminal.Modifier) terminal.Event {
+		return terminal.Event{Type: terminal.EventKey, Key: k, Rune: r, Shifted: shifted, Base: base, Text: text,
+			Modifiers: m, Report: terminal.KeyReportFull}
+	}
+	const second = 1 << 13 // the second group, German
+	for _, c := range []struct {
+		name   string
+		keysym uint64 // of the key in the first group, US
+		state  uint32
+		want   terminal.Event
+	}{
+		{"shift+a", 'a', stateShift, full(terminal.KeyRune, 'a', 'A', 0, "A", terminal.ModShift)},
+		{"shift+1", '1', stateShift, full(terminal.KeyRune, '1', '!', 0, "!", terminal.ModShift)},
+		{"ctrl+shift+t", 't', stateControl | stateShift, full(terminal.KeyRune, 't', 'T', 0, "", terminal.ModCtrl|terminal.ModShift)},
+		{"German y on the US z", 'z', second, full(terminal.KeyRune, 'y', 0, 'z', "y", 0)},
+		{"ü on the US [", '[', second, full(terminal.KeyRune, 'ü', 0, '[', "ü", 0)},
+		{"ctrl+ü, the US [", '[', second | stateControl, full(terminal.KeyRune, '[', 0, 0, "", terminal.ModCtrl)},
+		{"keypad 1, num lock on", 0xffb1, stateMod2, full(terminal.KeyKP1, 0, 0, 0, "1", terminal.ModNumLock)},
+		{"left shift going down", 0xffe1, 0, full(terminal.KeyLeftShift, 0, 0, 0, "", terminal.ModShift)},
+	} {
+		var ev xEvent
+		at := func(off uintptr) unsafe.Pointer { return unsafe.Add(unsafe.Pointer(&ev), off) }
+		*(*int32)(at(0)), *(*uintptr)(at(24)), *(*uintptr)(at(32)) = xKeyPress, w.dpy, w.win
+		*(*uint32)(at(80)), *(*uint32)(at(84)) = c.state, uint32(xKeysymToKeycode(w.dpy, c.keysym))
+		go w.handle(&ev)
+		select {
+		case got := <-w.events:
+			if got != c.want {
+				t.Errorf("%s: %+v, want %+v", c.name, got, c.want)
+			}
+		case <-time.After(2 * time.Second):
+			t.Errorf("%s: no event", c.name)
 		}
 	}
 }

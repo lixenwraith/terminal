@@ -4,6 +4,7 @@ import (
 	"slices"
 	"testing"
 	"time"
+	"unicode"
 )
 
 // A release carries what its press carried, whatever the source read when the
@@ -152,6 +153,9 @@ func TestAHostKeyHoldsUntilItComesUpOnceAsked(t *testing.T) {
 	key := func(c rune, action KeyAction, lost bool) Event {
 		return Event{Type: EventKey, Key: KeyRune, Rune: c, Action: action, Lost: lost}
 	}
+	typed := func(c rune) Event { // a key in full, as a host hands it on
+		return Event{Type: EventKey, Key: KeyRune, Rune: unicode.ToLower(c), Text: string(c)}
+	}
 	report := func(releases bool) Event {
 		if releases {
 			return Event{Type: EventKeyReport, Report: KeyReportReleases, Source: KeySourceHost}
@@ -165,10 +169,10 @@ func TestAHostKeyHoldsUntilItComesUpOnceAsked(t *testing.T) {
 		}
 		got = nil
 	}
-	press := key('a', KeyPress, false)
+	press, a, s := key('a', KeyPress, false), typed('a'), typed('s')
 
-	k.Down(38, press, false)
-	k.Down(38, press, true)
+	k.Down(38, a, false)
+	k.Down(38, a, true)
 	k.Up(38)
 	expect("before an ask", press, press)
 
@@ -177,24 +181,96 @@ func TestAHostKeyHoldsUntilItComesUpOnceAsked(t *testing.T) {
 	expect("asks a host can't take", report(false), report(false))
 
 	k.Ask(KeyReportReleases, KeySourceProtocol|KeySourceHost, true)
-	k.Down(38, key('A', KeyPress, false), false)
-	k.Down(38, key('A', KeyPress, false), true)
+	k.Down(38, typed('A'), false)
+	k.Down(38, typed('A'), true)
 	k.Up(38)
 	k.Up(38)
 	expect("a hold", report(true), key('A', KeyPress, false), key('A', KeyRepeat, false),
 		key('A', KeyRelease, false))
 
-	k.Tap(press)
+	k.Tap(a)
 	expect("a tap", press, key('a', KeyRelease, true))
 
-	k.Down(38, press, false)
-	k.Down(39, key('s', KeyPress, false), false)
+	k.Down(38, a, false)
+	k.Down(39, s, false)
 	k.Lost()
 	expect("focus leaving", press, key('s', KeyPress, false), key('a', KeyRelease, true),
 		key('s', KeyRelease, true))
 
-	k.Down(38, press, false)
+	k.Down(38, a, false)
 	k.Ask(KeyReportPresses, KeySourceHost, true)
 	k.Up(38)
 	expect("an ask for presses", press, key('a', KeyRelease, true), report(false))
+
+	// In full a key goes as the host has it; with the host not allowed, as far
+	// as a legacy terminal would say; a key no legacy terminal sends goes alone
+	shift := Event{Type: EventKey, Key: KeyLeftShift, Modifiers: ModShift}
+	inFull := func(ev Event) Event { ev.Report = KeyReportFull; return ev }
+	k.Down(40, shift, false)
+	k.Ask(KeyReportFull, KeySourceHost, true)
+	k.Down(40, shift, false)
+	k.Down(38, typed('A'), false)
+	k.Ask(KeyReportFull, 0, true)
+	k.Down(38, typed('A'), false)
+	expect("in full", Event{Type: EventKeyReport, Report: KeyReportFull, Source: KeySourceHost}, inFull(shift),
+		inFull(typed('A')), Event{Type: EventKeyReport, Report: KeyReportFull},
+		inFull(Event{Type: EventKey, Key: KeyRune, Rune: 'a', Shifted: 'A', Text: "A", Modifiers: ModShift}))
+}
+
+// A key a host hands on in full goes, until a game asks for keys in full, as the
+// hosts have always sent it, the event input parsing reads from the bytes a
+// terminal sends for it: Shift in the character, Ctrl with one its control key,
+// modifiers on the editing, navigation and function keys alone and Alt on a
+// character, the keypad as its twins; and nothing for what a terminal sends
+// nothing for
+func TestAHostsKeyGoesAsATerminalSendsIt(t *testing.T) {
+	const shift, alt, ctrl = ModShift, ModAlt, ModCtrl
+	key := func(k Key, m Modifier) Event { return Event{Type: EventKey, Key: k, Modifiers: m} }
+	char := func(r rune, m Modifier) Event { return Event{Type: EventKey, Key: KeyRune, Rune: r, Modifiers: m} }
+	typing := func(r, shifted rune, text string, m Modifier) Event {
+		return Event{Type: EventKey, Key: KeyRune, Rune: r, Shifted: shifted, Text: text, Modifiers: m}
+	}
+	keypadKey := func(k Key, text string, m Modifier) Event {
+		return Event{Type: EventKey, Key: k, Text: text, Modifiers: m}
+	}
+	for _, c := range []struct {
+		in, want Event
+	}{
+		{typing('a', 0, "a", 0), char('a', 0)},
+		{typing('a', 'A', "A", shift), char('A', 0)},
+		{typing('a', 0, "A", ModCapsLock), char('A', 0)},
+		{typing(' ', 0, " ", 0), char(' ', 0)},
+		{typing('x', 0, "x", alt), char('x', alt)},
+		{typing('a', 0, "a", ModSuper), char('a', 0)},
+		{typing('λ', 0, "λ", 0), char('λ', 0)},
+		{typing('c', 0, "", ctrl), key(KeyCtrlC, 0)},
+		{typing('c', 'C', "", ctrl|shift), key(KeyCtrlC, 0)},
+		{typing('x', 0, "", ctrl|alt), key(KeyCtrlX, alt)},
+		{typing('h', 0, "", ctrl), key(KeyBackspace, 0)},
+		{typing('[', 0, "", ctrl), key(KeyEscape, 0)},
+		{typing('2', '@', "", ctrl|shift), key(KeyCtrlSpace, 0)},
+		{key(KeyEnter, alt), key(KeyEnter, 0)},
+		{key(KeyEscape, 0), key(KeyEscape, 0)},
+		{key(KeyBackspace, ctrl), key(KeyBackspace, 0)},
+		{key(KeyTab, shift|alt), key(KeyBacktab, shift)},
+		{key(KeyUp, shift|ModNumLock), key(KeyUp, shift)},
+		{key(KeyF12, ctrl|alt), key(KeyF12, ctrl|alt)},
+		{keypadKey(KeyKP1, "1", alt|ModNumLock), char('1', alt)},
+		{keypadKey(KeyKP3, "", ctrl|ModNumLock), key(KeyEscape, 0)},
+		{keypadKey(KeyKPDivide, "", ctrl), key(KeyCtrlUnderscore, 0)},
+		{key(KeyKPEnter, alt), key(KeyEnter, 0)},
+		{key(KeyKPLeft, shift), key(KeyLeft, shift)},
+	} {
+		if got, ok := hostLegacy(c.in); !ok || got != c.want {
+			t.Errorf("%+v goes as %+v %v, want %+v", c.in, got, ok, c.want)
+		}
+	}
+	for _, in := range []Event{
+		key(KeyLeftShift, shift), typing('1', 0, "", ctrl), typing('a', 0, "", 0), key(KeyF13, 0),
+		key(KeyKPBegin, 0), keypadKey(KeyKP1, "", 0), keypadKey(KeyKP1, "", ctrl), key(KeyVolumeUp, 0),
+	} {
+		if ev, ok := hostLegacy(in); ok {
+			t.Errorf("%+v goes as %+v", in, ev)
+		}
+	}
 }

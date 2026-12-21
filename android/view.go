@@ -207,8 +207,9 @@ func (v *View) Post(ev terminal.Event) {
 // motion of its own to report
 func (v *View) SetPointerMode(enabled, _ bool) { v.pointer.Store(enabled) }
 
-// SetKeyReport asks for each key's release, which a hardware key's up gives; the
-// system keyboard's text and the keys the view makes let go as they press
+// SetKeyReport asks for each key's release, which a hardware key's up gives, and
+// for keys in full; the system keyboard's text and the keys the view makes let go
+// as they press
 func (v *View) SetKeyReport(report terminal.KeyReport, allow terminal.KeySource) error {
 	v.keys.Ask(report, allow, true)
 	return nil

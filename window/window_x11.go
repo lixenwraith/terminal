@@ -268,6 +268,17 @@ func (w *Window) present() {
 // draw shows the frame last shown in the window as it now is
 func (w *Window) draw() { w.presenter.draw(w.raster, w.winW, w.winH) }
 
+// lookup is the keysym a key event's key gives with the modifiers and group
+// state holds, the group in its bits 13 and 14 as XKB keeps it
+func lookup(ev *xEvent, state uint32) uint64 {
+	e := *ev
+	*(*uint32)(unsafe.Add(unsafe.Pointer(&e), 80)) = state
+	var keysym uint64
+	var buf [32]byte
+	xLookupString(&e, &buf[0], int32(len(buf)), &keysym, 0)
+	return keysym
+}
+
 // recell hands the presenter the cell a zoom or the scale left
 func (w *Window) recell() { w.presenter.cell(w.raster, w.cw, w.ch, w.atlas.Width, w.atlas.Height) }
 
@@ -306,7 +317,9 @@ func (w *Window) handle(ev *xEvent) bool {
 			}
 			return true
 		}
-		if k, ok := keyEvent(keysymKeys[keysym], keysymRune(keysym), modifiers(state)); ok {
+		k := keyIn(keysym, lookup(ev, state&^(stateShift|stateLock)), lookup(ev, (state|stateShift)&^stateLock),
+			lookup(ev, 0), state)
+		if k.Key != terminal.KeyNone {
 			w.keys.Down(code, k, w.keys.Held(code))
 		}
 	case xKeyRelease:

@@ -20,9 +20,9 @@ var (
 
 // TestAKeyMessageReportsWhatATerminalReports: a key going down posts, with the
 // characters queued behind it, what a terminal reports for the key, paired with
-// its release; a chord of the window's own posts nothing, and text of no key going
-// down is pressed and let go at once. The test is TranslateMessage: it queues the
-// characters Windows would.
+// its release, and asked for keys in full the key in full; a chord of the window's
+// own posts nothing, and text of no key going down is pressed and let go at once.
+// The test is TranslateMessage: it queues the characters Windows would.
 func TestAKeyMessageReportsWhatATerminalReports(t *testing.T) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -35,7 +35,6 @@ func TestAKeyMessageReportsWhatATerminalReports(t *testing.T) {
 		t.Skip(err)
 	}
 	defer w.release()
-	w.keys.Ask(terminal.KeyReportReleases, terminal.KeySourceHost, true)
 
 	hold := func(modifiers ...int) {
 		var state [256]byte
@@ -78,49 +77,77 @@ func TestAKeyMessageReportsWhatATerminalReports(t *testing.T) {
 		release.Action, release.Lost = terminal.KeyRelease, lost
 		return []terminal.Event{ev, release}
 	}
+	// inFull is held for a key in full, its text, shifted and base-layout keys
+	inFull := func(k terminal.Key, r rune, text string, shifted, base rune, m terminal.Modifier, lost bool) []terminal.Event {
+		ev := held(k, r, m, lost)
+		for i := range ev {
+			ev[i].Text, ev[i].Shifted, ev[i].Base, ev[i].Report = text, shifted, base, terminal.KeyReportFull
+		}
+		return ev
+	}
 	const shift, ctrl, alt, typed = vkShift, vkControl, vkMenu, terminal.KeyRune
-	posted() // the answer to the ask
-	for _, c := range []struct {
-		name string
-		keys func()
-		want []terminal.Event
+	const mShift, mCtrl, mAlt = terminal.ModShift, terminal.ModCtrl, terminal.ModAlt
+	cases := []struct {
+		name       string
+		keys       func()
+		want, full []terminal.Event
 	}{
-		{"a letter", func() { down(wmKeyDown, 'A', 0x1e, 'a'); up('A', 0x1e) }, held(typed, 'a', 0, false)},
+		{"a letter", func() { down(wmKeyDown, 'A', 0x1e, 'a'); up('A', 0x1e) }, held(typed, 'a', 0, false),
+			inFull(typed, 'a', "a", 0, 0, 0, false)},
 		{"Shift with a letter", func() { hold(shift); down(wmKeyDown, 'A', 0x1e, 'A'); up('A', 0x1e) },
-			held(typed, 'A', 0, false)},
+			held(typed, 'A', 0, false), inFull(typed, 'a', "A", 'A', 0, mShift, false)},
 		{"Enter, its character dropped", func() { down(wmKeyDown, vkReturn, 0x1c, '\r'); up(vkReturn, 0x1c) },
-			held(terminal.KeyEnter, 0, 0, false)},
+			held(terminal.KeyEnter, 0, 0, false), inFull(terminal.KeyEnter, 0, "", 0, 0, 0, false)},
 		{"Shift+Tab", func() { hold(shift); down(wmKeyDown, vkTab, 0x0f, '\t'); up(vkTab, 0x0f) },
-			held(terminal.KeyBacktab, 0, terminal.ModShift, false)},
+			held(terminal.KeyBacktab, 0, terminal.ModShift, false), inFull(terminal.KeyTab, 0, "", 0, 0, mShift, false)},
 		{"Ctrl with a letter", func() { hold(ctrl); down(wmKeyDown, 'C', 0x2e, 3); up('C', 0x2e) },
-			held(terminal.KeyCtrlC, 0, 0, false)},
+			held(terminal.KeyCtrlC, 0, 0, false), inFull(typed, 'c', "", 0, 0, mCtrl, false)},
+		{"Ctrl with a digit, no control byte", func() { hold(ctrl); down(wmKeyDown, '1', 0x02); up('1', 0x02) },
+			nil, inFull(typed, '1', "", 0, 0, mCtrl, false)},
 		{"Ctrl+Space, its character dropped", func() { hold(ctrl); down(wmKeyDown, ' ', 0x39, ' '); up(' ', 0x39) },
-			held(terminal.KeyCtrlSpace, 0, 0, false)},
+			held(terminal.KeyCtrlSpace, 0, 0, false), inFull(typed, ' ', "", 0, 0, mCtrl, false)},
 		{"Ctrl+Alt with no character", func() { hold(ctrl, alt); down(wmKeyDown, 'X', 0x2d); up('X', 0x2d) },
-			held(terminal.KeyCtrlX, 0, terminal.ModAlt, false)},
+			held(terminal.KeyCtrlX, 0, terminal.ModAlt, false), inFull(typed, 'x', "", 0, 0, mCtrl|mAlt, false)},
 		{"AltGr with its character", func() { hold(ctrl, alt); down(wmKeyDown, 'Q', 0x10, '@'); up('Q', 0x10) },
-			held(typed, '@', 0, false)},
+			held(typed, '@', 0, false), inFull(typed, '@', "@", 0, 'q', 0, false)},
 		{"Alt with a letter", func() { hold(alt); down(wmSysKeyDown, 'X', 0x2d, 'x'); up('X', 0x2d) },
-			held(typed, 'x', terminal.ModAlt, false)},
+			held(typed, 'x', terminal.ModAlt, false), inFull(typed, 'x', "x", 0, 0, mAlt, false)},
 		{"a dead key, then the letter it marks", func() {
 			procPostMessageW.Call(w.hwnd, wmDeadChar, '´', 0x0d<<16|1)
 			down(wmKeyDown, 0xdd, 0x0d)
 			up(0xdd, 0x0d)
 			down(wmKeyDown, 'E', 0x12, 'é')
 			up('E', 0x12)
-		}, held(typed, 'é', 0, false)},
+		}, held(typed, 'é', 0, false), inFull(typed, 'e', "é", 0, 0, 0, false)},
 		{"a pair of surrogates", func() { down(wmKeyDown, 'E', 0x12, 0xd83d, 0xde00); up('E', 0x12) },
-			held(typed, '😀', 0, false)},
-		{"text of no key", func() { w.handle(wmChar, 'あ', 1) }, held(typed, 'あ', 0, true)},
-		{"an input method's key", func() { down(wmKeyDown, vkProcessKey, 0x1e); up(vkProcessKey, 0x1e) }, nil},
-		{"Ctrl with a zoom key", func() { hold(ctrl); down(wmKeyDown, vkOEMPlus, 0x0d); up(vkOEMPlus, 0x0d) }, nil},
+			held(typed, '😀', 0, false), inFull(typed, 'e', "😀", 0, 0, 0, false)},
+		{"text of no key", func() { w.handle(wmChar, 'あ', 1) }, held(typed, 'あ', 0, true),
+			inFull(typed, 0, "あ", 0, 0, 0, true)},
+		{"the keypad's 1", func() { down(wmKeyDown, vkNumpad0+1, 0x4f, '1'); up(vkNumpad0+1, 0x4f) },
+			held(typed, '1', 0, false), inFull(terminal.KeyKP1, 0, "1", 0, 0, 0, false)},
+		{"the keypad's End", func() { down(wmKeyDown, 0x23, 0x4f); up(0x23, 0x4f) },
+			held(terminal.KeyEnd, 0, 0, false), inFull(terminal.KeyKPEnd, 0, "", 0, 0, 0, false)},
+		{"Shift alone", func() { hold(shift); down(wmKeyDown, vkShift, 0x2a); up(vkShift, 0x2a) },
+			nil, inFull(terminal.KeyLeftShift, 0, "", 0, 0, mShift, false)},
+		{"F13", func() { down(wmKeyDown, 0x7c, 0x64); up(0x7c, 0x64) }, nil, inFull(terminal.KeyF13, 0, "", 0, 0, 0, false)},
+		{"an input method's key", func() { down(wmKeyDown, vkProcessKey, 0x1e); up(vkProcessKey, 0x1e) }, nil, nil},
+		{"Ctrl with a zoom key", func() { hold(ctrl); down(wmKeyDown, vkOEMPlus, 0x0d); up(vkOEMPlus, 0x0d) }, nil, nil},
 		{"Ctrl-Shift-V, its character dropped", func() { hold(ctrl, shift); down(wmKeyDown, 'V', 0x2f, 0x16); up('V', 0x2f) },
-			nil},
-	} {
-		hold()
-		c.keys()
-		if got := posted(); !slices.Equal(got, c.want) {
-			t.Errorf("%s: posted %+v, want %+v", c.name, got, c.want)
+			nil, nil},
+	}
+	for _, report := range []terminal.KeyReport{terminal.KeyReportReleases, terminal.KeyReportReleases | terminal.KeyReportFull} {
+		w.keys.Ask(report, terminal.KeySourceHost, true)
+		posted() // the answer to the ask
+		for _, c := range cases {
+			hold()
+			c.keys()
+			want := c.want
+			if report&terminal.KeyReportFull != 0 {
+				want = c.full
+			}
+			if got := posted(); !slices.Equal(got, want) {
+				t.Errorf("%s, %v: posted %+v, want %+v", c.name, report, got, want)
+			}
 		}
 	}
 }

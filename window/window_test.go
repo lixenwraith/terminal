@@ -13,54 +13,6 @@ import (
 	"github.com/lixenwraith/terminal/glyph"
 )
 
-// TestAKeyPressReportsWhatATerminalReports: a non-printing key, or the character a
-// key types under its modifiers, becomes the event the terminal module parses from
-// the bytes a terminal sends for that key
-func TestAKeyPressReportsWhatATerminalReports(t *testing.T) {
-	const shift, alt, ctrl, none = terminal.ModShift, terminal.ModAlt, terminal.ModCtrl, terminal.KeyNone
-	key := func(k terminal.Key, m terminal.Modifier) terminal.Event {
-		return terminal.Event{Type: terminal.EventKey, Key: k, Modifiers: m}
-	}
-	char := func(r rune, m terminal.Modifier) terminal.Event {
-		return terminal.Event{Type: terminal.EventKey, Key: terminal.KeyRune, Rune: r, Modifiers: m}
-	}
-	for _, c := range []struct {
-		key  terminal.Key
-		r    rune
-		mods terminal.Modifier
-		want terminal.Event
-	}{
-		{none, 'a', 0, char('a', 0)},
-		{none, 'A', shift, char('A', 0)},
-		{none, ' ', 0, char(' ', 0)},
-		{none, 'x', alt, char('x', alt)},
-		{none, 'λ', 0, char('λ', 0)},
-		{none, 'c', ctrl, key(terminal.KeyCtrlC, 0)},
-		{none, 'C', ctrl | shift, key(terminal.KeyCtrlC, 0)},
-		{none, 'x', ctrl | alt, key(terminal.KeyCtrlX, alt)},
-		{none, 'h', ctrl, key(terminal.KeyBackspace, 0)},
-		{none, '[', ctrl, key(terminal.KeyEscape, 0)},
-		{terminal.KeyEnter, 0, 0, key(terminal.KeyEnter, 0)},
-		{terminal.KeyEscape, 0, 0, key(terminal.KeyEscape, 0)},
-		{terminal.KeyBackspace, 0, ctrl, key(terminal.KeyBackspace, 0)},
-		{terminal.KeyBacktab, 0, shift, key(terminal.KeyBacktab, shift)},
-		{terminal.KeyUp, 0, shift, key(terminal.KeyUp, shift)},
-		{terminal.KeyF12, 0, ctrl | alt, key(terminal.KeyF12, ctrl|alt)},
-	} {
-		if got, ok := keyEvent(c.key, c.r, c.mods); !ok || got != c.want {
-			t.Errorf("key %v %q mods %#x: %+v %v, want %+v", c.key, c.r, c.mods, got, ok, c.want)
-		}
-	}
-	for _, c := range []struct {
-		r    rune
-		mods terminal.Modifier
-	}{{0, shift}, {'1', ctrl}} { // a modifier alone, and Ctrl with what sends no control byte
-		if ev, ok := keyEvent(none, c.r, c.mods); ok {
-			t.Errorf("%q mods %#x reported %+v", c.r, c.mods, ev)
-		}
-	}
-}
-
 // TestAPixelMapsToTheCellDrawnUnderIt: at scale 2 a cell covers twice the pixels of
 // the font's largest strike each way, Hack's 12 by 24, the frame drawn centered,
 // and a pixel in the margin takes the nearest edge cell

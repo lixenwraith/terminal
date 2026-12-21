@@ -220,9 +220,9 @@ func (w *Window) SetPointerMode(enabled, motion bool) {
 	w.pointer.Store(mode)
 }
 
-// SetKeyReport asks for each key's release, which the window answers with an
-// EventKeyReport: presses alone on an X server that repeats a held key as releases
-// and presses, since those can't be told from the player's own
+// SetKeyReport asks for each key's release and for keys in full, which the window
+// answers with an EventKeyReport: presses alone on an X server that repeats a held
+// key as releases and presses, since those can't be told from the player's own
 func (w *Window) SetKeyReport(report terminal.KeyReport, allow terminal.KeySource) error {
 	for a := (keyAsk{report, allow}); ; {
 		select {
@@ -327,36 +327,6 @@ func (w *Window) postGrid() bool {
 
 // resize follows the window's pixel size and posts the grid when it changed
 func (w *Window) resize(width, height int) bool { return !w.fit(width, height) || w.postGrid() }
-
-// keyEvent is the terminal event for a key press: key for a non-printing key, else
-// r, the character the layout gives the key with Shift applied. ok is false for a
-// key a terminal never sees: a modifier alone, a dead key, or Ctrl with a character
-// that sends no control byte.
-func keyEvent(key terminal.Key, r rune, mods terminal.Modifier) (terminal.Event, bool) {
-	ev := terminal.Event{Type: terminal.EventKey, Key: key}
-	if key != terminal.KeyNone {
-		if key == terminal.KeyBacktab {
-			ev.Modifiers = terminal.ModShift
-		}
-		// A terminal reports modifiers on the editing, navigation and function keys only
-		if key == terminal.KeyDelete || key >= terminal.KeyUp && key <= terminal.KeyF12 {
-			ev.Modifiers = mods
-		}
-		return ev, true
-	}
-	if r == 0 {
-		return ev, false
-	}
-	ev.Key, ev.Rune, ev.Modifiers = terminal.KeyRune, r, mods&terminal.ModAlt
-	if mods&terminal.ModCtrl != 0 {
-		var ok bool
-		if ev.Key, ok = terminal.ControlKey(r); !ok {
-			return ev, false
-		}
-		ev.Rune = 0
-	}
-	return ev, true
-}
 
 // pointerEvent is the terminal event for the pointer at a window pixel, as SGR mouse
 // reporting gives it: button pressed or released, or for a move the button held,

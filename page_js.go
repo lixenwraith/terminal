@@ -112,11 +112,13 @@ func (p *Page) SetCursor(c Cursor) {
 	p.present()
 }
 
-// SetKeyReport asks for each key's release, which the page's keyups give; a key
-// the page has no keyup for, typed on a soft keyboard or the key strip, lets go as
-// it presses
+// SetKeyReport asks for each key's release, which the page's keyups give, and
+// for keys in full, for which the page takes the chords it leaves the browser
+// otherwise; a key the page has no keyup for, typed on a soft keyboard or the key
+// strip, lets go as it presses
 func (p *Page) SetKeyReport(report KeyReport, allow KeySource) error {
 	p.keys.Ask(report, allow, true)
+	PagePost("keys", map[string]any{"full": report&KeyReportFull != 0 && allow&KeySourceHost != 0})
 	return nil
 }
 
@@ -189,7 +191,7 @@ func (p *Page) handle(_ js.Value, args []js.Value) any {
 		p.mu.Unlock()
 		p.present()
 	case "key":
-		if ev, ok := pageKey(msg.Get("key").String(), uint8(msg.Get("mods").Int())); ok {
+		if ev, ok := pageKey(msg.Get("key").String(), msg.Get("code").String(), uint8(msg.Get("mods").Int())); ok {
 			if code := msg.Get("code"); code.Type() == js.TypeString && code.String() != "" {
 				p.keys.Down(pageKeyCode(code.String()), ev, msg.Get("repeat").Truthy())
 			} else {
