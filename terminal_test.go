@@ -1140,6 +1140,46 @@ func FuzzInputNeverStalls(f *testing.F) {
 	})
 }
 
+// BenchmarkParseInput reads what a terminal sends: typed text, a bracketed
+// paste, the pointer's reports as it moves, and the key protocol's presses and
+// releases of typed text; each event is taken off the queue as a program would
+func BenchmarkParseInput(b *testing.B) {
+	var mouse, proto strings.Builder
+	for i := range 200 {
+		fmt.Fprintf(&mouse, "\x1b[<35;%d;%dM", 1+i%120, 1+i/12)
+	}
+	for _, c := range "the quick brown fox jumps over the lazy dog" {
+		fmt.Fprintf(&proto, "\x1b[%d;1;%du\x1b[%d;1:3u", c, c, c)
+	}
+	for _, c := range []struct {
+		name, in string
+		setup    func(r *inputReader)
+	}{
+		{"typed", strings.Repeat("The quick brown fox jumps over the lazy dog, à l'été: 5 €\x7f\r", 16), nil},
+		{"paste", "\x1b[200~" + strings.Repeat("for i := range n { sum += i }\n", 128) + "\x1b[201~",
+			func(r *inputReader) { r.pasteMode.Store(true) }},
+		{"mouse", mouse.String(), nil},
+		{"protocol", proto.String(),
+			func(r *inputReader) { r.decoding, r.source, r.report = true, KeySourceProtocol, KeyReportReleases }},
+	} {
+		b.Run(c.name, func(b *testing.B) {
+			r := &inputReader{eventCh: make(chan Event, len(c.in))}
+			if c.setup != nil {
+				c.setup(r)
+			}
+			in := []byte(c.in)
+			b.SetBytes(int64(len(in)))
+			b.ReportAllocs()
+			for b.Loop() {
+				r.parseInput(in)
+				for len(r.eventCh) > 0 {
+					<-r.eventCh
+				}
+			}
+		})
+	}
+}
+
 // The REP probe's cursor report is read as such only until the DA1 reply after
 // it, or its time: no key, and REP where it puts the cursor at column 3. Before
 // the probe and after, CSI 1;3R is Alt+F3, as a terminal sends that key.
