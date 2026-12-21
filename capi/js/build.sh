@@ -23,6 +23,8 @@ pkg=$work/lxt-$platform-$arch
 mkdir -p "$pkg" "$work/lxt" "$out"
 cc=${CC:-cc}
 flags="-O2 -Wall -Wextra -Werror -I$dir/include -isystem $headers"
+# A node built on the system's libuv, as FreeBSD's is, leaves uv.h beside its own directory
+if [ ! -f "$headers/uv.h" ] && [ -f "$headers/../uv.h" ]; then flags="$flags -isystem $headers/.."; fi
 # The addon finds the library beside itself; Node's own calls resolve as it loads
 # shellcheck disable=SC2086,SC2016 # flags are words each, and $ORIGIN is the loader's
 case $platform in

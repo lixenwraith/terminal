@@ -33,7 +33,8 @@ case $target in windows-*) vpy=$work/venv/Scripts/python.exe ;; esac
 session "$vpy" capi/python/tests/session.py
 
 # The packages as npm would lay them out, with no registry asked
-for tgz in $(OUT=dist sh capi/js/build.sh "$dir" "$version"); do
+packed=$(OUT=dist sh capi/js/build.sh "$dir" "$version")
+for tgz in $packed; do
 	rm -rf "$work/package"
 	tar -xzf "$tgz" -C "$work"
 	name=$(sed -n 's/^  "name": "\(.*\)",$/\1/p' "$work/package/package.json")
