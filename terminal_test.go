@@ -234,7 +234,7 @@ func TestRuneWidthIsTheColumnsATerminalDraws(t *testing.T) {
 	}
 }
 
-var update = flag.Bool("update", false, "write plain_table.go from drawnAs")
+var update = flag.Bool("update", false, "write plain_table.go and web/frame.js's tables from the package")
 
 // plain marks each BMP rune a cell draws as itself: no surrogate, and none a
 // drawnAs table holds, whose Unicode a Go release can move. -update writes

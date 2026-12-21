@@ -23,13 +23,15 @@
     let font = FONT;        // what glyphs are drawn in: the program's face, if any, then stack
     let cellBase = CELL;    // the cell the grid is fitted at
     let program;            // the Worker running Go, see worker.js; null once stopped
+    let local = null;       // the program where it is the page's own script (open's program)
     let drawer;             // the screen, below
     let cols = 0, rows = 0; // the grid the page reported to Go
     let ext = null;         // an add-on's frame and fit (open's extend), null without one
 
-    // Posts an event to Go; before the program starts, the start message carries the grid.
+    // Posts an event to the program; before Go starts, the start message carries the grid.
     function send(ev) {
-        if (program) program.postMessage({ type: 'event', event: ev });
+        if (local) local(ev);
+        else if (program) program.postMessage({ type: 'event', event: ev });
     }
 
     // tell calls back once open has returned its page, which the callback may use
@@ -485,8 +487,8 @@ void main() {
         return [Math.min(Math.max(x, 0), fc - 1), Math.min(Math.max(y, 0), fr - 1)];
     }
 
-    function initScreen() {
-        if (typeof WebAssembly === 'undefined') {
+    function initScreen(wasm) {
+        if (wasm && typeof WebAssembly === 'undefined') {
             tell('failed', 'WebAssembly is not supported by this browser', 'wasm');
             return false;
         }
@@ -562,6 +564,11 @@ void main() {
         program.postMessage({ type: 'start', exec: new URL(options.exec || 'wasm_exec.js', document.baseURI).href,
             bytes: bytes.buffer, argv: options.argv || ['js'], cols: cols, rows: rows, kept: kept,
             features: options.features || [], hold: !!options.hold }, [bytes.buffer]);
+        wire();
+    }
+
+    // wire starts the page's reports to a program that now takes them
+    function wire() {
         document.addEventListener('visibilitychange', function() {
             visibility();
             if (document.hidden) {
@@ -633,6 +640,7 @@ void main() {
     function stop() {
         const ended = program;
         program = null;
+        local = null;
         if (!ended) return;
         ended.terminate();
         if (touch) input.blur();   // nothing left to type into, and a keyboard would cover what the page says
@@ -1110,9 +1118,10 @@ void main() {
 
     const page = {
         touch: touch,
-        get running() { return !!program; },
+        get running() { return !!(program || local); },
         run: run,
         send: send,
+        post: function(msg) { if (local) onProgram({ data: msg }); },
         stop: stop,
         focus: focus,
         lost: lost,
@@ -1133,9 +1142,16 @@ void main() {
         for (const name of CALLBACKS) on[name] = (options.on && options.on[name]) || function() {};
         if (options.cell) cellBase = options.cell;
         if (options.font) font = stack = options.font;
-        if (!initScreen()) return page;
+        if (!initScreen(!options.program)) return page;
         if (options.extend) ext = options.extend(surface()) || null;
-        loadWasm(options);
+        if (!options.program) {
+            loadWasm(options);
+            return page;
+        }
+        // The page's own script is the program: it learns the grid once open has returned
+        local = options.program;
+        Promise.resolve().then(function() { send({ type: 'resize', cols: cols, rows: rows }); });
+        wire();
         return page;
     }
 

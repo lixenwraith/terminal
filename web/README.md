@@ -12,6 +12,11 @@ What a program built on this module for js/wasm runs in. The Go half is
 - `extra.js` is optional: `TerminalExtra`, an add-on a page opts into, with which
   a mouse selects the screen's text and the copy keys and the browser's own menu
   copy it ([extra.js](#extrajs)).
+- `frame.js` is optional: `TerminalFrame`, the frames of a page whose program is
+  its own script, with no Go ([frame.js](#framejs)).
+
+The scripts are the npm package `@lixenwraith/terminal-page` as they are, each
+defining its global; `capi/js/build.sh` packs it at a release's version.
 
 ## Build a page
 
@@ -56,6 +61,11 @@ document holds one page. `options`:
   (shift 1, alt 2, ctrl 4, meta 8), as a tap; its other buttons are the script's.
 - `wasm`: the program's URL. `worker` and `exec`: `worker.js` and `wasm_exec.js`
   by default. Each is resolved against the document.
+- `program`: in place of `wasm`, the program itself, a function of the page's own
+  script. It takes each event the page would send Go ([The bridge](#the-bridge)),
+  a `resize` first, once `open` has returned, and draws through the page
+  object's `post`. No worker runs, and of the options that follow only `cell`,
+  `font`, `extend` and `on` apply.
 - `argv`: the program's `os.Args`, `['js']` by default.
 - `kept`: `{name: text}`, what `PageKept(name)` returns, or a promise of it, which
   the start waits for and the download does not.
@@ -105,6 +115,9 @@ None runs before `open` has returned.
 - `run()`: starts a held program.
 - `send(event)`: an event to the program, as the page sends its own (below). A
   `type` terminal does not know goes to what `Page.Handle(type, fn)` registered.
+- `post(msg)`: from a program of the page's own script, what a worker would post:
+  `{type: 'frame', data}` with a frame `frame.js` encoded, answered `drawn` before
+  it returns, and `pointer`, `font`, `zoom` and `exit` as Go posts them.
 - `stop()`: ends the program's worker; no callback follows.
 - `focus()`: focuses the field, so keys reach the program.
 - `lost()`: lets go of every button and finger held, as the page does when its
@@ -179,6 +192,35 @@ keeps every press, key and menu as above; with it:
 
 A finger selects nothing, and a selection reaches no further than the frame on
 screen, which is all the page holds.
+
+## frame.js
+
+`TerminalFrame` makes the frames of a page that runs no Go, from cells its own
+script fills:
+
+- `encoder()` returns `{encode, sync}`. `encode(cells, cols, rows)` reads `cols`
+  by `rows` cells, a `Uint8Array` or an `ArrayBuffer`, and returns the
+  `terminal.RuneFrame` of the cells changed since its last call: every cell
+  after a resize or `sync()`, `null` when none changed. The frame is valid until
+  the next call.
+- A cell is 12 bytes, as Go's `terminal.Cell` lays one out: the rune in 4,
+  little-endian, the foreground in 3, the background in 3 and the attributes in
+  2. Its colors are drawn as `terminal.CellColors` reads them: reverse, dim, a
+  palette index and the terminal's own.
+- `cellRune(r)` is the code point a cell draws for `r`, as `terminal.CellRune`
+  has it. Its tables and the palette are written from the Go package: `go test
+  -run TestThePagesEncoderIsWrittenFromGo -update` rewrites them.
+
+A program that draws one red `A`:
+
+    const frames = TerminalFrame.encoder();
+    const page = TerminalPage.open({ container, canvas, input, program(ev) {
+        if (ev.type !== 'resize') return;
+        const cells = new DataView(new ArrayBuffer(ev.cols * ev.rows * 12));
+        cells.setUint32(0, 0x41, true);
+        cells.setUint8(4, 0xff);
+        page.post({ type: 'frame', data: frames.encode(cells.buffer, ev.cols, ev.rows) });
+    } });
 
 ## The bridge
 
