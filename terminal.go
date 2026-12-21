@@ -15,26 +15,38 @@ import (
 	"golang.org/x/term"
 )
 
-// Attr represents text attributes and how to read a cell's colors (bitmask)
+// Attr represents text attributes, how to read a cell's colors, and whether it
+// holds a wide rune or that rune's second column (bitmask)
 type Attr uint16
 
 const (
-	AttrNone      Attr = 0
-	AttrBold      Attr = 1 << 0
-	AttrDim       Attr = 1 << 1
-	AttrItalic    Attr = 1 << 2
-	AttrUnderline Attr = 1 << 3
-	AttrBlink     Attr = 1 << 4
-	AttrReverse   Attr = 1 << 5
-	AttrFg256     Attr = 1 << 6 // Fg.R is 256-color palette index
-	AttrBg256     Attr = 1 << 7 // Bg.R is 256-color palette index
-	AttrFgDefault Attr = 1 << 8 // Fg is the terminal's own (SGR 39); Fg is ignored
-	AttrBgDefault Attr = 1 << 9 // Bg is the terminal's own (SGR 49); Bg is ignored
-	// Bits 14 and 15 are tui's, marks on a Style that no cell holds
+	AttrNone          Attr = 0
+	AttrBold          Attr = 1 << 0
+	AttrDim           Attr = 1 << 1
+	AttrItalic        Attr = 1 << 2
+	AttrUnderline     Attr = 1 << 3 // a single underline, or the shape AttrUnderlineShape names
+	AttrBlink         Attr = 1 << 4
+	AttrReverse       Attr = 1 << 5
+	AttrFg256         Attr = 1 << 6 // Fg.R is 256-color palette index
+	AttrBg256         Attr = 1 << 7 // Bg.R is 256-color palette index
+	AttrFgDefault     Attr = 1 << 8 // Fg is the terminal's own (SGR 39); Fg is ignored
+	AttrBgDefault     Attr = 1 << 9 // Bg is the terminal's own (SGR 49); Bg is ignored
+	AttrStrikethrough Attr = 1 << 10
+	AttrWide          Attr = 1 << 13 // Rune is drawn in this column and the next, an AttrSpacer
+	AttrSpacer        Attr = 1 << 14 // the second column of the wide rune before it; Rune is 0
 )
 
-// AttrStyle masks only the style bits (excludes color mode flags)
-const AttrStyle Attr = AttrBold | AttrDim | AttrItalic | AttrUnderline | AttrBlink | AttrReverse
+// An underline's shape, AttrUnderline with the two bits AttrUnderlineShape masks
+const (
+	AttrUnderlineDouble Attr = AttrUnderline | 1<<11
+	AttrUnderlineCurly  Attr = AttrUnderline | 2<<11
+	AttrUnderlineDotted Attr = AttrUnderline | 3<<11
+	AttrUnderlineShape  Attr = 3 << 11
+)
+
+// AttrStyle masks only the style bits (excludes color mode flags and width)
+const AttrStyle Attr = AttrBold | AttrDim | AttrItalic | AttrUnderline | AttrBlink | AttrReverse |
+	AttrStrikethrough | AttrUnderlineShape
 
 // AttrFgColor and AttrBgColor mask the bits that say how to read Fg and Bg
 const (

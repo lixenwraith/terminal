@@ -21,7 +21,7 @@ func (r Region) Button(x, y int, label string, opts ButtonOpts) Region {
 	case opts.Disabled:
 		st = th.On(th.ButtonOff)
 	case opts.Focused && opts.Danger:
-		st, mark = Style{Fg: th.Error.Fg, Attr: th.Error.Attr&^bgBits | terminal.AttrReverse | markFg}, th.Glyphs.Pointer
+		st, mark = Style{Fg: th.Error.Fg, Attr: th.Error.Attr&^terminal.AttrBgColor | terminal.AttrReverse, marks: markFg}, th.Glyphs.Pointer
 	case opts.Focused:
 		st, mark = th.On(th.ButtonFocus), th.Glyphs.Pointer
 	}

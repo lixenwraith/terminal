@@ -1,7 +1,7 @@
 github.com/lixenwraith/color v0.2.1 h1:iD95ctiSoMshbze8c92aFt/EGOBdTvunyNtL+V6uTfQ=
 github.com/lixenwraith/color v0.2.1/go.mod h1:L/I3Vxp6pqslAIzWyZGgKCm2lyStHCA4vKaUoMUm7bU=
-github.com/lixenwraith/terminal v0.25.0 h1:1LwiRKEESbKBzccwbFhtWYppFeqNENohGwOZaN4jNUk=
-github.com/lixenwraith/terminal v0.25.0/go.mod h1:ormvhieg6o75y8nmIH0m5IunKho3Y+yiPBpB6AxzzzU=
+github.com/lixenwraith/terminal v0.26.0 h1:eQusZ1FAVq4I2lsdx38sRPs7tOroJEFwimzoDS3Zqqo=
+github.com/lixenwraith/terminal v0.26.0/go.mod h1:ormvhieg6o75y8nmIH0m5IunKho3Y+yiPBpB6AxzzzU=
 golang.org/x/sys v0.51.0 h1:GiQbI5SIsPK6ijvHbEJTccHfVpu1NeUOzk2I0ojkU/s=
 golang.org/x/sys v0.51.0/go.mod h1:hNLxWAXmnKAxqDtdwIYC4bM9oQPEecfsnNMuSxOs3og=
 golang.org/x/term v0.49.0 h1:oW3KVlANijdXEC55bgoaNdUeP5RwPj3Wlfc+I41q3+U=

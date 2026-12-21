@@ -179,7 +179,7 @@ func (r Region) Doc(d *DocState, opts DocOpts) {
 	d.Viewport.SetDimensions(len(d.rows), r.H)
 	th := opts.Theme.Full()
 	opts.TextStyle = opts.TextStyle.or(th.Text.ink())
-	opts.HeaderStyle = opts.HeaderStyle.or(Style{Fg: opts.TextStyle.Fg, Attr: opts.TextStyle.Attr | terminal.AttrBold})
+	opts.HeaderStyle = opts.HeaderStyle.or(Style{Fg: opts.TextStyle.Fg, Attr: opts.TextStyle.Attr | terminal.AttrBold, marks: opts.TextStyle.marks})
 	opts.KeyStyle = opts.KeyStyle.or(th.Accent)
 	opts.RuleStyle = opts.RuleStyle.or(th.Border)
 

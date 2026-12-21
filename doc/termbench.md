@@ -37,8 +37,9 @@ measured.
 
 ## What it does not say
 
-- Scenes hold one-column runes, all the module draws: wide runes and grapheme
-  clusters, which tcell and Bubble Tea carry the handling for, are not measured.
+- Scenes hold one-column runes: wide runes, which the module draws under
+  `AttrWide`, and grapheme clusters, which tcell and Bubble Tea carry the
+  handling for, are not measured.
 - A back to back row of the module lasts tens of milliseconds a run, and a busy
   machine moves it by half: `-libs terminal -runs 15` gives a steadier reference.
 - `live` times the frame call, which ends where a library hands the frame to a
@@ -244,3 +245,28 @@ workloads, every frame checked against an emulator: a log scrolling a line a
 frame at 240x66 14,149 → 331 bytes, text restyled word by word 111,552 → 78,012,
 bold sprites 5,410 → 4,511; the bot captures of all four scenarios at the three
 sizes 0.15 to 3.4 % fewer bytes, none scrolling.
+
+v0.26.0 against v0.25.0, one VM of that kind, six builds in turn sixteen times,
+pinned, medians of `-runs 7`; benchstat's n=16: v0.25.0, a second copy of it as
+a control, and v0.26.0, each plain and with `GOEXPERIMENT=simd`. A cell takes a
+wide rune and its spacer, strikethrough and an underline's shape; no scene holds
+them, so this is what the rest pays. A frame in microseconds; no row's bytes
+moved, and a row not here found no change in either build:
+
+```
+                     plain              simd
+                     v0.25.0  v0.26.0   v0.25.0  v0.26.0
+plasma 120x40 tc       123.0    120.5     121.1    118.8
+plasma 240x66 tc       437.3    423.2         ~        ~
+sparse 120x40 tc       39.45    38.50         ~        ~
+pal256 120x40 256          ~        ~     60.35    61.10
+```
+
+The control read plasma 240x66 truecolor 2.2 % faster and `text` 12 % faster in
+the plain build, as loud a run as that is. pal256 with simd ran 0.2 % more
+instructions in `flush`, and `render-eval/encvar.sh` read the encoder alone 2 to
+4 % faster on it, plasma in truecolor too, no row slower in either build. Counted
+by `irbench.sh` at 240x66, `flush` runs 0.47 % fewer instructions on plasma in
+truecolor, 0.45 % fewer in 256 colors, 0.06 % more on `text`, 0.2 % more on
+pal256, and on render-eval's workloads 0.6 % fewer on sparse sprites and 2.8 %
+fewer on text restyled word by word.

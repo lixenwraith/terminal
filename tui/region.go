@@ -112,7 +112,7 @@ func (r Region) fill(ch rune, s Style, opaque bool) {
 			}
 		case first == nil:
 			for i := range cells {
-				cells[i] = terminal.Cell{Rune: ch, Fg: s.Fg, Bg: s.Bg, Attrs: s.Attr &^ marks}
+				cells[i] = terminal.Cell{Rune: ch, Fg: s.Fg, Bg: s.Bg, Attrs: s.Attr}
 			}
 			first = cells
 		default:

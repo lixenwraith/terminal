@@ -361,28 +361,28 @@ every modifier, a report level that asks for it, and `AppendKey` sending it.
 - Affected files: `frames.go` (`CellColors`, `CellFrame`), `glyph/raster.go`,
   `window/ximage.go`, `window/window_windows.go`, `web/page.js`, `android/`
 
-Of the six styles a host draws dim and reverse; the frame record a page and a
-view read has no attributes. The raster names the rows a frame changed as one
+Of the seven styles a host draws dim and reverse, of an underline's shapes none,
+and of a wide rune's pair U+FFFD and a space; the frame record a page and a view
+read has no attributes. The raster names the rows a frame changed as one
 range, copied full width, and a scrolled screen is drawn and copied whole:
 through the X server's copy a frame that changes every cell took 6.1 ms at
 1920x1080 and 26.8 ms at 3840x2160.
 
-Closes with underlines drawn in code and strikes for bold and italic, an
-attribute word in the frame record, the changed rows as a set, and a scroll
-that the raster and the server's copy carry out.
+Closes with underlines in each shape and strikethrough drawn in code, strikes
+for bold and italic, a pair drawn in two columns, an attribute word in the frame
+record, the changed rows as a set, and a scroll that the raster and the server's
+copy carry out.
 
-## A cell has no wide rune, strikethrough or underline style
+## A cell holds one rune, no underline color and no link
 
 - Priority: P1
-- Affected files: `terminal.go` (`Attr`), `output.go`, `tui/style.go`
+- Affected files: `terminal.go` (`Cell`), `output.go`
 
-Four `Attr` bits are free in a cell and two more are `tui`'s marks; a cell an
-emulator fills needs five: a wide rune, its spacer, strikethrough and two for an
-underline's shape. Closes with `tui`'s marks in a field of its own `Style`, the
-five bits with their SGR, a wide rune drawn in two columns under its bit, and a
-`RuneWidth` over the tables `CellRune` reads; a cluster as an id in `Rune` past
-U+10FFFF, and an underline's color and a link in a plane beside the cells, come
-after, the cell staying 12 bytes.
+A cell an emulator fills holds one rune, so a grapheme cluster (a base and the
+marks `RuneWidth` gives no column) has no cell, and an underline has no color of
+its own nor a cell a link. Closes with a cluster as an id in `Rune` past
+U+10FFFF, and an underline's color and a link in a plane beside the cells, the
+cell staying 12 bytes.
 
 ## The Windows console backend has run under Wine alone
 
