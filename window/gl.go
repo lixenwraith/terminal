@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"runtime"
 	"strings"
+	"sync"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -154,6 +155,7 @@ type symbol struct {
 }
 
 var loaded struct {
+	mu     sync.Mutex // held while load binds, so a call that comes meanwhile waits
 	done   bool
 	err    error
 	gl     *glLib  // the GL library bound, nil where EGL or none loads
@@ -184,9 +186,11 @@ func xError(dpy uintptr, e *xErrorEvent) uintptr {
 }
 
 // load opens Xlib, and EGL and the first GL library that loads, and binds every
-// entry point, once; Xlib missing is an error, GL missing leaves the window the X
-// server's own drawing, and neither is a panic
+// entry point, once whatever goroutines call it; Xlib missing is an error, GL
+// missing leaves the window the X server's own drawing, and neither is a panic
 func load() error {
+	loaded.mu.Lock()
+	defer loaded.mu.Unlock()
 	if !loaded.done {
 		loaded.done, loaded.gl = true, nil
 		loaded.err = bindLib(libX11, xSyms, []symbol{{"XkbSetDetectableAutoRepeat", &xkbSetDetectableAutoRepeat}})

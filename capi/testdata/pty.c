@@ -1,12 +1,13 @@
 // The library on a pseudo-terminal, the parent playing the terminal: the child
 // draws a frame, reads a key, follows a resize through the hook and the queue,
-// watches the ready descriptor, takes a kill itself or as an event, and restores
-// the screen. The child runs this program again rather than going on after the
-// fork, which the library refuses.
+// watches the ready descriptor, takes a kill itself or as an event, restores the
+// screen, and makes its calls from three threads at once. The child runs this
+// program again rather than going on after the fork, which the library refuses.
 #define _DEFAULT_SOURCE
 #define _DARWIN_C_SOURCE
 #include <errno.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -14,6 +15,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/wait.h>
+#include <termios.h>
 #include <time.h>
 #include <unistd.h>
 #if defined(__linux__)
@@ -74,8 +76,65 @@ static lxt_event next(lxt_terminal *t, int type) {
 	_exit(1);
 }
 
+// A round's three threads wait at the gate until all are made, so their calls race
+static pthread_mutex_t gate_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t gate_cv = PTHREAD_COND_INITIALIZER;
+static int gate_in, gate_round;
+
+static void gate(void) {
+	pthread_mutex_lock(&gate_mu);
+	int round = gate_round;
+	if (++gate_in == 3) {
+		gate_in = 0;
+		gate_round++;
+		pthread_cond_broadcast(&gate_cv);
+	}
+	while (round == gate_round)
+		pthread_cond_wait(&gate_cv, &gate_mu);
+	pthread_mutex_unlock(&gate_mu);
+}
+
+static lxt_cell frame[80 * 24];
+
+static void *drawing(void *t) {
+	gate();
+	lxt_init(t);
+	for (int i = 0; i < 20; i++) {
+		lxt_flush(t, frame, 80, 24);
+		lxt_show_cursor(t, i % 2);
+		lxt_move_cursor(t, i, 0);
+	}
+	return NULL;
+}
+
+// A suspend here is refused, the child leading its session, once the screen is left
+static void *stopping(void *t) {
+	gate();
+	lxt_init(t);
+	lxt_set_mouse(t, LXT_MOUSE_MODE_CLICK);
+	lxt_suspend(t);
+	lxt_set_mouse(t, LXT_MOUSE_MODE_NONE);
+	return NULL;
+}
+
+static long pause_ns; // how long the round's finish waits after the gate
+
+static void *finishing(void *t) {
+	gate();
+	nanosleep(&(struct timespec){0, pause_ns}, NULL);
+	lxt_fini(t);
+	return NULL;
+}
+
+static int same(const struct termios *a, const struct termios *b) {
+	return a->c_iflag == b->c_iflag && a->c_oflag == b->c_oflag && a->c_cflag == b->c_cflag &&
+	       a->c_lflag == b->c_lflag;
+}
+
 static int child(void) {
 	setenv("TERM", "xterm-256color", 1);
+	struct termios found, now;
+	REQUIRE(tcgetattr(0, &found) == 0, "tcgetattr\n");
 	struct sigaction sa = {.sa_handler = killed, .sa_flags = SA_ONSTACK};
 	REQUIRE(sigaction(SIGTERM, &sa, NULL) == 0, "sigaction\n");
 	lxt_terminal *t = lxt_new(LXT_COLOR_MODE_TRUE_COLOR);
@@ -127,8 +186,53 @@ static int child(void) {
 	REQUIRE(lxt_fini(t) == LXT_OK, "fini\n");
 	REQUIRE(lxt_poll(t, evs, 8, 0) == 1 && evs[0].type == LXT_EVENT_CLOSED, "no close after fini\n");
 	lxt_free(t);
+
+	// Two threads start a terminal, draw and stop it while a third finishes it,
+	// later each round: whichever comes first, the terminal is left as found
+	for (int i = 0; i < cols * rows; i++)
+		frame[i] = (lxt_cell){'a' + i % 26, {200, 200, 200}, {0, 0, 0}, 0};
+	for (int round = 0; round < 10; round++) {
+		pause_ns = round * 100000L;
+		t = lxt_new(LXT_COLOR_MODE_TRUE_COLOR);
+		pthread_t th[3];
+		void *(*calls[3])(void *) = {drawing, stopping, finishing};
+		for (int k = 0; k < 3; k++)
+			REQUIRE(pthread_create(&th[k], NULL, calls[k], t) == 0, "pthread_create\n");
+		for (int k = 0; k < 3; k++)
+			pthread_join(th[k], NULL);
+		REQUIRE(lxt_fini(t) == LXT_OK, "fini after the threads\n");
+		REQUIRE(tcgetattr(0, &now) == 0 && same(&now, &found), "round %d left the terminal raw\n", round);
+		lxt_free(t);
+	}
 	say("done\n");
 	return 0;
+}
+
+static char screen[1 << 20]; // what the child wrote, as far as it fits
+static size_t got;
+
+// take reads what the child wrote, keeps what fits and answers each status
+// request as a terminal does; false once there is nothing to read
+static int take(int master) {
+	static const char status[] = "\x1b[5n";
+	static int matched; // the bytes of a request the reads so far end with
+	char b[4096];
+	ssize_t n = read(master, b, sizeof b);
+	if (n <= 0)
+		return 0;
+	size_t room = sizeof screen - got - 1, keep = (size_t)n < room ? (size_t)n : room;
+	memcpy(screen + got, b, keep);
+	got += keep;
+	screen[got] = 0;
+	for (ssize_t i = 0; i < n; i++) {
+		matched = b[i] == status[matched] ? matched + 1 : b[i] == status[0];
+		if (matched == (int)sizeof status - 1) {
+			matched = 0;
+			if (write(master, "\x1b[0n", 4) != 4)
+				return 0;
+		}
+	}
+	return 1;
 }
 
 // The parent: a terminal that answers each step of the child's
@@ -150,8 +254,8 @@ static int parent(const char *self) {
 	}
 	close(rep[1]);
 
-	static char screen[1 << 20], lines[4096];
-	size_t got = 0, have = 0;
+	static char lines[4096];
+	size_t have = 0;
 	int step = 0;
 	const char *steps[] = {"drawn\n", "key\n", "resized\n", "ready\n", "own\n", "again\n", "done\n"};
 	const int last = sizeof steps / sizeof *steps;
@@ -161,12 +265,8 @@ static int parent(const char *self) {
 		struct pollfd pf[2] = {{master, POLLIN, 0}, {rep[0], POLLIN, 0}};
 		if (poll(pf, 2, 200) < 0 && errno != EINTR)
 			return perror("poll"), 1;
-		if (pf[0].revents & POLLIN) {
-			ssize_t n = read(master, screen + got, sizeof screen - got - 1);
-			if (n > 0)
-				got += (size_t)n;
-			screen[got] = 0;
-		}
+		if (pf[0].revents & POLLIN)
+			take(master);
 		if (pf[1].revents & (POLLIN | POLLHUP)) {
 			ssize_t n = read(rep[0], lines + have, sizeof lines - have - 1);
 			if (n > 0)
@@ -207,14 +307,9 @@ static int parent(const char *self) {
 	}
 	for (time_t end = time(NULL) + 2; time(NULL) < end;) { // what the child wrote last
 		struct pollfd pf = {master, POLLIN, 0};
-		if (poll(&pf, 1, 100) < 1)
+		if (poll(&pf, 1, 100) < 1 || !take(master))
 			break;
-		ssize_t n = read(master, screen + got, sizeof screen - got - 1);
-		if (n <= 0)
-			break;
-		got += (size_t)n;
 	}
-	screen[got] = 0;
 	int status = 0;
 	if (step < last) {
 		kill(pid, SIGKILL);

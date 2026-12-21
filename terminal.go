@@ -75,13 +75,15 @@ type Terminal interface {
 	// Init enters raw mode, alternate screen buffer, hides cursor
 	Init() error
 
-	// Fini restores terminal state. Safe to call multiple times
+	// Fini restores terminal state. Safe to call more than once, from any
+	// goroutine: each call returns once the state is restored
 	Fini()
 
 	// Suspend gives the screen back for a while, as Ctrl+Z does a program in a
 	// cooked terminal: a terminal's process stops until its shell continues it,
 	// then takes the screen back with its modes and draws the next frame whole; a
-	// window is minimized. The error says why where it cannot.
+	// window is minimized. Other goroutines' calls meanwhile draw nothing on the
+	// screen given back. The error says why where it cannot.
 	Suspend() error
 
 	Size() (width, height int)
@@ -198,6 +200,9 @@ type termImpl struct {
 	mu          sync.Mutex
 	initialized bool
 	finalized   bool
+	finiDone    chan struct{} // closed as the first Fini ends
+	suspended   bool          // the screen is given back: a call holds or notes what it would write
+	resumed     chan struct{} // closed as the suspend in progress ends
 	mouseMode   MouseMode
 	paste       bool
 	focus       bool // SetFocusMode asked for focus reports
@@ -284,6 +289,7 @@ func newTerm(b Backend, c ColorMode) *termImpl {
 		answered:    make(chan struct{}, 1),
 		quit:        make(chan struct{}),
 		writerDone:  make(chan struct{}),
+		finiDone:    make(chan struct{}),
 	}
 }
 
@@ -361,15 +367,22 @@ type suspender interface {
 	suspend() error
 }
 
-// Suspend leaves the screen as Fini does, the modes it undoes noted, has the
-// backend stop the process, and sets the screen and the modes up again on its
-// return; the size is read again, the shell's terminal having changed it alone
+// Suspend leaves the screen as Fini does, has the backend stop the process, and
+// sets the screen up again on its return with the modes asked for meanwhile; the
+// size is read again, the shell's terminal having changed it alone. A frame
+// flushed meanwhile is held and drawn whole on return, a request of the input
+// reader's waits for it, and a second Suspend returns with the first.
 func (t *termImpl) Suspend() error {
 	s, ok := t.backend.(suspender)
 	if !ok {
 		return errors.New("terminal: no suspend on this terminal")
 	}
 	t.mu.Lock()
+	if t.suspended {
+		t.awaitResumeLocked()
+		t.mu.Unlock()
+		return nil
+	}
 	if !t.initialized || t.finalized {
 		t.mu.Unlock()
 		return nil
@@ -379,17 +392,17 @@ func (t *termImpl) Suspend() error {
 		return errors.New("terminal: no suspend while the console's keyboard is raw")
 	}
 	t.releaseLocked()
-	mode, proto, focus, o := t.mouseMode, t.keyProto, t.focus || t.protoFocus, t.output
-	if mode != MouseModeNone {
-		t.setMouseModeLocked(MouseModeNone)
-	}
+	t.suspended, t.resumed = true, make(chan struct{})
+	o := t.output
+	t.holdMouseLocked()
 	if t.paste {
 		o.buf = append(o.buf, csiPasteOff...)
 	}
-	if proto {
+	if t.keyProto {
 		o.buf = append(o.buf, csiKeyPop...)
+		keyProtoPushed.Store(false)
 	}
-	if focus {
+	if t.focus || t.protoFocus {
 		o.buf = append(o.buf, csiFocusOff...)
 	}
 	o.buf = append(o.buf, csiCursorShow...)
@@ -405,7 +418,10 @@ func (t *termImpl) Suspend() error {
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.suspended = false
+	close(t.resumed)
 	o.buf = append(o.buf, csiAltScreenEnter...)
+	o.clearNext = true
 	if !t.cursorVisible.Load() {
 		o.buf = append(o.buf, csiCursorHide...)
 	}
@@ -413,21 +429,32 @@ func (t *termImpl) Suspend() error {
 	if t.paste {
 		o.buf = append(o.buf, csiPasteOn...)
 	}
-	if proto {
+	if t.keyProto {
 		o.buf = append(o.buf, csiKeyPush...)
+		keyProtoPushed.Store(true)
 	}
-	if focus {
+	if t.focus || t.protoFocus {
 		o.buf = append(o.buf, csiFocusOn...)
 	}
-	if mode != MouseModeNone {
-		t.setMouseModeLocked(mode)
-	}
-	o.clearNext = true
-	t.sendLocked()
 	if w, h := t.backend.Size(); w != o.width || h != o.height {
 		t.postSize(w, h)
 	}
+	t.mouseBackLocked()
+	t.releaseLocked()
+	t.movedLocked()
+	t.sendLocked()
 	return err
+}
+
+// awaitResumeLocked waits, mu released meanwhile, until no suspend is in
+// progress. Caller MUST hold mu.
+func (t *termImpl) awaitResumeLocked() {
+	for t.suspended {
+		resumed := t.resumed
+		t.mu.Unlock()
+		<-resumed
+		t.mu.Lock()
+	}
 }
 
 // postSize posts a resize to the terminal's size, the last one posted
@@ -436,14 +463,22 @@ func (t *termImpl) postSize(w, h int) {
 	postResize(t.resizeCh, ResizeEvent{Width: w, Height: h})
 }
 
-// Fini restores terminal state
+// Fini restores terminal state once a suspend in progress has taken the screen
+// back; a call that finds another begun returns as that one ends
 func (t *termImpl) Fini() {
 	t.mu.Lock()
-	if !t.initialized || t.finalized {
+	t.awaitResumeLocked()
+	if t.finalized {
+		t.mu.Unlock()
+		<-t.finiDone
+		return
+	}
+	if !t.initialized {
 		t.mu.Unlock()
 		return
 	}
 	t.finalized = true
+	defer close(t.finiDone)
 	t.holding = false // a frame not yet drawn is not drawn over the restored screen
 	if t.paceTimer != nil {
 		t.paceTimer.Stop()
@@ -519,8 +554,8 @@ func (t *termImpl) ColorMode() ColorMode {
 }
 
 // Flush renders cells and queues them for the terminal, or holds them while the
-// writer has output to finish: a write out, or what it has yet to take. Holds lock
-// for entire operation to prevent race with Clear/MoveCursor
+// writer has output to finish (a write out, or what it has yet to take) and while
+// suspended. Holds lock for entire operation to prevent race with Clear/MoveCursor
 func (t *termImpl) Flush(cells []Cell, width, height int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -546,12 +581,12 @@ func (t *termImpl) Flush(cells []Cell, width, height int) {
 	t.movedLocked()
 }
 
-// waitsLocked reports whether a frame flushed now waits, as one does while output
-// is out or queued, and whether for the pace, which holds frames for its answers.
-// Caller MUST hold mu.
+// waitsLocked reports whether a frame flushed now waits, as one does while
+// suspended and while output is out or queued, and whether for the pace, which
+// holds frames for its answers. Caller MUST hold mu.
 func (t *termImpl) waitsLocked() (waits, paced bool) {
 	paced = t.pace.state != paceOff && t.pace.holds(time.Now())
-	return paced || t.writeSince.Load() != 0 || len(t.queued) > 0, paced
+	return t.suspended || paced || t.writeSince.Load() != 0 || len(t.queued) > 0, paced
 }
 
 // renderLocked diffs one frame into the queue. Caller MUST hold mu.
@@ -642,6 +677,10 @@ func (t *termImpl) Clear(bg color.RGB) {
 	if !t.initialized || t.finalized {
 		return
 	}
+	if t.suspended { // the screen comes back blank, which covers a frame held
+		t.holding = false
+		return
+	}
 
 	t.releaseLocked()
 	t.output.clear(bg, 0)
@@ -658,6 +697,10 @@ func (t *termImpl) SetCursorVisible(visible bool) {
 	defer t.mu.Unlock()
 
 	if !t.initialized || t.finalized {
+		return
+	}
+	if t.suspended {
+		t.output.cursorShown = visible // shown or hidden as the screen comes back
 		return
 	}
 
@@ -696,9 +739,9 @@ func (t *termImpl) MoveCursor(x, y int) {
 
 	// A held frame stays held, for a newer one to replace, and the move follows
 	// whichever is drawn: a program placing a shown cursor after each frame queues
-	// no frame for it
+	// no frame for it. While suspended the move waits for the screen.
 	t.moveTo, t.moving = [2]int{x, y}, true
-	if !t.holding {
+	if !t.holding && !t.suspended {
 		t.movedLocked()
 	}
 }
@@ -755,8 +798,8 @@ func (t *termImpl) SetMouseMode(mode MouseMode) error {
 	if !t.initialized || t.finalized {
 		return nil
 	}
-	if t.consoleRaw {
-		t.mouseMode = mode // reported once the console's keyboard is cooked again
+	if t.consoleRaw || t.suspended {
+		t.mouseMode = mode // reported once the console's keyboard is cooked or the screen back
 		return nil
 	}
 	t.setMouseModeLocked(mode)
@@ -834,6 +877,9 @@ func (t *termImpl) SetPasteMode(on bool) error {
 	}
 	t.paste = on
 	t.input.pasteMode.Store(on)
+	if t.suspended {
+		return nil // turned on as the screen comes back
+	}
 	t.releaseLocked()
 	if on {
 		t.output.buf = append(t.output.buf, csiPasteOn...)
@@ -853,6 +899,10 @@ func (t *termImpl) SetFocusMode(on bool) error {
 		return nil
 	}
 	t.input.focusMode.Store(on)
+	if t.suspended {
+		t.focus = on // asked of the terminal as the screen comes back
+		return nil
+	}
 	t.releaseLocked()
 	t.setFocusLocked(on, t.protoFocus)
 	t.sendLocked()
@@ -877,12 +927,13 @@ func (t *termImpl) setFocusLocked(app, proto bool) {
 var keyProtoPushed atomic.Bool
 
 // keyWrite queues seq, the input reader's request, for the terminal unless Fini
-// has begun; pushed is whether the protocol's flags are pushed once it is
-// written, which Fini and EmergencyReset undo, and focus whether the protocol
-// reads focus reports from then
+// has begun, once a suspend in progress has taken the screen back; pushed is
+// whether the protocol's flags are pushed once it is written, which Fini and
+// EmergencyReset undo, and focus whether the protocol reads focus reports from then
 func (t *termImpl) keyWrite(seq []byte, pushed, focus bool) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.awaitResumeLocked()
 	if !t.initialized || t.finalized {
 		return false
 	}
@@ -902,11 +953,11 @@ func (t *termImpl) keyWrite(seq []byte, pushed, focus bool) bool {
 // for the console to take what is queued, its mouse reports off among it
 const consoleDrainTimeout = 500 * time.Millisecond
 
-// keysRaw switches the console's keyboard raw for the input reader: false
-// when it stays cooked, and whether it may not for a later ask. The console
-// types its mouse reports into the input the keycodes come through, so they
-// are off while it is raw, the console having taken that before the switch,
-// which drops reports already sent.
+// keysRaw switches the console's keyboard raw for the input reader, on the
+// screen a suspend in progress takes back: false when it stays cooked, and
+// whether it may not for a later ask. The console types its mouse reports into
+// the input the keycodes come through, so they are off while it is raw, the
+// console having taken that before the switch, which drops reports already sent.
 func (t *termImpl) keysRaw() (ok, again bool) {
 	c := t.input.console
 	if !c.prepare() {
@@ -914,14 +965,11 @@ func (t *termImpl) keysRaw() (ok, again bool) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.awaitResumeLocked()
 	if !t.initialized || t.finalized {
 		return false, false
 	}
-	mode := t.mouseMode
-	if mode != MouseModeNone {
-		t.setMouseModeLocked(MouseModeNone)
-		t.mouseMode = mode
-	}
+	t.holdMouseLocked()
 	t.consoleRaw = true
 	if t.idleLocked(consoleDrainTimeout) && !t.finalized && c.raw() {
 		return true, false
@@ -941,8 +989,17 @@ func (t *termImpl) keysCooked() {
 	}
 }
 
-// mouseBackLocked ends the hold on mouse reports the console's keyboard put
-// while raw, reporting as asked. Caller MUST hold mu.
+// holdMouseLocked turns mouse reports off and keeps the mode asked for, which
+// mouseBackLocked reports again. Caller MUST hold mu.
+func (t *termImpl) holdMouseLocked() {
+	if mode := t.mouseMode; mode != MouseModeNone {
+		t.setMouseModeLocked(MouseModeNone)
+		t.mouseMode = mode
+	}
+}
+
+// mouseBackLocked ends the hold on mouse reports that a raw console's keyboard
+// or a suspend put, reporting as asked. Caller MUST hold mu.
 func (t *termImpl) mouseBackLocked() {
 	t.consoleRaw = false
 	if mode := t.mouseMode; mode != MouseModeNone && !t.finalized {

@@ -110,6 +110,12 @@ techniques, a bullet each. Delete a note the code has since made impossible.
 - liblxt's pump reads each close as it comes and ends at the first, so a host
   that hangs is reset at the third signal: `ttyleft -sig
   1s:TERM,1500ms:TERM,2s:TERM` on one that polls nothing shows it.
+- An archive built with `-race` runs in a C program on Linux amd64 only linked
+  `-no-pie`: a PIE one ends at start with `ThreadSanitizer failed to allocate`
+  and status 66. C's `main` never reaches Go's race exit, so a race is a failure
+  only under `GORACE=halt_on_error=1`.
+- The pty test's parent answers each status request (`ESC [ 5 n`): unanswered,
+  every `Fini` and `Suspend` waits out `paceSettle`, half a second.
 - zig (`pip install ziglang`, `python3 -m ziglang cc -target aarch64-macos` or
   `x86_64-freebsd`) builds the archive for macOS and FreeBSD and links the tests
   against it; its macOS headers have no `<util.h>`, so the pty test compiles only
@@ -258,6 +264,8 @@ techniques, a bullet each. Delete a note the code has since made impossible.
 - Two agents on one machine collide on a hard-coded X display number: start
   Xvfb only where `/tmp/.X11-unix/XN` does not exist. `pkill -f name` also kills
   the shell whose command line names it: `pkill -x`.
+- `load` binds without a display: a scratch test under `-overlay` calls it from
+  goroutines with `-race` wherever `libX11.so.6` is installed, no Xvfb needed.
 
 ## termbench
 
@@ -362,6 +370,9 @@ techniques, a bullet each. Delete a note the code has since made impossible.
 
 - A test over a host is deterministic with an unbuffered `Events` channel: a
   send returns once the Terminal is done with the event before it.
+- A test that polls a Terminal's state under its `mu` while other goroutines
+  loop on its calls reads it tens of milliseconds late: a backend's own method
+  signaling from inside the call (its `Fini`, its `suspend`) is the cue.
 - A test that finds a frame by its rune in what was written draws runes no
   sequence holds (`α`, `β`): `Init`'s REP probe writes `b` and `c` to a
   terminal that can be asked.
