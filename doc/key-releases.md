@@ -138,7 +138,7 @@ a key as far as it knows it:
 `BenchmarkParseInput` reads each input whole and takes its events off the queue:
 typed text with UTF-8 and edits (1,024 bytes), a bracketed paste of 3,840 bytes,
 200 pointer reports, and the key protocol's press and release of 43 keys. Before
-is v0.26.1, after this release; one core of a shared 2.1 GHz Xeon, the two test
+is v0.26.1, after v0.27.0; one core of a shared 2.1 GHz Xeon, the two test
 binaries in turn. ns/op is the median of 30 runs of 20,000 iterations each;
 instructions are callgrind's in `parseInput` and what it calls, 2,000
 iterations, the paste's varying with the collector's marking, its parser's own
