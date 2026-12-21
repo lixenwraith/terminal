@@ -339,6 +339,113 @@ func TestCtrlShiftVOrShiftInsertPastesTheClipboard(t *testing.T) {
 	}
 }
 
+// TestACopyIsWhatAPasteReads: text a window copies to the clipboard or to the
+// primary selection is the paste that window, and another one, posts when asked
+// for that selection, a text past one plain request among them
+func TestACopyIsWhatAPasteReads(t *testing.T) {
+	xvfb(t)
+	cfg := Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 10}
+	var wins [2]*Window
+	for i := range wins {
+		w, err := Open(cfg)
+		if err != nil {
+			t.Skip(err)
+		}
+		defer w.Close()
+		wins[i] = w
+	}
+	pasted := func(w *Window, sel Selection) string {
+		w.Paste(sel)
+		for until := time.After(10 * time.Second); ; {
+			select {
+			case ev := <-w.Events():
+				if ev.Type == terminal.EventPaste {
+					return ev.Text
+				}
+			case <-until:
+				return "no paste"
+			}
+		}
+	}
+	for _, c := range []struct {
+		sel  Selection
+		text string
+	}{
+		{Clipboard, "héllo\nworld ✓"},
+		{Primary, "selected"},
+		{Clipboard, strings.Repeat("0123456789abcdef", 1<<16)},
+	} {
+		wins[0].Copy(c.sel, c.text)
+		for i, w := range wins { // its own paste first: the copy is then the server's to hand on
+			if got := pasted(w, c.sel); got != c.text {
+				t.Errorf("selection %d, window %d: pasted %d bytes, %.20q; want the %d copied", c.sel, i, len(got), got, len(c.text))
+			}
+		}
+	}
+	if got := pasted(wins[1], Primary); got != "selected" {
+		t.Errorf("after a copy to the clipboard the primary selection pastes %.20q, want its own text", got)
+	}
+}
+
+// TestARequestorThatIsGoneEndsNothing: an answer to a selection's requestor whose
+// window no longer exists is an X error, which Xlib ends the process on, dropped
+func TestARequestorThatIsGoneEndsNothing(t *testing.T) {
+	xvfb(t)
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	cfg := Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 10}
+	w := newWindow(cfg)
+	if err := w.open(cfg); err != nil {
+		t.Skip(err)
+	}
+	defer w.release()
+	w.offer(Clipboard, "text")
+	for _, target := range []uintptr{w.targets, w.utf8} {
+		var ev xEvent
+		at := func(off uintptr) *uintptr { return (*uintptr)(unsafe.Add(unsafe.Pointer(&ev), off)) }
+		*(*int32)(unsafe.Pointer(&ev)) = xSelectionRequest
+		*at(24), *at(32), *at(40) = w.dpy, w.win, 0x7ffffff0 // a window of no client's
+		*at(48), *at(56), *at(64) = w.selections[Clipboard], target, w.pasteAtom
+		w.handle(&ev)
+		xSync(w.dpy, 0) // the errors are in by its return
+	}
+}
+
+// TestTheTitleSetIsTheWindowsName: a title set while the window is open is the
+// name a window manager reads, in UTF-8
+func TestTheTitleSetIsTheWindowsName(t *testing.T) {
+	xvfb(t)
+	w, err := Open(Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 10})
+	if err != nil {
+		t.Skip(err)
+	}
+	defer w.Close()
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	dpy := xOpenDisplay(0)
+	if dpy == 0 {
+		t.Skip("no display")
+	}
+	defer xCloseDisplay(dpy)
+	const title = "ünï ✓"
+	w.SetTitle(title)
+	var got string
+	for until := time.Now().Add(5 * time.Second); got != title && time.Now().Before(until); time.Sleep(10 * time.Millisecond) {
+		var kind uintptr
+		var format int32
+		var n, after uint64
+		var data *byte
+		xGetWindowProperty(dpy, w.win, xInternAtom(dpy, "_NET_WM_NAME", 0), 0, propWhole, 0, 0, &kind, &format, &n, &after, &data)
+		if data != nil {
+			got = string(unsafe.Slice(data, n))
+			xFree(data)
+		}
+	}
+	if got != title {
+		t.Errorf("the window is named %q, want %q", got, title)
+	}
+}
+
 // TestTheWindowDrawsWithEachGLLibraryThatLoads: desktop OpenGL takes the context
 // and the shaders GLES 2 takes, so the window draws with GL on a system that has it
 // and no GLES, as a Steam Linux Runtime

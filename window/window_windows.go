@@ -5,6 +5,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"unicode/utf16"
 	"unsafe"
 
 	"github.com/lixenwraith/terminal"
@@ -75,6 +76,11 @@ var (
 	procOpenClipboard                 = proc(user32, "OpenClipboard")
 	procCloseClipboard                = proc(user32, "CloseClipboard")
 	procGetClipboardData              = proc(user32, "GetClipboardData")
+	procEmptyClipboard                = proc(user32, "EmptyClipboard")
+	procSetClipboardData              = proc(user32, "SetClipboardData")
+	procSetWindowTextW                = proc(user32, "SetWindowTextW")
+	procGlobalAlloc                   = proc(kernel, "GlobalAlloc")
+	procGlobalFree                    = proc(kernel, "GlobalFree")
 	procGlobalLock                    = proc(kernel, "GlobalLock")
 	procGlobalUnlock                  = proc(kernel, "GlobalUnlock")
 	procStretchDIBits                 = proc(gdi32, "StretchDIBits")
@@ -108,7 +114,7 @@ const (
 	wmRButtonDown, wmRButtonUp, wmMButtonDown, wmMButtonUp   = 0x0204, 0x0205, 0x0207, 0x0208
 	wmMouseWheel, wmXButtonDown, wmXButtonUp, wmMouseHWheel  = 0x020A, 0x020B, 0x020C, 0x020E
 	wmEnterMenuLoop, wmSizing, wmEnterSizeMove, wmDpiChanged = 0x0211, 0x0214, 0x0231, 0x02E0
-	wmStop, wmIconify                                        = 0x8000, 0x8001 // WM_APP on
+	wmStop, wmIconify, wmTold                                = 0x8000, 0x8001, 0x8002 // WM_APP on
 )
 
 // Arguments and flags of the calls above, under their Win32 names
@@ -122,6 +128,7 @@ const (
 	mkLButton, mkRButton, mkMButton       = 0x0001, 0x0002, 0x0010
 	mkButtons                             = mkLButton | mkRButton | mkMButton | 0x0020 | 0x0040 // and the X buttons
 	cfUnicodeText, srcCopy                = 13, 0x00CC0020
+	gmemMoveable                          = 0x0002
 	blackness, colorOnColor               = 0x00000042, 3
 	gwlStyle                              = ^uintptr(15) // -16
 	dpiPerMonitorV2                       = ^uintptr(3)  // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, -4
@@ -263,6 +270,8 @@ func (w *Window) relay() {
 			w.keys.Ask(a.report, a.allow, true) // Windows tells a repeat from a press
 		case <-w.iconify:
 			procPostMessageW.Call(w.hwnd, wmIconify, 0, 0)
+		case <-w.told:
+			procPostMessageW.Call(w.hwnd, wmTold, 0, 0)
 		}
 	}
 }
@@ -450,6 +459,9 @@ func (w *Window) handle(message uint32, wParam, lParam uintptr) uintptr {
 	case wmIconify:
 		procShowWindow.Call(w.hwnd, windows.SW_MINIMIZE)
 		return 0
+	case wmTold:
+		w.heed()
+		return 0
 	case wmKillFocus, wmActivate, wmEnterMenuLoop, wmEnterSizeMove:
 		// The keys' and the buttons' releases go elsewhere from here: to another
 		// window, or to a loop of the system's that moves the window or runs its menu
@@ -615,6 +627,48 @@ func (w *Window) wheel(sideways bool, wParam uintptr) {
 		} else if ev, ok := w.pointerEvent(int(point[0]), int(point[1]), button, terminal.MouseActionPress, mods); ok {
 			w.post(ev)
 		}
+	}
+}
+
+// setTitle names the window
+func (w *Window) setTitle(title string) {
+	if p, err := windows.UTF16PtrFromString(title); err == nil {
+		procSetWindowTextW.Call(w.hwnd, uintptr(unsafe.Pointer(p)))
+	}
+}
+
+// request posts the clipboard's text; Windows keeps no primary selection
+func (w *Window) request(sel Selection) {
+	if sel == Clipboard {
+		w.paste()
+	}
+}
+
+// offer puts text on the clipboard, its line ends made CR LF as Windows keeps
+// them, in memory the clipboard then owns; Windows keeps no primary selection
+func (w *Window) offer(sel Selection, text string) {
+	if sel != Clipboard {
+		return
+	}
+	units := utf16.Encode([]rune(strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\n", "\r\n")))
+	if ok, _, _ := procOpenClipboard.Call(w.hwnd); ok == 0 {
+		return
+	}
+	defer procCloseClipboard.Call()
+	procEmptyClipboard.Call()
+	mem, _, _ := procGlobalAlloc.Call(gmemMoveable, uintptr(2*(len(units)+1)))
+	if mem == 0 {
+		return
+	}
+	p, _, _ := procGlobalLock.Call(mem)
+	if p == 0 {
+		procGlobalFree.Call(mem)
+		return
+	}
+	copy(unsafe.Slice(at[uint16](p), len(units)+1), append(units, 0))
+	procGlobalUnlock.Call(mem)
+	if set, _, _ := procSetClipboardData.Call(cfUnicodeText, mem); set == 0 {
+		procGlobalFree.Call(mem)
 	}
 }
 

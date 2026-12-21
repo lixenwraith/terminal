@@ -183,6 +183,10 @@ built for other targets too opens the window in a file under that constraint.
   step, as `glyph.Zoom{Least: 4, Most: 40, Step: 0.5}` does, and Ctrl with `0`
   goes back to the font's own size. Ctrl-Shift-V and Shift-Insert post the
   clipboard's text as one `EventPaste`.
+- `Copy` hands text to the clipboard, or on X11 to the primary selection, the
+  text last selected, which a middle click pastes; `Paste` posts either's text
+  as that `EventPaste`, and `SetTitle` names the window. Windows keeps no
+  primary selection: a copy to it is kept nowhere.
 
 ### On Android
 

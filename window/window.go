@@ -42,7 +42,7 @@ type Config struct {
 // pointer mode may be set from any goroutine; one locked OS thread owns the window
 // and what draws in it. Its close button posts terminal.EventClosed and leaves it
 // open: Close, which the Fini of NewWithHost's Terminal calls, closes it.
-// Ctrl-Shift-V and Shift-Insert post the clipboard's text as a paste.
+// Ctrl-Shift-V and Shift-Insert post the clipboard's text as a paste, as Paste does.
 type Window struct {
 	font    *glyph.Font
 	own     float64 // the font's own cell height, its largest strike's
@@ -59,6 +59,7 @@ type Window struct {
 	pointer atomic.Uint32 // pointerOff, pointerButtons or pointerMotion
 	asks    chan keyAsk   // the latest SetKeyReport the window has not taken
 	iconify chan struct{} // a Suspend the window's thread has not done
+	told    chan struct{} // a copy, a paste or a title is left for the window's thread
 	keys    terminal.HostKeys
 
 	mu             sync.Mutex
@@ -67,6 +68,11 @@ type Window struct {
 	posted         time.Time // when the waiting frame was posted, zero once it is taken
 	sync           bool
 	cursor         terminal.Cursor
+	// What the window's thread is told and has not done, the newest of its kind:
+	// a copy to and a paste from each Selection, and a title
+	copies [2]*string
+	pastes [2]bool
+	title  *string
 
 	// Owned by the window's thread
 	native
@@ -127,6 +133,7 @@ func newWindow(cfg Config) *Window {
 		done:    make(chan struct{}),
 		asks:    make(chan keyAsk, 1),
 		iconify: make(chan struct{}, 1),
+		told:    make(chan struct{}, 1),
 	}
 	w.keys.Post = func(ev terminal.Event) { w.post(ev) }
 	w.setCell(cfg.Cell)
@@ -394,6 +401,65 @@ func (w *Window) Suspend() error {
 	default:
 	}
 	return nil
+}
+
+// Selection is what the system keeps for a copy and a paste: the clipboard, or
+// the primary selection, the text last selected, which X11 pastes with a middle
+// click. Windows has no primary: a copy to it is kept nowhere.
+type Selection uint8
+
+const (
+	Clipboard Selection = iota
+	Primary
+)
+
+// Copy hands text to sel, where any program's paste finds it until another copy
+// takes its place; it returns at once, the window's thread doing it
+func (w *Window) Copy(sel Selection, text string) {
+	if sel <= Primary {
+		w.tell(func() { w.copies[sel] = &text })
+	}
+}
+
+// Paste posts sel's text as one terminal.EventPaste, as the paste chord posts
+// the clipboard's, and nothing where it holds none
+func (w *Window) Paste(sel Selection) {
+	if sel <= Primary {
+		w.tell(func() { w.pastes[sel] = true })
+	}
+}
+
+// SetTitle names the window from here on, as Config.Title named it
+func (w *Window) SetTitle(title string) { w.tell(func() { w.title = &title }) }
+
+// tell leaves the window's thread what set notes, and wakes it
+func (w *Window) tell(set func()) {
+	w.mu.Lock()
+	set()
+	w.mu.Unlock()
+	select {
+	case w.told <- struct{}{}:
+	default:
+	}
+}
+
+// heed does what tell left, on the window's thread
+func (w *Window) heed() {
+	w.mu.Lock()
+	copies, pastes, title := w.copies, w.pastes, w.title
+	w.copies, w.pastes, w.title = [2]*string{}, [2]bool{}, nil
+	w.mu.Unlock()
+	if title != nil {
+		w.setTitle(*title)
+	}
+	for sel := Clipboard; sel <= Primary; sel++ {
+		if copies[sel] != nil {
+			w.offer(sel, *copies[sel])
+		}
+		if pastes[sel] {
+			w.request(sel)
+		}
+	}
 }
 
 // modified reports a modifier pressed or let go while a button is held as the

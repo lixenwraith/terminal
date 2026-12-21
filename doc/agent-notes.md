@@ -246,6 +246,15 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   took the same or up to 8.5 % less: llvmpipe's cost is the draw. One order of
   builds with a load on the other cores found +7 to +14 % in rows the change
   cannot reach: rotate the order and keep the control.
+- purego hands a Go string to C as a copy of its whole length, a NUL after it:
+  a second binding of one symbol (`xChangeBytes`, XChangeProperty again) takes
+  a property of bytes where the first takes words.
+- An X error is played without a second client: hand `handle` an event that
+  names a window of no client's (`0x7ffffff0`), then `XSync`, by whose return
+  the error has reached the handler. The handler is the process's, not a
+  window's.
+- Wine is installed in a cloud session by `apt-get update` and `apt-get install
+  wine64` (9.0), then `wineboot -i` under an Xvfb with a `WINEPREFIX` of its own.
 - Two agents on one machine collide on a hard-coded X display number: start
   Xvfb only where `/tmp/.X11-unix/XN` does not exist. `pkill -f name` also kills
   the shell whose command line names it: `pkill -x`.

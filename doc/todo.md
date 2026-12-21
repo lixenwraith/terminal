@@ -161,10 +161,11 @@ each of them from a `Glyphs`.
 - Affected files: `web/extra.js`, `window/`, `android/`
 
 `extra.js` lets a mouse on a page select the screen's text and copy it. A finger
-selects nothing there, and a window or a phone's view has no selection: the
-window reads the clipboard for a paste and writes nothing to it. Closes, once a
-program wants it, with the window selecting as the page does and copying to the
-clipboard (X11's CLIPBOARD, Windows' `SetClipboardData`), then a finger's.
+selects nothing there, and a window or a phone's view has no selection: a
+program in a window selects for itself and calls `Copy`, which on X11 refuses a
+text past one request of the server's, 16 MB where it takes big ones. Closes,
+once a program wants it, with the window selecting as the page does, a copy of
+any length sent in pieces (INCR), then a finger's selection.
 
 ## A page and a phone's view post no focus event
 
