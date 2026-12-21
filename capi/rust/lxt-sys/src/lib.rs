@@ -48,6 +48,8 @@ pub struct lxt_event {
     pub mouse_button: u8,
     pub mouse_action: u8,
     pub rune: i32,
+    pub shifted: i32,
+    pub base: i32,
     pub x: i32,
     pub y: i32,
     pub report: u8,
@@ -116,10 +118,14 @@ mod tests {
             (4, 7, 10)
         );
         assert_eq!(
-            (offset_of!(lxt_event, rune), offset_of!(lxt_event, text_len)),
-            (8, 24)
+            (
+                offset_of!(lxt_event, rune),
+                offset_of!(lxt_event, base),
+                offset_of!(lxt_event, text_len)
+            ),
+            (8, 16, 32)
         );
-        let text = if size_of::<usize>() == 8 { 32 } else { 28 };
+        let text = if size_of::<usize>() == 8 { 40 } else { 36 };
         assert_eq!(
             (offset_of!(lxt_event, text), size_of::<lxt_event>()),
             (text, text + size_of::<usize>())

@@ -39,7 +39,10 @@ typedef struct lxt_cell {
 	uint16_t attrs;
 } lxt_cell;
 
-/* An event from lxt_poll; which fields hold what follows its type */
+/* An event from lxt_poll; which fields hold what follows its type. A key in full
+ * (LXT_KEY_REPORT_FULL in report) is named apart from what it types: rune is its
+ * character unshifted, 0 for text no key types, text what it types, and mods
+ * every modifier held; shifted and base are 0 where the source cannot say. */
 typedef struct lxt_event {
 	uint8_t type;         /* LXT_EVENT_* */
 	uint8_t mods;         /* LXT_MOD_* bits of a key or mouse event */
@@ -49,12 +52,14 @@ typedef struct lxt_event {
 	uint8_t mouse_button; /* LXT_MOUSE_BTN_* */
 	uint8_t mouse_action; /* LXT_MOUSE_ACTION_* */
 	int32_t rune;
+	int32_t shifted;      /* a key in full's character with Shift, while Shift is held */
+	int32_t base;         /* a key in full's key in the base layout (US) where not rune */
 	int32_t x;            /* a mouse event's column, a resize's columns */
 	int32_t y;            /* a mouse event's row, a resize's rows */
-	uint8_t report;       /* a key report's LXT_KEY_REPORT_* */
+	uint8_t report;       /* a key report's LXT_KEY_REPORT_* bits; LXT_KEY_REPORT_FULL on a key in full */
 	uint8_t source;       /* a key report's LXT_KEY_SOURCE_* */
 	uint16_t reserved;
-	uint32_t text_len;    /* a paste's or an error's text, in bytes */
+	uint32_t text_len;    /* a paste's, an error's or a key in full's text, in bytes */
 	const char *text;     /* NUL after text_len; valid until the next lxt_poll */
 } lxt_event;
 
@@ -380,8 +385,9 @@ LXT_API int lxt_set_focus(lxt_terminal *t, int on);
  * before lxt_init or after, they are the program's own. */
 LXT_API int lxt_set_signals(lxt_terminal *t, int on);
 
-/* Asks for keys at report (LXT_KEY_REPORT_*) from the first of allow's
- * LXT_KEY_SOURCE_* the terminal has; an LXT_EVENT_KEY_REPORT answers */
+/* Asks for keys at report (LXT_KEY_REPORT_* bits: releases, keys in full) from
+ * the first of allow's LXT_KEY_SOURCE_* the terminal has; an
+ * LXT_EVENT_KEY_REPORT answers */
 LXT_API int lxt_set_key_report(lxt_terminal *t, int report, int allow);
 
 /* Gives the screen back as Ctrl+Z does, until the shell continues the process */

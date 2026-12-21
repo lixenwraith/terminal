@@ -359,6 +359,7 @@ impl Play {
                 mods: m,
                 action,
                 lost,
+                ..
             } => {
                 let (k, a) = (key_name(key, rune), word(KEY_ACTIONS, action.0));
                 let (m, lost) = (mods(m), pick(lost, " lost", ""));

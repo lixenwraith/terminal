@@ -159,12 +159,20 @@ static int child(void) {
 	ev = next(t, LXT_EVENT_RESIZE);
 	REQUIRE(ev.x == 100 && ev.y == 30, "resize %dx%d\n", ev.x, ev.y);
 	REQUIRE(seen_cols == 100 && seen_rows == 30, "hook saw %dx%d\n", seen_cols, seen_rows);
+	// Keys in full from the terminal's bytes, a capital its letter with Shift
+	REQUIRE(lxt_set_key_report(t, LXT_KEY_REPORT_FULL, 0) == LXT_OK, "set_key_report: %s\n", lxt_error(t));
+	ev = next(t, LXT_EVENT_KEY_REPORT);
+	REQUIRE(ev.report == LXT_KEY_REPORT_FULL && ev.source == 0, "report %d from %d\n", ev.report, ev.source);
 	say("resized\n");
 
 	struct pollfd pf = {(int)lxt_ready(t), POLLIN, 0};
 	REQUIRE(pf.fd >= 0 && poll(&pf, 1, 10000) == 1, "ready never readable\n");
 	lxt_event evs[8];
 	REQUIRE(lxt_poll(t, evs, 8, 0) >= 1 && evs[0].rune == 'r', "ready: no key\n");
+	REQUIRE(evs[0].shifted == 'R' && evs[0].mods == LXT_MOD_SHIFT && evs[0].report == LXT_KEY_REPORT_FULL &&
+	            evs[0].text_len == 1 && evs[0].text[0] == 'R',
+	        "in full: shifted %d mods %d report %d text %.*s\n", evs[0].shifted, evs[0].mods, evs[0].report,
+	        (int)evs[0].text_len, evs[0].text);
 	REQUIRE(poll(&pf, 1, 0) == 0, "ready still readable with nothing queued\n");
 	say("ready\n");
 
@@ -297,7 +305,7 @@ static int parent(const char *self) {
 					return perror("TIOCSWINSZ"), 1;
 				break;
 			case 2:
-				if (write(master, "r", 1) != 1)
+				if (write(master, "R", 1) != 1)
 					return perror("write"), 1;
 				break;
 			case 4:

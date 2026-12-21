@@ -79,11 +79,16 @@ int main(void) {
   `lxt_flush` never waits on the terminal and keeps nothing of the cells once it
   returns; a frame of another size than the terminal's is dropped.
 - Events: they wait in a queue of 1024, past which one is dropped, as the Go
-  package's own reader drops one. `lxt_poll` takes a batch; a paste's or an
-  error's text lives until the next poll on the handle. `lxt_ready`'s descriptor
-  is readable while any wait, for epoll, kqueue or an event loop, and `lxt_wake`
-  ends a poll from another thread. After `lxt_fini` a poll returns an
+  package's own reader drops one. `lxt_poll` takes a batch; a paste's, an
+  error's or a key's text lives until the next poll on the handle. `lxt_ready`'s
+  descriptor is readable while any wait, for epoll, kqueue or an event loop, and
+  `lxt_wake` ends a poll from another thread. After `lxt_fini` a poll returns an
   `LXT_EVENT_CLOSED` of its own, whatever closed before.
+- Keys in full: asked for with `LXT_KEY_REPORT_FULL`, a key event names the key
+  apart from what it types, `LXT_KEY_REPORT_FULL` in its `report`: `rune` its
+  character unshifted, `shifted` and `base` the one Shift types and the base
+  layout's in its place, `text` what it types and `mods` every modifier held, as
+  the [README](../README.md#keys-in-full) has them.
 - Threads: the library runs Go's runtime, which starts a few threads of its own;
   a frame allocates nothing, so its collector stays idle.
 - Fork: a child forked after the library loaded has none of those threads, and a
@@ -113,8 +118,10 @@ int main(void) {
   ([key releases](../doc/key-releases.md)).
 - Runtimes: two Go libraries in one process each bring their own, and two Go
   archives do not link into one program.
-- Versions: `LXT_ABI_MAJOR` changes with every break, which v0 allows at any
-  release, and `lxt_abi()` is the library's: a program refuses a major not its own.
+- Versions: `lxt_abi()` is the library's, and a program refuses a major not its
+  own. While the library is in development, with no program outside this
+  repository, a release may break it under the same version; from then on
+  `LXT_ABI_MAJOR` changes with every break, which v0 allows at any release.
 
 ## C++
 
