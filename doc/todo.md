@@ -319,25 +319,6 @@ that go at once.
 
 Closes with `lxt_waits` beside `lxt_blocked_ns`, in the headers and the crate.
 
-
-## A Terminal's calls race where one ends or stops it
-
-- Priority: P1
-- Affected files: `terminal.go` (`Suspend`, `Fini`, `keysRaw`), `window/gl.go`
-  (`load`), `capi/capi.go` (`lxtgo_init`, `lxtgo_fini`)
-
-`Suspend` has no state of its own: a frame flushed from another goroutine while
-it waits is drawn on the main screen, and on a console the reader can switch the
-keyboard raw as the process stops, leaving a shell that reads keycodes. A second
-`Fini` returns while the first still restores. Two `window.Open` calls at once
-read entry points not yet bound. `lxt_init` from two threads closes one channel
-twice, and against `lxt_fini` leaves the terminal raw.
-
-Closes with a suspended state that every drawing call and `keysRaw` honor, a
-`Fini` that waits on the first, `load` run once, one lock across `lxt_init` and
-`lxt_fini`, and a test that makes the calls from three goroutines over a
-recording backend: no frame between the alternate screen left and entered.
-
 ## A key is reported as a legacy terminal sends it
 
 - Priority: P1
@@ -464,9 +445,9 @@ dies, offered for any terminal.
 `lxt_error`'s text is freed by the next call that fails, on any thread. No
 length crosses the ABI, so cells short of cols by rows are read past, a fault no
 recover catches. A SIGWINCH, SIGTERM or SIGHUP handler a host installs after
-`lxt_init` replaces Go's and is dropped at `lxt_fini`. Closes with the text kept until `lxt_free`, a
-flush that takes the count, `lxt_resized` for a host that keeps the signal, and
-a C test calling from three threads, built plain and with `-race`.
+`lxt_init` replaces Go's and is dropped at `lxt_fini`. Closes with the text kept
+until `lxt_free`, a flush that takes the count, and `lxt_resized` for a host
+that keeps the signal, each called from `testdata/pty.c`'s three threads.
 
 ## The console guard starts on a variable alone, and nothing watches it
 

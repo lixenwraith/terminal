@@ -1512,8 +1512,6 @@ func TestAFrameTheWriterHasNotTakenIsReplaced(t *testing.T) {
 	}
 }
 
-// Fini restores the termios even when the terminal never reads its last
-// sequences: it stops waiting after finiDrainTimeout
 // suspendBackend is a fake terminal that takes what was written by the time the
 // process stops
 type suspendBackend struct {
@@ -1567,6 +1565,8 @@ func TestSuspendHandsTheScreenBackAndTakesItAgain(t *testing.T) {
 	}
 }
 
+// Fini restores the termios even when the terminal never reads its last
+// sequences: it stops waiting after finiDrainTimeout
 func TestFiniLeavesAStoppedTerminal(t *testing.T) {
 	f := &fakeBackend{gate: make(chan struct{})}
 	defer close(f.gate)
@@ -1580,6 +1580,113 @@ func TestFiniLeavesAStoppedTerminal(t *testing.T) {
 	case <-done:
 	case <-time.After(finiDrainTimeout + 2*time.Second):
 		t.Fatal("Fini waited on a terminal that stopped reading")
+	}
+}
+
+// stopBackend is a console whose process stops for a millisecond at each
+// suspend; it notes a write while stopped and a keyboard raw at either end of
+// a stop, and its Fini, which takes a while, says when it starts and ends
+type stopBackend struct {
+	*fakeConsole
+	stops                             atomic.Int32
+	stopped, wrote, rawStop, finished atomic.Bool
+	finishing                         chan struct{}
+}
+
+func (s *stopBackend) suspend() error {
+	s.stops.Add(1)
+	s.stopped.Store(true)
+	for i := range 2 {
+		time.Sleep(time.Duration(i) * time.Millisecond)
+		if isRaw, _, _, _, _, _ := s.state(); isRaw {
+			s.rawStop.Store(true)
+		}
+	}
+	s.stopped.Store(false)
+	return nil
+}
+
+func (s *stopBackend) Write(p []byte) error {
+	if s.stopped.Load() {
+		s.wrote.Store(true)
+	}
+	return s.fakeConsole.Write(p)
+}
+
+func (s *stopBackend) Fini() {
+	s.fakeConsole.Fini()
+	close(s.finishing)
+	time.Sleep(50 * time.Millisecond)
+	s.finished.Store(true)
+}
+
+// Calls from other goroutines racing a suspend or a Fini wait for it: no frame,
+// clear, move or mode reaches the screen given back, the console's keyboard is
+// cooked while the process stops, and a second Fini returns once the first
+// has restored the terminal
+func TestASuspendOrAFiniHoldsTheCallsThatRaceIt(t *testing.T) {
+	b := &stopBackend{fakeConsole: newFakeConsole(t), finishing: make(chan struct{})}
+	term := newTerm(b, ColorModeTrueColor)
+	if err := term.Init(); err != nil {
+		t.Fatal(err)
+	}
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	loop := func(call func(i int)) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; ; i++ {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				call(i)
+			}
+		}()
+	}
+	loop(func(i int) {
+		term.Flush([]Cell{{Rune: 'α'}}, 1, 1)
+		term.MoveCursor(0, 0)
+		term.SetCursorVisible(i%2 == 0)
+		term.SetMouseMode(MouseMode(i%2) * MouseModeClick)
+		term.SetPasteMode(i%2 == 0)
+		term.SetFocusMode(i%2 == 0)
+		term.Clear(color.RGB{})
+	})
+	loop(func(int) { term.Suspend() })
+	ended := make(chan struct{})
+	go func() {
+		for i := range 40 {
+			term.SetKeyReport(KeyReport(i%2), KeySourceConsole)
+			time.Sleep(time.Millisecond)
+		}
+		term.Fini()
+		close(ended)
+	}()
+	<-b.finishing
+	term.Fini()
+	if !b.finished.Load() {
+		t.Error("a second Fini returned while the first was restoring the terminal")
+	}
+	<-ended
+	close(stop)
+	wg.Wait()
+
+	if b.stops.Load() == 0 {
+		t.Fatal("no suspend stopped the process")
+	}
+	if b.wrote.Load() {
+		t.Error("wrote to the terminal while the process was stopped")
+	}
+	if b.rawStop.Load() {
+		t.Error("the console's keyboard was raw while the process was stopped")
+	}
+	for _, after := range strings.Split(b.written(), string(csiAltScreenExit))[1:] {
+		if given, _, _ := strings.Cut(after, string(csiAltScreenEnter)); given != string(csiAutoWrapOn)+string(csiSGR0) {
+			t.Fatalf("wrote %.80q between the alternate screen left and entered", given)
+		}
 	}
 }
 

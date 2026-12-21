@@ -1,5 +1,9 @@
 # terminal
 
+**Highly Optimized and Extremely Fast terminal control in Go, with bindings to
+other languages (C, C++, Rust), and on most platforms (Linux, Windows, FreeBSD,
+Android, Browser WASM).**
+
 Direct ANSI terminal control for Go with zero-allocation rendering. A program
 fills a grid of cells and hands it to `Flush`, which diffs it against the last
 frame and writes only what changed. Built for sustained 60fps full-screen

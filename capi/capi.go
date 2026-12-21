@@ -43,6 +43,7 @@ const queueMost = 1024
 type handle struct {
 	t terminal.Terminal
 
+	life     sync.Mutex // held across lxtgo_init and lxtgo_fini, so neither runs into the other
 	mu       sync.Mutex
 	started  bool // Init succeeded and the pump runs
 	finished bool
@@ -113,6 +114,8 @@ func lxtgo_init(p C.uintptr_t) (rc C.int) {
 		return C.LXT_EINVAL
 	}
 	defer h.rescue(&rc)
+	h.life.Lock()
+	defer h.life.Unlock()
 	h.mu.Lock()
 	started, finished := h.started, h.finished
 	h.mu.Unlock()
@@ -184,6 +187,8 @@ func lxtgo_fini(p C.uintptr_t) (rc C.int) {
 		return C.LXT_EINVAL
 	}
 	defer h.rescue(&rc)
+	h.life.Lock()
+	defer h.life.Unlock()
 	h.mu.Lock()
 	if h.finished {
 		h.mu.Unlock()

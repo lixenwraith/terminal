@@ -182,8 +182,8 @@ func TestGeneratedFiles(t *testing.T) {
 	}
 }
 
-// library builds liblxt in mode into dir, returning its path
-func library(t *testing.T, mode, dir string) string {
+// library builds liblxt in mode into dir with flags, returning its path
+func library(t *testing.T, mode, dir string, flags ...string) string {
 	t.Helper()
 	name := map[string]string{"c-archive": "liblxt.a", "c-shared": "liblxt.so"}[mode]
 	switch {
@@ -193,7 +193,8 @@ func library(t *testing.T, mode, dir string) string {
 		name = "liblxt.dylib"
 	}
 	out := filepath.Join(dir, name)
-	cmd := exec.Command("go", "build", "-buildmode="+mode, "-buildvcs=false", "-o", out, ".")
+	args := append([]string{"build", "-buildmode=" + mode, "-buildvcs=false", "-o", out}, flags...)
+	cmd := exec.Command("go", append(args, ".")...)
 	if b, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("go build -buildmode=%s: %v\n%s", mode, err, b)
 	}
@@ -301,6 +302,23 @@ func TestTheLibraryKeepsItsContract(t *testing.T) {
 		}
 		exe := compile(t, cc, dir, "testdata/pty.c", append(append([]string{archive}, archiveLibs()...), libs...)...)
 		run(t, exe)
+
+		// Over a library built with -race, which ends the program at the first
+		// race. Go's race runtime maps memory for a program laid out as Go links
+		// one, which a C program on Linux amd64 is with -no-pie; on arm64 it
+		// faults as Go starts.
+		t.Run("race", func(t *testing.T) {
+			if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+				t.Skip("a C program under Go's race runtime runs on Linux amd64 alone")
+			}
+			if b, err := exec.Command("go", "list", "-race", "runtime").CombinedOutput(); err != nil {
+				t.Skipf("no race runtime: %s", b)
+			}
+			race := filepath.Join(dir, "race")
+			lib := library(t, "c-archive", race, "-race")
+			t.Setenv("GORACE", "halt_on_error=1")
+			run(t, compile(t, cc, race, "testdata/pty.c", append(append([]string{"-no-pie", lib}, archiveLibs()...), libs...)...))
+		})
 	})
 	// lxt-play needs a terminal to run, so it is built alone, which keeps the
 	// examples from rotting
