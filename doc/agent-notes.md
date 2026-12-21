@@ -271,6 +271,20 @@ techniques, a bullet each. Delete a note the code has since made impossible.
 - `load` binds without a display: a scratch test under `-overlay` calls it from
   goroutines with `-race` wherever `libX11.so.6` is installed, no Xvfb needed.
 
+- `XLookupString` on a copy of a key event with another state names the key at
+  another level: Shift and Lock cleared, Shift added, or no modifier and group 0
+  (bits 13 and 14 hold the group). With Control, Xlib's control fallback names a
+  key by the first group where the active group's character has no control byte,
+  which today's Ctrl chords rest on. `setxkbmap -layout us,de` on a test's Xvfb
+  gives a second group of Latin-1 keysyms (ü on the US [); ru's are legacy ones.
+- A host's fold is checked byte for byte by an overlay test holding HEAD's
+  builder (`git show HEAD:window/window.go`) beside the new one through
+  `HostKeys`, over every keycode and state on Xvfb for X11. Feed it only what a
+  platform sends: a page's `Numpad1` never types `a`, nor Android's Shift key a
+  character.
+- The Windows window's key test holds keys with `SetKeyboardState`, a lock's low
+  bit its toggle, which `keyMods` reads as `GetKeyState` has them.
+
 ## termbench
 
 - termbench's backend answers no probe, so its rows encode without REP: a REP
@@ -351,6 +365,14 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   exit revokes its terminal, so a harness reads the termios through the master.
   A process's own cost is `getrusage`'s context switches; emulation stretches
   CPU time, not counts.
+
+- callgrind counts the parser's instructions where two builds sit a percent
+  apart in time: `GODEBUG=asyncpreemptoff=1 GOMAXPROCS=1 valgrind
+  --tool=callgrind --toggle-collect='*parseInput*'` over a fixed
+  `-test.benchtime`. A paste's count moves with the collector's marking;
+  `callgrind_annotate` shows `parseInput`'s own equal.
+- Android's Generic.kcm gives each keypad key with Num Lock off a fallback
+  (`fallback MOVE_END`), the key the system sends on when a view refuses one.
 
 ## The input wait
 

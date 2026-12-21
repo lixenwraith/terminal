@@ -206,8 +206,8 @@ from the strike's texture, as [`glyph`](glyph/README.md) lays them out. The
 - Double-buffered output with cell-level diffing: only changed cells emit
   sequences, and a frame allocates nothing, its buffers made once and reused
 - Raw stdin parsing, without allocation for common input: keys, modifiers, UTF-8
-  runes, SGR mouse, resize, bracketed paste, focus, and key releases where the
-  terminal has them
+  runes, SGR mouse, resize, bracketed paste, focus, and key releases and keys in
+  full where the terminal has them
 - Draws on the terminal itself when stdin or stdout is redirected
 - RGB → 256-palette mapping to the entry nearest in CIELAB, one load, from `color`
 - Panic-safe terminal restoration (`Fini`, `EmergencyReset`)
@@ -263,7 +263,9 @@ block, the cell under it in reverse video, steady.
 `HostKeys` is the key report every host shares: presses until a program asks for
 releases (`Ask`), then each key's press, repeats and release paired by the host's
 own code for the key (`Down`, `Up`), a `Tap` for a key with no release to come,
-and `Lost` as focus leaves. Each ask is answered with an `EventKeyReport`.
+and `Lost` as focus leaves. A host hands it each key in full, which it passes on
+as a legacy terminal sends it until a program asks for keys in full. Each ask is
+answered with an `EventKeyReport`.
 
 `Frames` is the `Surface` of a host whose drawer runs elsewhere, a view's thread
 or a page: `Flush` keeps the newest frame, and `Take` encodes the cells changed
@@ -504,7 +506,8 @@ frame rate, is `color`'s too: its README has each.
 - `EventKey` — `Key` for named keys (`KeyEnter`, `KeyUp`, `KeyCtrlC`, ...),
   `Key == KeyRune` with `Rune` set for printable input, `Modifiers` bitmask
   (`ModShift`, `ModAlt`, `ModCtrl`), `Action` (`KeyPress`, and `KeyRepeat` and
-  `KeyRelease` while releases are reported; see below)
+  `KeyRelease` while releases are reported; see below); asked for, each key in
+  full, [below](#keys-in-full)
 - `EventMouse` — 0-indexed `MouseX/Y`, `MouseBtn` (the three buttons, the
   wheel's four directions, back and forward), `MouseAction`
   (press/release/move/drag; a wheel step is a press with no release),
@@ -587,9 +590,18 @@ A program that is a terminal to another, an emulator or a multiplexer with a
 child on a pseudo-terminal, sends that child its input as a terminal would:
 
 - `AppendKey` appends a key event's bytes for the modes the child set
-  (`KeyModes`): the cursor keys' application mode, and the key protocol's flags,
-  zero for a legacy terminal's bytes. It sends nothing for what the modes
-  cannot say, a release without the protocol's event types among them.
+  (`KeyModes`): the cursor keys' and the keypad's application modes, and the key
+  protocol's flags, zero for a legacy terminal's bytes. It takes a key as a
+  legacy terminal sends it, which goes as it always has, or a key in full: under
+  the protocol with its code, its shifted and base-layout keys and its text as
+  the flags ask, every modifier, the keypad's own codes and, with every key
+  coded, a lone modifier; in a legacy terminal's bytes its text, or with Ctrl
+  the control byte of its character, else of its base-layout key (Ctrl+С on a
+  Cyrillic layout is 0x03), else the character, Alt as ESC, the keypad in SS3 in
+  application mode. It sends nothing for what the modes cannot say, a release
+  without the protocol's event types among them, and leaves out of a legacy
+  terminal's bytes what they cannot carry: Super, Hyper and Meta, a lone
+  modifier, F13 and up, a media key.
 - `AppendMouse` appends a pointer event as `MouseEncodingSGR` or
   `MouseEncodingX10`; which events the child asked for is the program's to
   decide.
@@ -646,6 +658,51 @@ terminal has:
 [doc/key-releases.md](doc/key-releases.md) has what each source types and
 leaves out, the guard that gives a console's keyboard back when the program
 dies, and `KeyHolds`, the pairing on its own.
+
+### Keys in full
+
+A terminal reports a key as a legacy terminal sends it: Shift goes into the
+character, Ctrl with a letter is its control key (Ctrl+Shift+T reads as Ctrl+T),
+Ctrl with a character that has no control byte (Ctrl+1) is lost but from the key
+protocol, Super and the locks are never reported, and the keypad is its
+main-block twin. A program that binds chords, or sends what was pressed on to a
+child, asks for each key in full, with releases or without:
+
+```go
+term.SetKeyReport(terminal.KeyReportFull|terminal.KeyReportReleases,
+	terminal.KeySourceConsole|terminal.KeySourceProtocol|terminal.KeySourceHost)
+```
+
+The answer's `Report` has `KeyReportFull`, which is granted whatever the
+terminal: a source in `allow` it has fills it with all it knows, taken for keys
+in full as for releases, and with none keys come from the terminal's bytes as
+far as they say (0x02 is `b` with Ctrl, `A` is `a` with Shift). `Source` names
+where keys come from, zero for the terminal's bytes. Each key event in full has
+`KeyReportFull` in its `Report`, and:
+
+- `Key`: `KeyRune` for a key that types a character, else the key: also the
+  keypad's (`KeyKP0` to `KeyKPBegin`), `KeyF13` to `KeyF35`, the modifier keys
+  (`KeyLeftShift` to `KeyRightMeta`, `KeyISOLevel3Shift`, `KeyISOLevel5Shift`),
+  the locks, `KeyPrintScreen`, `KeyPause`, `KeyMenu` and the media keys, each
+  named for settings (`kp_1`, `f13`, `left_shift`, `media_play`). Never a key as
+  a legacy terminal folds it (`KeyBacktab`, `KeyCtrlA` to `KeyCtrlUnderscore`).
+- `Rune`: the key's character unshifted, `c` for Ctrl+Shift+C and `1` for `!`;
+  0 for text no key types, an input method's.
+- `Shifted`: what the key types with Shift, while Shift is held, and `Base` the
+  key in the base layout (US) where it is not `Rune`, the `c` beneath a
+  Cyrillic `с`; 0 where the source cannot say.
+- `Text`: what the key types, "" for none (Enter, Ctrl+C).
+- `Modifiers`: every modifier held, `ModSuper`, `ModHyper` and `ModMeta` too,
+  and `ModCapsLock` and `ModNumLock` while those are on, which a chord matched
+  by its modifiers masks.
+
+What each source knows of a key differs, as
+[doc/key-releases.md](doc/key-releases.md#keys-in-full) has it: a page and a
+phone's view have no layout to look beneath Shift, so they name a character
+typed with Shift by its base-layout key, a letter by its lower case. At every
+level a modifier pressed or let go with a mouse button held is a drag in place
+where one is reported, as above, and a window, a page and a view keep their own
+chords (zoom, paste, fullscreen).
 
 ## Browser
 
