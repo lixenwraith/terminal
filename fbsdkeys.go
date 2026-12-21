@@ -183,6 +183,118 @@ func (k *fbsdKeys) key(code int, down bool) (typed []byte, act consoleAct) {
 	return typed, act
 }
 
+// named is the key the keymap names for a keycode as the keyboard stands after
+// its event, in full: by its entry with no modifier, with its Shift entry's
+// character while Shift is down, its key in the base layout, and the
+// keyboard's modifiers and locks, AltGr's aside. The keypad's keys go by their
+// keycodes, the keymap naming them by what they type alone.
+func (k *fbsdKeys) named(code int) Event {
+	if code <= 0 || code >= fbsdKeycodes {
+		return Event{}
+	}
+	ev := Event{Type: EventKey, Modifiers: k.mods(), Report: KeyReportFull}
+	if keys, ok := fbsdKeypad[code]; ok {
+		ev.Key = keys[0]
+		if k.state&fbsdNLKED == 0 {
+			ev.Key = keys[1]
+		}
+		return ev
+	}
+	key := &k.km.keys[code]
+	if key.spcl&0x80 != 0 {
+		ev.Key = k.specialKey(key.actions[0])
+	} else {
+		ev.Key, ev.Rune = textKey(rune(key.actions[0]))
+	}
+	switch ev.Key {
+	case KeyNone:
+		return Event{}
+	case KeyRune:
+		if ev.Modifiers&ModShift != 0 && key.spcl&0x40 == 0 {
+			if shifted, r := textKey(rune(key.actions[1])); shifted == KeyRune {
+				ev.Shifted = r
+			}
+		}
+		ev.Base = baseKey(code, ev.Rune)
+	}
+	return ev
+}
+
+// fbsdKeypad are the keypad's keys by keycode, with Num Lock on and off
+var fbsdKeypad = map[int][2]Key{
+	0x47: {KeyKP7, KeyKPHome}, 0x48: {KeyKP8, KeyKPUp}, 0x49: {KeyKP9, KeyKPPageUp}, 0x4a: {KeyKPSubtract, KeyKPSubtract},
+	0x4b: {KeyKP4, KeyKPLeft}, 0x4c: {KeyKP5, KeyKPBegin}, 0x4d: {KeyKP6, KeyKPRight}, 0x4e: {KeyKPAdd, KeyKPAdd},
+	0x4f: {KeyKP1, KeyKPEnd}, 0x50: {KeyKP2, KeyKPDown}, 0x51: {KeyKP3, KeyKPPageDown}, 0x52: {KeyKP0, KeyKPInsert},
+	0x53: {KeyKPDecimal, KeyKPDelete}, 0x37: {KeyKPMultiply, KeyKPMultiply}, 0x59: {KeyKPEnter, KeyKPEnter},
+	0x5b: {KeyKPDivide, KeyKPDivide},
+}
+
+// fbsdFnKeys are the keys the keymap binds as function keys, by number: F1 to
+// F12, the cursor and editing keys, and the Windows and Menu keys
+var fbsdFnKeys = map[uint32]Key{
+	1: KeyF1, 2: KeyF2, 3: KeyF3, 4: KeyF4, 5: KeyF5, 6: KeyF6, 7: KeyF7, 8: KeyF8, 9: KeyF9, 10: KeyF10,
+	11: KeyF11, 12: KeyF12, 49: KeyHome, 50: KeyUp, 51: KeyPageUp, 53: KeyLeft, 55: KeyRight, 57: KeyEnd,
+	58: KeyDown, 59: KeyPageDown, 60: KeyInsert, 61: KeyDelete, 62: KeyLeftSuper, 63: KeyRightSuper, 64: KeyMenu,
+}
+
+// specialKey is the key a special action names: a modifier, a lock, back tab,
+// or a function key
+func (k *fbsdKeys) specialKey(action uint32) Key {
+	if action >= fbsdFFN && action <= fbsdLFN {
+		return fbsdFnKeys[action-fbsdFFN+1]
+	}
+	switch action {
+	case fbsdLSH, fbsdLSHA:
+		return KeyLeftShift
+	case fbsdRSH, fbsdRSHA:
+		return KeyRightShift
+	case fbsdLCTR, fbsdLCTRA:
+		return KeyLeftCtrl
+	case fbsdRCTR, fbsdRCTRA:
+		return KeyRightCtrl
+	case fbsdLALT, fbsdLALTA:
+		return KeyLeftAlt
+	case fbsdRALT, fbsdRALTA:
+		if k.km.altGr {
+			return KeyISOLevel3Shift
+		}
+		return KeyRightAlt
+	case fbsdASH:
+		return KeyISOLevel3Shift
+	case fbsdMETA:
+		return KeyLeftMeta
+	case fbsdCLK:
+		return KeyCapsLock
+	case fbsdNLK:
+		return KeyNumLock
+	case fbsdSLK:
+		return KeyScrollLock
+	case fbsdBTAB:
+		return KeyTab
+	}
+	return KeyNone
+}
+
+// mods are the keyboard's modifiers and locks, as the protocol names them:
+// right Alt is AltGr's where vt takes it for AltGr
+func (k *fbsdKeys) mods() Modifier {
+	alts := uint32(fbsdAlts)
+	if k.km.altGr {
+		alts = fbsdAlts1
+	}
+	var m Modifier
+	for _, b := range [...]struct {
+		state uint32
+		mod   Modifier
+	}{{fbsdShifts, ModShift}, {fbsdCtls, ModCtrl}, {alts, ModAlt}, {fbsdMetas, ModMeta},
+		{fbsdCLKED, ModCapsLock}, {fbsdNLKED, ModNumLock}} {
+		if k.state&b.state != 0 {
+			m |= b.mod
+		}
+	}
+	return m
+}
+
 // The keycodes of left Alt and the keypad's digits, which the keyboard's
 // driver composes a code with
 const fbsdKeyLeftAlt = 0x38

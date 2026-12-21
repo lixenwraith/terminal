@@ -164,7 +164,7 @@ func (c *freebsdConsole) cookedLocked() {
 }
 
 // keys translates raw keycodes: one byte each, bit 7 set on release
-func (c *freebsdConsole) keys(data []byte, key func(code uint32, action KeyAction, typed []byte)) {
+func (c *freebsdConsole) keys(data []byte, key func(code uint32, action KeyAction, typed []byte, named Event)) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.isRaw {
@@ -184,7 +184,7 @@ func (c *freebsdConsole) keys(data []byte, key func(code uint32, action KeyActio
 		}
 		typed, act := c.kb.key(code, down)
 		c.act(act)
-		key(uint32(code), action, typed)
+		key(uint32(code), action, typed, c.kb.named(code))
 	}
 }
 

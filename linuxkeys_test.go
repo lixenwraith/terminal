@@ -299,3 +299,53 @@ func TestMediumRawDecodes(t *testing.T) {
 		t.Errorf("decoded %v, want %v", got, want)
 	}
 }
+
+// In full a key is the one the keymap names: by its plain entry, with its Shift
+// entry's character while Shift is down and its key in the base layout, the
+// keypad by Num Lock, and the console's modifiers and locks, AltGr's aside
+func TestLinuxConsoleNamesKeysByItsKeymap(t *testing.T) {
+	full := func(k Key, r, shifted, base rune, m Modifier) Event {
+		return Event{Type: EventKey, Key: k, Rune: r, Shifted: shifted, Base: base, Modifiers: m, Report: KeyReportFull}
+	}
+	km := testKeymap(t)
+	cyrillic := *km
+	plain := *km.maps[0]
+	plain[keyA] = 'ф'
+	cyrillic.maps[0] = &plain
+	down := func(code int) stroke { return stroke{code, true} }
+	for _, c := range []struct {
+		name    string
+		km      *linuxKeymap
+		strokes []stroke // the last names the key
+		leds    uint8
+		want    Event
+	}{
+		{"a", km, []stroke{down(keyA)}, 0, full(KeyRune, 'a', 0, 0, 0)},
+		{"shift+a", km, []stroke{down(keyLeftShift), down(keyA)}, 0, full(KeyRune, 'a', 'A', 0, ModShift)},
+		{"ctrl+shift+1", km, []stroke{down(keyLeftCtrl), down(keyLeftShift), down(2)}, 0, full(KeyRune, '1', '!', 0, ModCtrl|ModShift)},
+		{"a with caps lock", km, []stroke{down(keyA)}, ledCaps, full(KeyRune, 'a', 0, 0, ModCapsLock)},
+		{"a Cyrillic layout's ф", &cyrillic, []stroke{down(keyA)}, 0, full(KeyRune, 'ф', 0, 'a', 0)},
+		{"escape", km, []stroke{down(1)}, 0, full(KeyEscape, 0, 0, 0, 0)},
+		{"backspace", km, []stroke{down(14)}, 0, full(KeyBackspace, 0, 0, 0, 0)},
+		{"enter", km, []stroke{down(keyEnter)}, 0, full(KeyEnter, 0, 0, 0, 0)},
+		{"right shift", km, []stroke{down(keyRtShift)}, 0, full(KeyRightShift, 0, 0, 0, ModShift)},
+		{"left ctrl let go", km, []stroke{down(keyLeftCtrl), {keyLeftCtrl, false}}, 0, full(KeyLeftCtrl, 0, 0, 0, 0)},
+		{"altgr", km, []stroke{down(keyRightAlt)}, 0, full(KeyISOLevel3Shift, 0, 0, 0, 0)},
+		{"f1", km, []stroke{down(keyF1)}, 0, full(KeyF1, 0, 0, 0, 0)},
+		{"home", km, []stroke{down(keyHome)}, 0, full(KeyHome, 0, 0, 0, 0)},
+		{"pause", km, []stroke{down(keyPause)}, 0, full(KeyPause, 0, 0, 0, 0)},
+		{"keypad 8", km, []stroke{down(keyKP8)}, 0, full(KeyKPUp, 0, 0, 0, 0)},
+		{"keypad 8 with num lock", km, []stroke{down(keyKP8)}, ledNum, full(KeyKP8, 0, 0, 0, ModNumLock)},
+		{"keypad enter", km, []stroke{down(keyKPEnter)}, 0, full(KeyKPEnter, 0, 0, 0, 0)},
+		{"a key the keymap maps to nothing", km, []stroke{down(125)}, 0, Event{}},
+	} {
+		k := &linuxKeys{km: c.km}
+		k.seed(0, c.leds)
+		for _, s := range c.strokes {
+			k.key(s.code, s.down, s.down && k.isDown(s.code))
+		}
+		if got := k.named(c.strokes[len(c.strokes)-1].code); got != c.want {
+			t.Errorf("%s: %+v, want %+v", c.name, got, c.want)
+		}
+	}
+}

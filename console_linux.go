@@ -242,7 +242,7 @@ func (c *linuxConsole) cookedLocked() {
 }
 
 // keys decodes raw keycodes and translates each key
-func (c *linuxConsole) keys(data []byte, key func(code uint32, action KeyAction, typed []byte)) {
+func (c *linuxConsole) keys(data []byte, key func(code uint32, action KeyAction, typed []byte, named Event)) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.isRaw {
@@ -261,7 +261,7 @@ func (c *linuxConsole) keys(data []byte, key func(code uint32, action KeyAction,
 		}
 		typed, act := c.kb.key(code, down, action == KeyRepeat)
 		c.act(act)
-		key(uint32(code), action, typed)
+		key(uint32(code), action, typed, c.kb.named(code))
 	})
 }
 
