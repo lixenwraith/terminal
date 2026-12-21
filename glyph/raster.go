@@ -18,8 +18,8 @@ type Raster struct {
 	pix        []byte          // RGBA, cols*cw by rows*ch
 	prev       []terminal.Cell // the frame drawn, so an unchanged cell is skipped
 	diff       []uint64        // the cells a frame changes from prev
-	first      int             // the first row of cells the last Flush drew
-	last       int             // the row after the last it drew, first when it drew none
+	moved      Scroll          // the rows the last Flush moved
+	drawn      []Rows          // the runs of rows it drew then, in room for as many as a frame can have
 	cw, ch     int             // a cell's pixels: the strike's own until SetCell names others
 	masks      []byte          // the glyphs drawn so far, each's coverage of the cell, cw*ch bytes
 	placed     []int32         // by glyph, 1 past where masks holds it: 0 until drawn, -1 when blank
@@ -74,13 +74,14 @@ func (r *Raster) Bounds() (width, height int) { return r.cols * r.cw, r.rows * r
 // Flush draws a frame of width by height cells, row-major; a frame short of its
 // own size is dropped, as a terminal drops one
 func (r *Raster) Flush(cells []terminal.Cell, width, height int) {
+	r.moved, r.drawn = Scroll{}, r.drawn[:0]
 	n := width * height
 	if width < 0 || height < 0 || len(cells) < n {
 		return
 	}
 	if width != r.cols || height != r.rows {
 		r.cols, r.rows = width, height
-		r.pix = make([]byte, n*r.cw*r.ch*4)
+		r.pix, r.drawn = make([]byte, n*r.cw*r.ch*4), make([]Rows, 0, (height+1)/2)
 		r.prev = r.prev[:0]
 	}
 	cells = cells[:n]
@@ -88,32 +89,127 @@ func (r *Raster) Flush(cells []terminal.Cell, width, height int) {
 		for i, c := range cells {
 			r.draw(i%width, i/width, c)
 		}
-		r.first, r.last = 0, height
+		r.drawn = append(r.drawn, Rows{0, height})
 		r.prev = append(r.prev[:0], cells...)
 		return
 	}
 	r.diff = terminal.ChangedCells(r.diff, cells, r.prev)
-	lo, hi := -1, 0
+	i := nextSet(r.diff, 0)
+	if i >= n {
+		return
+	}
+	if r.scroll(cells, i/width) {
+		r.diff = terminal.ChangedCells(r.diff, cells, r.prev)
+	}
+	y, end := 0, 0 // the row being drawn, and the cell past it
 	for w, word := range r.diff {
 		for ; word != 0; word &= word - 1 {
 			i := w<<6 | bits.TrailingZeros64(word)
-			if lo < 0 {
-				lo = i
+			if i >= end {
+				y = i / width
+				end = (y + 1) * width
+				if k := len(r.drawn) - 1; k >= 0 && r.drawn[k].Last == y {
+					r.drawn[k].Last++
+				} else {
+					r.drawn = append(r.drawn, Rows{y, y + 1})
+				}
+				copy(r.prev[y*width:end], cells[y*width:end])
 			}
-			hi = i
-			r.draw(i%width, i/width, cells[i])
+			r.draw(i-y*width, y, cells[i])
 		}
-	}
-	r.first, r.last = 0, 0
-	if lo >= 0 {
-		r.first, r.last = lo/width, hi/width+1
-		copy(r.prev[r.first*width:r.last*width], cells[r.first*width:r.last*width])
 	}
 }
 
-// Changed is the rows of cells the last Flush drew, from first up to last: all
-// of them when it drew the frame whole, none when first is last
-func (r *Raster) Changed() (first, last int) { return r.first, r.last }
+// nextSet is the first cell from i on that m marks, past them all when none is
+func nextSet(m []uint64, i int) int {
+	w := i >> 6
+	if w < len(m) {
+		if word := m[w] >> (i & 63); word != 0 {
+			return i + bits.TrailingZeros64(word)
+		}
+	}
+	for w++; w < len(m); w++ {
+		if m[w] != 0 {
+			return w<<6 + bits.TrailingZeros64(m[w])
+		}
+	}
+	return w << 6
+}
+
+// Rows is a run of a frame's rows of cells, from First up to Last
+type Rows struct{ First, Last int }
+
+// Scroll is rows a Flush moved: these took the pixels of the rows By below them,
+// above them where By is negative; none where it is 0
+type Scroll struct {
+	Rows
+	By int
+}
+
+// Changed is what the last Flush changed, in the order a copy of the picture takes
+// it: the rows that moved, which a copy that moves none takes as drawn, then the
+// runs of rows drawn, top first and an unchanged row between any two. They are the
+// raster's own, valid until the next Flush.
+func (r *Raster) Changed() (moved Scroll, drawn []Rows) { return r.moved, r.drawn }
+
+// A scroll is worth finding from scrollRows rows on, and rows that moved are one
+// run with no more than scrollGap in a row among them that changed besides
+const scrollRows, scrollGap = 3, 2
+
+// scroll moves the rows a frame moved, by however many, where drawing would redo
+// half of them or more; top is the first row that changed. A changed row from the
+// middle on is looked for among the last frame's, the nearest first, and tells the
+// distance. No search compares more rows than four frames have.
+func (r *Raster) scroll(cells []terminal.Cell, top int) bool {
+	w, foot, left := r.cols, r.rows, 4*r.rows
+	changed := func(y int) bool { return nextSet(r.diff, y*w) < (y+1)*w }
+	for !changed(foot - 1) {
+		foot--
+	}
+	// from reports whether row y is the last frame's row by below it
+	from := func(y, by int) bool {
+		p := y + by
+		if p < top || p >= foot || left == 0 {
+			return false
+		}
+		left--
+		return slices.Equal(cells[y*w:(y+1)*w], r.prev[p*w:(p+1)*w])
+	}
+	for y := (top + foot) / 2; y < foot && left > 0; y++ {
+		if !changed(y) {
+			continue
+		}
+		for d := 2; d < 2*(foot-top); d++ {
+			by := d / 2 // 1, -1, 2, -2, ...
+			if d&1 != 0 {
+				by = -by
+			}
+			if !from(y, by) {
+				continue
+			}
+			run, saved := Rows{y, y + 1}, 1
+			for _, next := range [...]int{-1, 1} {
+				for q, gap := y+next, 0; q >= top && q < foot && gap <= scrollGap; q += next {
+					if gap++; from(q, by) {
+						run, gap = Rows{min(run.First, q), max(run.Last, q+1)}, 0
+						if changed(q) {
+							saved++
+						}
+					}
+				}
+			}
+			if saved < scrollRows || 2*saved < run.Last-run.First {
+				continue
+			}
+			line := w * r.cw * r.ch * 4
+			copy(r.pix[run.First*line:run.Last*line], r.pix[(run.First+by)*line:])
+			copy(r.prev[run.First*w:run.Last*w], r.prev[(run.First+by)*w:])
+			r.moved = Scroll{run, by}
+			return true
+		}
+	}
+	return false
+}
 
 // Frame is the terminal.FrameEncoder of a drawer that shows the raster's pixels:
 // little-endian words cols and rows, then Pix. It draws the cells that differ from

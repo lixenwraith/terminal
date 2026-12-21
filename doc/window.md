@@ -1,6 +1,6 @@
 # The window
 
-How the window shows a frame on X11, and what that was measured to save.
+How the window shows a frame, and what that was measured to save.
 
 ## GL, or the server's copy
 
@@ -13,9 +13,22 @@ How the window shows a frame on X11, and what that was measured to save.
 - llvmpipe's cost is its draw: it samples the texture for every pixel of the
   window on the CPU, then hands the server the result whole. The copy draws
   nothing past the raster, at the window's own cell since the server never
-  scales, and sends the rows of cells a frame changed (`XPutImage`).
-- Each copy is waited on (`XSync`), so over `ssh -X` the link holds one frame,
-  never a queue of them.
+  scales, and sends each run of rows a frame drew (`XPutImage`).
+- Each frame is waited on (`XSync`), so over `ssh -X` the link holds one, never a
+  queue of them.
+
+## Rows that moved
+
+- The raster finds a scroll by comparing the frame with the one before, moves its
+  own pixels and draws the rows that came in. The server then moves the window's
+  (`XCopyArea`), a request of 28 bytes over `ssh -X` where the rows were sent.
+- Pixels another window covers cannot be moved: the server says so
+  (`GraphicsExpose`) before `XSync` returns, and the frame is drawn whole before
+  the next one could carry the hole along.
+- A GL texture is not moved in place, so its moved rows are uploaded as drawn.
+- On Windows a frame is an internal paint, with no part of the window named, so
+  one that names any is the system's and is drawn whole; `ScrollDC` moves rows and
+  names what it left to draw.
 
 ## Measured
 

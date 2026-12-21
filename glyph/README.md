@@ -98,5 +98,11 @@ Each glyph is scaled once to its coverage of the cell, the share of each pixel
 its set pixels lie over, in 64 shades, and a changed cell is its two colors
 mixed by it: the strike's own size is its pixels, a whole multiple of it exact
 blocks, and a stem keeps one weight wherever it falls. The raster holds one such
-mask a glyph drawn, for the one size it draws. `Raster.Changed` is the rows of
-cells the last `Flush` drew, so a host takes those rows of its pixels alone.
+mask a glyph drawn, for the one size it draws.
+
+`Raster.Changed` is what the last `Flush` changed, as a host's copy of the picture
+follows it: the rows of cells that moved, then each run of rows drawn. A frame
+that scrolled is found by comparing it with the one before, whatever its distance
+up or down, so no program names one: the raster moves those pixels and draws the
+rows that came in, and a host does the same with what it shows, or takes the rows
+that moved from the raster too.

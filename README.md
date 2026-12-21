@@ -767,9 +767,10 @@ script, which draws them, rather than as a module a page calls into.
   Linux and FreeBSD EGL shows what `glyph.Raster` drew, through GLES 2 or
   desktop OpenGL, the texture taking the rows a frame changed and a frame that
   changed none not drawn again; where GL draws on the CPU or not at all, the
-  raster draws the window's own cell and the X server copies those rows
-  ([doc/window.md](doc/window.md)); on Windows GDI copies each frame in its own
-  byte order, a cell that is a whole multiple of its strike stretched to blocks
+  raster draws the window's own cell and the X server copies those rows and
+  moves the ones that scrolled ([doc/window.md](doc/window.md)); on Windows GDI
+  does, in its own byte order, a cell that is a whole multiple of its strike
+  stretched to blocks
   and any other drawn by the raster at the cell's own size (`Raster.SetCell`),
   so a display at 125 or 150 % filters nothing on the way. [In a desktop
   window](#in-a-desktop-window) builds it.

@@ -264,9 +264,21 @@ techniques, a bullet each. Delete a note the code has since made impossible.
 - `StretchDIBits` converts each pixel of a frame in any order but GDI's own: an
   RGBA frame named by `BI_BITFIELDS` masks took 3.7 ms of a 1080p copy under
   Wine, and 26 ms at 4K, where `BI_RGB` of B, G, R took 0.8 and 3.2.
-- Under Wine on Xvfb, `BenchmarkPresent` takes about 20 ms a frame more than its
-  work unless `-test.cpuprofile` runs: compare two builds both ways, in turn, and
-  read the work from the profiled runs.
+- Under Wine on Xvfb, `BenchmarkPresent` takes 20 to 50 ms a frame more than its
+  work unless `-test.cpuprofile` runs, to a path as Windows has it (`Z:\tmp\p`):
+  compare two builds both ways, in turn, and read the work from the profiled runs.
+- `XCopyArea` brings nothing from where another window covers this one and tells
+  of it in a `GraphicsExpose`, which no event mask selects: the default GC asks
+  for it. `XSync` has it queued, so it is answered before the next frame; moved
+  again first, the hole goes along and its event names where it was. A test maps
+  a window of its own over a part and reads around it.
+- `RedrawWindow` with `RDW_INTERNALPAINT` is a `WM_PAINT` with no update region,
+  sent once however many frames ask: `GetUpdateRect` tells the system's own from
+  it. A test puts a paint of the system's with `InvalidateRect` on a part. Unlike
+  `InvalidateRect`'s it comes to a minimized window too (`IsIconic`), whose frame
+  must wait: vif stops drawing on `Blocked`.
+- What a loop or a search adds to `Raster.Flush` shows first on a frame that
+  changed nothing, 1.1 µs at 120x40: walking the marks a word a call cost 5 %.
 - Go's Windows syscalls on arm64 load no float register (`asmstdcall`), so a call
   through `windows.LazyProc` takes no float argument there, as GL's
   `glClearColor` would; amd64 copies the first four to XMM0-3 too.

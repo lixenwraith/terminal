@@ -134,13 +134,15 @@ finds becomes its own item.
 ## The Windows window's copy is not measured on Windows
 
 - Priority: P3
-- Affected files: `window/window_windows.go` (`draw`, `recell`)
+- Affected files: `window/window_windows.go` (`present`, `blit`, `recell`)
 
 On Windows 11 (`go test -run '^$' -bench Present -benchtime 100x .`) a present
 took 16.4 to 18.7 ms at 1920x1080 and 33.6 to 40.9 ms at 3840x2160, the copy
 about 15 ms of a 1080p frame, while `StretchDIBits` converted each pixel of an
-RGBA frame named by color masks, which under Wine was most of the copy. Closes
-with that benchmark on Windows 10 and 11, the frame now in GDI's own order;
+RGBA frame named by color masks, which under Wine was most of the copy. Rows a
+frame moved (`ScrollDC`) and its internal paint ran under Wine alone. Closes
+with that benchmark and `TestTheWindowShowsTheRastersPixels` on Windows 10 and
+11, the rows a frame changed now copied alone and in GDI's own order;
 should the copy still take most of a frame, a GPU present measured by it:
 Direct3D 11, which has WARP where there is no GPU, before WGL, which has only
 Microsoft's GL 1.1 there.
@@ -240,17 +242,6 @@ again, up to 4096 px a side. Closes with the upload timed on a frame of new
 runes at the largest mask; if it shows, `texSubImage2D` of the rows that gained
 slots.
 
-## An unchanged frame is copied whole on Windows
-
-- Priority: P2
-- Affected files: `window/window_windows.go` (`relay`, `present`, `draw`)
-
-On X11 a frame takes the rows of cells it changed to the texture, and one that
-changed none is not drawn; on Windows every frame posted invalidates the whole
-window and `StretchDIBits` copies the whole raster, 0.8 ms at 1080p and 3.2 at
-4K under Wine. Closes with `InvalidateRect` given `Raster.Changed`'s rows and
-the paint copying its update rectangle alone, measured under Wine and on Windows.
-
 ## Frames to a Windows console are not paced
 
 - Priority: P3
@@ -334,23 +325,17 @@ which xkb's ru and gr layouts use) type nothing, so the window posts none of
 their keys but their Ctrl chords, which Xlib names by a Latin first group.
 Closes with keysymdef.h's legacy keysyms read as their Unicode characters.
 
-## A host draws two styles, one range of rows and no scroll
+## A host draws two styles
 
 - Priority: P1
 - Affected files: `frames.go` (`CellColors`, `CellFrame`), `glyph/raster.go`,
-  `window/ximage.go`, `window/window_windows.go`, `web/page.js`, `android/`
+  `web/page.js`, `android/`
 
 Of the seven styles a host draws dim and reverse, of an underline's shapes none,
 and of a wide rune's pair U+FFFD and a space; the frame record a page and a view
-read has no attributes. The raster names the rows a frame changed as one
-range, copied full width, and a scrolled screen is drawn and copied whole:
-through the X server's copy a frame that changes every cell took 6.1 ms at
-1920x1080 and 26.8 ms at 3840x2160.
-
-Closes with underlines in each shape and strikethrough drawn in code, strikes
-for bold and italic, a pair drawn in two columns, an attribute word in the frame
-record, the changed rows as a set, and a scroll that the raster and the server's
-copy carry out.
+read has no attributes. Closes with underlines in each shape and strikethrough
+drawn in code, strikes for bold and italic, a pair drawn in two columns, and the
+attributes in the frame record.
 
 ## A cell holds one rune, no underline color and no link
 

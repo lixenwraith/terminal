@@ -4,7 +4,9 @@ package window
 
 import (
 	"fmt"
+	"math/rand/v2"
 	"runtime"
+	"slices"
 	"testing"
 
 	"github.com/lixenwraith/color"
@@ -89,10 +91,54 @@ func TestAZoomStepScalesTheWindowsCell(t *testing.T) {
 	}
 }
 
+// player is a program's frames for a test: random cells that each step changes in
+// another way
+type player struct {
+	rng   *rand.Rand
+	cells []terminal.Cell
+	cols  int
+}
+
+func newPlayer(cfg Config) *player {
+	p := &player{rand.New(rand.NewPCG(1, 2)), make([]terminal.Cell, cfg.Cols*cfg.Rows), cfg.Cols}
+	p.paint(p.cells)
+	return p
+}
+
+func (p *player) paint(cells []terminal.Cell) {
+	for i := range cells {
+		cells[i] = terminal.Cell{Rune: 'a' + p.rng.Int32N(26), Fg: color.RGB{R: uint8(p.rng.Uint32()), G: 200},
+			Bg: color.RGB{B: uint8(p.rng.Uint32())}}
+	}
+}
+
+// step changes nothing, a cell, three wherever they fall or every one, moves the
+// rows up by one, a new one coming in, or all but the last down by two and changes
+// a cell of those besides
+func (p *player) step(k int) {
+	switch n := len(p.cells); k % 6 {
+	case 1, 2:
+		for range 2*(k%6) - 1 {
+			i := p.rng.IntN(n)
+			p.paint(p.cells[i : i+1])
+		}
+	case 3:
+		p.paint(p.cells)
+	case 4:
+		copy(p.cells, p.cells[p.cols:])
+		p.paint(p.cells[n-p.cols:])
+	case 5:
+		copy(p.cells[2*p.cols:n-p.cols], p.cells)
+		p.paint(p.cells[:2*p.cols])
+		p.paint(p.cells[3*p.cols:][:1])
+	}
+}
+
 // BenchmarkPresent times a frame through the window: copy, raster and the host's
-// present, by each presenter it has, finished before the next frame, at 15 % and at
-// every cell changed. Its shapes are a window's pixels and its cell, the strike's
-// own 12x24 or that stretched: by 2, each pixel a block, or by 1.5, filtered.
+// present, by each presenter it has, finished before the next frame, which changes
+// none of its cells, a seventh, every one, or moves them a row. Its shapes are a
+// window's pixels and its cell, the strike's own 12x24 or that stretched: by 2,
+// each pixel a block, or by 1.5, filtered.
 func BenchmarkPresent(b *testing.B) {
 	for _, shape := range []struct {
 		name string
@@ -104,20 +150,22 @@ func BenchmarkPresent(b *testing.B) {
 		{"1908x1080/cell=18x36", Config{Cols: 106, Rows: 30, Cell: 36}},
 		{"3834x2160/cell=18x36", Config{Cols: 213, Rows: 60, Cell: 36}},
 	} {
-		for _, every := range []int{0, 7, 1} {
-			changed := 0
-			if every > 0 {
-				changed = 100 / every
-			}
+		for _, load := range []struct {
+			name  string
+			every int // one cell of as many changes; none for 0, and for -1 the rows move
+		}{{"changed=0%", 0}, {"changed=14%", 7}, {"changed=100%", 1}, {"scrolled=1", -1}} {
 			for _, with := range presenters {
-				b.Run(fmt.Sprintf("%s/changed=%d%%/presenter=%s", shape.name, changed, with), func(b *testing.B) {
+				b.Run(fmt.Sprintf("%s/%s/presenter=%s", shape.name, load.name, with), func(b *testing.B) {
 					runtime.LockOSThread()
 					defer runtime.UnlockOSThread()
 					cfg := shape.cfg
 					cfg.Title, cfg.Font = "bench", atlas.Hack()
 					w, finish := benchWindow(b, cfg, with)
 					defer w.release()
-					frames := gameFrames(cfg.Cols*cfg.Rows, every)
+					frames := gameFrames(cfg.Cols*cfg.Rows, max(load.every, 0))
+					if load.every < 0 {
+						frames[1] = slices.Concat(frames[0][cfg.Cols:], frames[0][:cfg.Cols])
+					}
 					w.Flush(frames[0], cfg.Cols, cfg.Rows)
 					w.present()
 					b.ResetTimer()

@@ -9,6 +9,7 @@ import (
 	"unsafe"
 
 	"github.com/lixenwraith/terminal"
+	"github.com/lixenwraith/terminal/glyph"
 	"golang.org/x/sys/windows"
 )
 
@@ -16,7 +17,8 @@ import (
 // between messages
 type native struct {
 	hwnd, dc uintptr
-	info     bitmapInfo      // the raster's frame as GDI reads it
+	info     bitmapInfo      // the rows of the raster's frame copied, as GDI reads them
+	stale    bool            // the next frame is copied whole: the cell changed, or the system lost some of it
 	scale    float64         // Config.Scale, which the display's DPI multiplies into the density
 	placed   bool            // Open has reported the size: a resize from here on is posted
 	full     bool            // borderless over its monitor
@@ -51,6 +53,7 @@ var (
 	procDestroyWindow                 = proc(user32, "DestroyWindow")
 	procDefWindowProcW                = proc(user32, "DefWindowProcW")
 	procShowWindow                    = proc(user32, "ShowWindow")
+	procIsIconic                      = proc(user32, "IsIconic")
 	procSetWindowPos                  = proc(user32, "SetWindowPos")
 	procGetWindowRect                 = proc(user32, "GetWindowRect")
 	procGetClientRect                 = proc(user32, "GetClientRect")
@@ -68,8 +71,10 @@ var (
 	procDispatchMessageW              = proc(user32, "DispatchMessageW")
 	procPostMessageW                  = proc(user32, "PostMessageW")
 	procPostQuitMessage               = proc(user32, "PostQuitMessage")
-	procInvalidateRect                = proc(user32, "InvalidateRect")
+	procRedrawWindow                  = proc(user32, "RedrawWindow")
+	procGetUpdateRect                 = proc(user32, "GetUpdateRect")
 	procValidateRect                  = proc(user32, "ValidateRect")
+	procScrollDC                      = proc(user32, "ScrollDC")
 	procGetDC                         = proc(user32, "GetDC")
 	procGetKeyState                   = proc(user32, "GetKeyState")
 	procMapVirtualKeyW                = proc(user32, "MapVirtualKeyW")
@@ -130,7 +135,7 @@ const (
 	mkLButton, mkRButton, mkMButton       = 0x0001, 0x0002, 0x0010
 	mkButtons                             = mkLButton | mkRButton | mkMButton | 0x0020 | 0x0040 // and the X buttons
 	cfUnicodeText, srcCopy                = 13, 0x00CC0020
-	gmemMoveable                          = 0x0002
+	gmemMoveable, rdwInternalPaint        = 0x0002, 0x0002
 	blackness, colorOnColor               = 0x00000042, 3
 	gwlStyle                              = ^uintptr(15) // -16
 	dpiPerMonitorV2                       = ^uintptr(3)  // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, -4
@@ -174,7 +179,7 @@ type windowPlacement struct {
 	normal                 windows.Rect
 }
 
-// bitmapInfo is BITMAPINFOHEADER of a frame in GDI's own order, BI_RGB of 32 bits
+// bitmapInfo is BITMAPINFOHEADER of pixels in GDI's own order, BI_RGB of 32 bits
 // a pixel: B, G, R and a byte unused, which a copy takes as they are
 type bitmapInfo struct {
 	size          uint32
@@ -259,7 +264,8 @@ func (w *Window) run(cfg Config, opened chan<- error) {
 
 // relay hands the thread what other goroutines leave for the window, since its
 // loop waits on messages alone. A frame is a paint the window owes, which the
-// system delivers after any input, so frames never hold keys back.
+// system delivers after any input, so frames never hold keys back: an internal one,
+// which names no part of the window, so any it names is the system's.
 func (w *Window) relay() {
 	for {
 		select {
@@ -267,7 +273,7 @@ func (w *Window) relay() {
 			procPostMessageW.Call(w.hwnd, wmStop, 0, 0)
 			return
 		case <-w.ready:
-			procInvalidateRect.Call(w.hwnd, 0, 0)
+			procRedrawWindow.Call(w.hwnd, 0, 0, rdwInternalPaint)
 		case a := <-w.asks:
 			w.keys.Ask(a.report, a.allow, true) // Windows tells a repeat from a press
 		case <-w.iconify:
@@ -369,33 +375,70 @@ func (w *Window) fullscreen(on bool) {
 		uintptr(over.Bottom-over.Top), swpNoZOrder|swpFrameChanged)
 }
 
-// present draws the newest frame posted
+// present draws the newest frame posted: the rows it moved are moved in the window
+// and each run it drew copied, or all of it where the raster drew it whole
 func (w *Window) present() {
 	w.rasterize()
-	w.draw()
+	moved, drawn := w.raster.Changed()
+	x, y, dw, dh := w.area()
+	if whole := (glyph.Rows{Last: dh / w.ch}); w.stale || len(drawn) == 1 && drawn[0] == whole {
+		w.draw()
+		return
+	}
+	var lost glyph.Rows // the rows the move left to copy: those that came in, and any covered where they stood
+	if moved.By != 0 {
+		area := windows.Rect{Left: int32(x), Top: int32(y + min(moved.First, moved.First+moved.By)*w.ch),
+			Right: int32(x + dw), Bottom: int32(y + max(moved.Last, moved.Last+moved.By)*w.ch)}
+		var left windows.Rect
+		procScrollDC.Call(w.dc, 0, uintptr(-moved.By*w.ch), uintptr(unsafe.Pointer(&area)), uintptr(unsafe.Pointer(&area)),
+			0, uintptr(unsafe.Pointer(&left)))
+		lost = glyph.Rows{First: max(int(left.Top)-y, 0) / w.ch, Last: min((int(left.Bottom)-y+w.ch-1)/w.ch, dh/w.ch)}
+		w.blit(lost)
+	}
+	for _, run := range drawn {
+		if run.First < lost.First || run.Last > lost.Last {
+			w.blit(run)
+		}
+	}
 }
 
-// draw shows the raster's frame over its cells, centered, and fills what it leaves
-// of the window black: as it is where the raster drew at the cell's size, each of
-// its pixels a block where it drew at the strike's
-func (w *Window) draw() {
+// area is where the raster's frame lies in the window, its cells the window's:
+// centered, its corner outside of a window smaller than it is
+func (w *Window) area() (x, y, width, height int) {
 	fw, fh := w.raster.Bounds()
 	rw, rh := w.raster.Cell()
-	dw, dh := fw/rw*w.cw, fh/rh*w.ch
-	x, y := (w.winW-dw)/2, (w.winH-dh)/2
+	width, height = fw/rw*w.cw, fh/rh*w.ch
+	return (w.winW - width) / 2, (w.winH - height) / 2, width, height
+}
+
+// blit shows rows of the raster's cells over the window's, a bitmap of their own:
+// as they are where the raster drew at the cell's size, each pixel a block where it
+// drew at the strike's
+func (w *Window) blit(rows glyph.Rows) {
+	fw, _ := w.raster.Bounds()
+	_, rh := w.raster.Cell()
+	x, y, dw, _ := w.area()
+	n := rows.Last - rows.First
+	if fw == 0 || n <= 0 {
+		return
+	}
+	// A negative height is a bitmap whose first row is its top one
+	w.info.width, w.info.height, w.info.sizeImage = int32(fw), -int32(n*rh), uint32(fw*n*rh*4)
+	procStretchDIBits.Call(w.dc, uintptr(x), uintptr(y+rows.First*w.ch), uintptr(dw), uintptr(n*w.ch), 0, 0, uintptr(fw), uintptr(n*rh),
+		uintptr(unsafe.Pointer(&w.raster.Pix()[rows.First*rh*fw*4])), uintptr(unsafe.Pointer(&w.info)), 0, srcCopy)
+}
+
+// draw shows the raster's frame whole and fills what it leaves of the window black
+func (w *Window) draw() {
+	w.stale = false
+	x, y, dw, dh := w.area()
 	for _, m := range [4][4]int{{0, 0, w.winW, y}, {0, y + dh, w.winW, w.winH - y - dh},
 		{0, y, x, dh}, {x + dw, y, w.winW - x - dw, dh}} {
 		if m[2] > 0 && m[3] > 0 {
 			procPatBlt.Call(w.dc, uintptr(m[0]), uintptr(m[1]), uintptr(m[2]), uintptr(m[3]), blackness)
 		}
 	}
-	if fw == 0 || fh == 0 {
-		return
-	}
-	// A negative height is a frame whose first row is its top one
-	w.info.width, w.info.height, w.info.sizeImage = int32(fw), -int32(fh), uint32(fw*fh*4)
-	procStretchDIBits.Call(w.dc, uintptr(x), uintptr(y), uintptr(dw), uintptr(dh), 0, 0, uintptr(fw), uintptr(fh),
-		uintptr(unsafe.Pointer(unsafe.SliceData(w.raster.Pix()))), uintptr(unsafe.Pointer(&w.info)), 0, srcCopy)
+	w.blit(glyph.Rows{Last: dh / w.ch})
 }
 
 // recell has the raster draw a whole multiple of the strike's cell at the strike's
@@ -408,6 +451,7 @@ func (w *Window) recell() {
 	}
 	w.raster.SetCell(rw, rh)
 	w.raster.SetBGRA(true)
+	w.stale = true
 }
 
 // wndProc is the window procedure of the class: a message of a window's making
@@ -427,9 +471,16 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 func (w *Window) handle(message uint32, wParam, lParam uintptr) uintptr {
 	switch message {
 	case wmPaint:
-		// Validated before the frame is taken, so one posted meanwhile is painted too
+		if lost, _, _ := procGetUpdateRect.Call(w.hwnd, 0, 0); lost != 0 {
+			w.stale = true
+		}
+		// Validated before the frame is taken, so one posted meanwhile is painted too.
+		// Minimized the window leaves it waiting, which Blocked tells the program, and
+		// is painted whole by the system's own paint once restored.
 		procValidateRect.Call(w.hwnd, 0)
-		w.present()
+		if iconic, _, _ := procIsIconic.Call(w.hwnd); iconic == 0 {
+			w.present()
+		}
 		return 0
 	case wmEraseBkgnd:
 		return 1 // draw leaves no pixel of the window as it was

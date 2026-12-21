@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"maps"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"testing"
@@ -262,33 +263,126 @@ func TestAScaledFrameDrawsTheCellsThatChangedAlone(t *testing.T) {
 	}
 }
 
-// TestARasterReportsTheRowsItDrew: Changed is every row after a frame drawn whole,
-// the rows from the first cell a frame changed to the last one's, and none after a
-// frame that changed nothing; the next frame is diffed against all it drew
-func TestARasterReportsTheRowsItDrew(t *testing.T) {
-	r := NewRaster(parse(t, twoFile).Strike(2))
-	const cols, rows = 3, 4
-	cells := make([]terminal.Cell, cols*rows)
-	for i := range cells {
-		cells[i] = terminal.Cell{Rune: 'x', Fg: color.RGB{R: uint8(i)}}
+// TestACopyThatFollowsChangedIsThePicture: over random frames, cells that change
+// alone and rows that move besides, new ones coming in, the picture is the one a
+// new raster draws, and a copy that moves the rows Changed names and takes the runs
+// it drew is the picture too; the runs are the rows that differ from what the move
+// left, no more, and a frame of a shape drawn before allocates nothing.
+func TestACopyThatFollowsChangedIsThePicture(t *testing.T) {
+	a := parse(t, twoFile).Strike(2)
+	rng := rand.New(rand.NewPCG(3, 4))
+	draw := func(n int) terminal.Cell {
+		return terminal.Cell{Rune: rune(`x". `[rng.IntN(4)]), Fg: color.RGB{R: uint8(rng.IntN(n))}}
 	}
-	for _, step := range []struct {
-		change      []int // the cells turned to '"' or back
-		first, last int
-	}{{nil, 0, rows}, {[]int{4, 8}, 1, 3}, {nil, 0, 0}, {[]int{4}, 1, 2}, {[]int{0, 11}, 0, rows}} {
-		for _, i := range step.change {
-			cells[i].Rune ^= 'x' ^ '"'
+	scrolls := 0
+	for round := range 300 {
+		cols, rows, kinds := 1+rng.IntN(9), 1+rng.IntN(24), 1+rng.IntN(20)
+		row := func(cells []terminal.Cell) { // blank half the time where kinds are few, so that rows come alike
+			blank := rng.IntN(kinds) < 2
+			for i := range cells {
+				if cells[i] = draw(200); blank {
+					cells[i] = terminal.Cell{Rune: ' '}
+				}
+			}
 		}
+		cells, shown := make([]terminal.Cell, cols*rows), make([]terminal.Cell, cols*rows)
+		for y := range rows {
+			row(cells[y*cols:][:cols])
+		}
+		r, ref := NewRaster(a), NewRaster(a)
+		r.SetCell(1+rng.IntN(5), 1+rng.IntN(5))
+		ref.SetCell(r.Cell())
 		r.Flush(cells, cols, rows)
-		if first, last := r.Changed(); first != step.first || last != step.last {
-			t.Fatalf("after changing %v, Changed is %d, %d, want %d, %d", step.change, first, last, step.first, step.last)
+		picture := bytes.Clone(r.Pix())
+		if moved, drawn := r.Changed(); moved.By != 0 || !slices.Equal(drawn, []Rows{{0, rows}}) {
+			t.Fatalf("a first frame of %d rows moved %v and drew %v", rows, moved, drawn)
 		}
+		line := len(picture) / rows
+		for step := range 30 {
+			copy(shown, cells)
+			if by := rng.IntN(rows); rng.IntN(3) > 0 { // rows first to last move by as many, up or down
+				first := rng.IntN(rows - by)
+				last := first + by + rng.IntN(rows-by-first+1)
+				if part := cells[first*cols : last*cols]; rng.IntN(2) == 0 {
+					copy(part, part[by*cols:])
+					first = last - by
+				} else {
+					copy(part[by*cols:], part)
+				}
+				for y := range by {
+					row(cells[(first+y)*cols:][:cols])
+				}
+			}
+			for range rng.IntN(4) {
+				cells[rng.IntN(len(cells))] = draw(200)
+			}
+			r.Flush(cells, cols, rows)
+			ref.Sync()
+			ref.Flush(cells, cols, rows)
+			moved, drawn := r.Changed()
+			if moved.By != 0 {
+				scrolls++
+				copy(picture[moved.First*line:moved.Last*line], picture[(moved.First+moved.By)*line:])
+				copy(shown[moved.First*cols:moved.Last*cols], shown[(moved.First+moved.By)*cols:])
+			}
+			var differ []Rows
+			for y := range rows {
+				if slices.Equal(shown[y*cols:][:cols], cells[y*cols:][:cols]) {
+					continue
+				}
+				if k := len(differ) - 1; k >= 0 && differ[k].Last == y {
+					differ[k].Last++
+				} else {
+					differ = append(differ, Rows{y, y + 1})
+				}
+			}
+			for _, b := range drawn {
+				copy(picture[b.First*line:b.Last*line], r.Pix()[b.First*line:])
+			}
+			switch where := fmt.Sprintf("round %d, step %d, %dx%d cells, moved %v, drew %v", round, step, cols, rows, moved, drawn); {
+			case !bytes.Equal(r.Pix(), ref.Pix()):
+				t.Fatalf("%s: the picture is not the frame's", where)
+			case !bytes.Equal(picture, r.Pix()):
+				t.Fatalf("%s: a copy that followed is not the picture", where)
+			case !slices.Equal(drawn, differ):
+				t.Fatalf("%s, where rows %v differed", where, differ)
+			}
+		}
+	}
+	if scrolls < 500 {
+		t.Errorf("%d frames of 9000 moved rows, too few to have tried it", scrolls)
+	}
+
+	const cols, rows = 9, 24
+	first := make([]terminal.Cell, cols*rows)
+	for i := range first {
+		first[i] = draw(200)
+	}
+	up := slices.Concat(first[cols:], first[:cols]) // a row up, another coming in at the foot
+	apart := slices.Clone(first)
+	for i := 0; i < len(apart); i += 2 * cols { // every other row changed, the most runs a frame has
+		apart[i].Fg.G++
+	}
+	r := NewRaster(a)
+	if r.Flush(first, cols, rows); cap(r.drawn) < rows/2 {
+		t.Errorf("a first frame leaves room for %d runs of the %d a later one may have", cap(r.drawn), rows/2)
+	}
+	cycle := func() {
+		for _, cells := range [][]terminal.Cell{apart, first, up} {
+			r.Flush(cells, cols, rows)
+		}
+	}
+	if cycle(); r.moved != (Scroll{Rows{0, rows - 1}, 1}) || !slices.Equal(r.drawn, []Rows{{rows - 1, rows}}) {
+		t.Errorf("a frame a row up moved %v and drew %v", r.moved, r.drawn)
+	}
+	if n := testing.AllocsPerRun(20, cycle); n != 0 {
+		t.Errorf("frames of a shape drawn before allocate %v times", n)
 	}
 }
 
-// BenchmarkRasterFlush draws a 120x40 frame of a 12x24 strike of 300 glyphs, of
-// which 15 % of the cells changed, at the strike's own size and scaled to a cell
-// half as large again
+// BenchmarkRasterFlush draws a 120x40 frame of a 12x24 strike of 300 glyphs, at
+// the strike's own size and scaled to a cell half as large again, after one that
+// differs in none of its cells, in a seventh of them, in all, or by a row
 func BenchmarkRasterFlush(b *testing.B) {
 	glyphs := map[rune][]string{}
 	for r := range rune(300) { // a box each: strokes, as a face's glyphs are, and no two alike
@@ -303,26 +397,35 @@ func BenchmarkRasterFlush(b *testing.B) {
 	}
 	a := parse(b, pack("bench", strike{12, 24, glyphs})).Strike(24)
 	const w, h = 120, 40
-	frames := [2][]terminal.Cell{make([]terminal.Cell, w*h), make([]terminal.Cell, w*h)}
-	for i := range frames[0] {
-		frames[0][i] = terminal.Cell{Rune: 'x', Fg: color.RGB{R: uint8(i)}, Bg: color.RGB{B: 20}}
-		frames[1][i] = frames[0][i]
-		if i%7 == 0 {
-			frames[1][i].Rune = '"'
+	long := make([]terminal.Cell, w*(h+1)) // a row more than a frame
+	for i := range long {
+		long[i] = terminal.Cell{Rune: 'x', Fg: color.RGB{R: uint8(i), G: uint8(i >> 8)}, Bg: color.RGB{B: 20}}
+	}
+	other := func(every int) []terminal.Cell { // the frame with one cell of every another glyph
+		cells := slices.Clone(long[:w*h])
+		for i := 0; i < len(cells); i += every {
+			cells[i].Rune = '"'
 		}
+		return cells
 	}
 	for _, cell := range [][2]int{{12, 24}, {18, 36}} {
-		b.Run(fmt.Sprintf("cell=%dx%d", cell[0], cell[1]), func(b *testing.B) {
-			r := NewRaster(a)
-			r.SetCell(cell[0], cell[1])
-			r.Flush(frames[0], w, h)
-			r.Flush(frames[1], w, h) // both frames' glyphs are scaled before the clock runs
-			b.ReportAllocs()
-			b.ResetTimer()
-			for i := range b.N {
-				r.Flush(frames[i%2], w, h)
-			}
-		})
+		for _, load := range []struct {
+			name string
+			next []terminal.Cell
+		}{{"changed=0%", long[:w*h]}, {"changed=14%", other(7)}, {"changed=100%", other(1)}, {"scrolled=1", long[w:]}} {
+			b.Run(fmt.Sprintf("cell=%dx%d/%s", cell[0], cell[1], load.name), func(b *testing.B) {
+				frames := [2][]terminal.Cell{long[:w*h], load.next}
+				r := NewRaster(a)
+				r.SetCell(cell[0], cell[1])
+				r.Flush(frames[0], w, h)
+				r.Flush(frames[1], w, h) // both frames' glyphs are scaled before the clock runs
+				b.ReportAllocs()
+				b.ResetTimer()
+				for i := range b.N {
+					r.Flush(frames[i%2], w, h)
+				}
+			})
+		}
 	}
 }
 
