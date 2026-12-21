@@ -47,12 +47,23 @@ int main(void) {
 	EXPECT(lxt_ready(t) >= 0);
 	EXPECT(lxt_on_resize(t, NULL, NULL) == LXT_OK);
 
+	// Text and fill draw in the caller's cells, cut to the region, with no terminal
+	lxt_cell grid[4 * 2] = {{0}};
+	lxt_region whole = {grid, 4, 2, 0, 0, 4, 2}, right = {grid, 4, 2, 2, 0, 2, 2};
+	EXPECT(offsetof(lxt_region, cols) == sizeof(void *) && sizeof(lxt_region) == sizeof(void *) + 24);
+	EXPECT(lxt_fill(&whole, 0, 0x102030, 0) == LXT_OK && grid[7].rune == ' ' && grid[7].bg[0] == 0x10 && grid[7].bg[2] == 0x30);
+	EXPECT(lxt_text(&right, 1, 1, "h\xc3\xa9llo", 6, 0xffb000, 0, LXT_ATTR_BOLD | LXT_KEEP_BG) == 5);
+	EXPECT(grid[7].rune == 'h' && grid[7].fg[0] == 0xff && grid[7].bg[2] == 0x30 && grid[7].attrs == LXT_ATTR_BOLD);
+	EXPECT(grid[6].rune == ' ' && grid[3].rune == ' ');
+	EXPECT(lxt_text(&whole, 0, 0, "x", 1, 196, 0, LXT_ATTR_FG256) == 1 && grid[0].fg[0] == 196 && grid[0].bg[0] == 0);
+	EXPECT(lxt_text(NULL, 0, 0, "x", 1, 0, 0, 0) == LXT_EINVAL && lxt_fill(&whole, 0, 0, LXT_ATTR_WIDE) == LXT_EINVAL);
+
 #ifndef _WIN32
 	pid_t pid = fork();
 	if (pid == 0) {
 		int cols, rows;
 		_exit(lxt_size(t, &cols, &rows) == LXT_EFORK && lxt_poll(t, ev, 4, -1) == LXT_EFORK &&
-		              lxt_new(-1) == NULL && lxt_cell_rune('a') == LXT_EFORK
+		              lxt_new(-1) == NULL && lxt_cell_rune('a') == LXT_EFORK && lxt_fill(&whole, 0, 0, 0) == LXT_EFORK
 		          ? 0
 		          : 1);
 	}

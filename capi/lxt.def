@@ -25,4 +25,6 @@ EXPORTS
 	lxt_set_key_report
 	lxt_suspend
 	lxt_cell_rune
+	lxt_text
+	lxt_fill
 	lxt_emergency_reset
