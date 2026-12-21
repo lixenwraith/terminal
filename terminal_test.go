@@ -1180,7 +1180,8 @@ func FuzzInputNeverStalls(f *testing.F) {
 
 // BenchmarkParseInput reads what a terminal sends: typed text, a bracketed
 // paste, the pointer's reports as it moves, and the key protocol's presses and
-// releases of typed text; each event is taken off the queue as a program would
+// releases of typed text, those keys in full too; each event is taken off the
+// queue as a program would
 func BenchmarkParseInput(b *testing.B) {
 	var mouse, proto strings.Builder
 	for i := range 200 {
@@ -1199,6 +1200,11 @@ func BenchmarkParseInput(b *testing.B) {
 		{"mouse", mouse.String(), nil},
 		{"protocol", proto.String(),
 			func(r *inputReader) { r.decoding, r.source, r.report = true, KeySourceProtocol, KeyReportReleases }},
+		{"typed-full", strings.Repeat("The quick brown fox jumps over the lazy dog, à l'été: 5 €\x7f\r", 16),
+			func(r *inputReader) { r.report = KeyReportFull }},
+		{"protocol-full", proto.String(), func(r *inputReader) {
+			r.decoding, r.source, r.report = true, KeySourceProtocol, KeyReportReleases|KeyReportFull
+		}},
 	} {
 		b.Run(c.name, func(b *testing.B) {
 			r := &inputReader{eventCh: make(chan Event, len(c.in))}

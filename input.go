@@ -795,6 +795,18 @@ func parseSGRParams(data []byte) (btn, x, y int, ok bool) {
 // the terminal names none for: at releases such a key can't be held, so its
 // release follows at once.
 func (r *inputReader) sendKey(code uint32, ev Event) {
+	if r.report != KeyReportPresses {
+		r.sendReported(code, ev)
+		return
+	}
+	if ev.Action != KeyRelease {
+		ev.Action = KeyPress
+		r.sendEvent(ev)
+	}
+}
+
+// sendReported is sendKey at releases or in full, off the path of presses
+func (r *inputReader) sendReported(code uint32, ev Event) {
 	if r.report&KeyReportFull != 0 {
 		ev = unfold(ev)
 	}
