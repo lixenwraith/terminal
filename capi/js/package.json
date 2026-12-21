@@ -1,0 +1,33 @@
+{
+  "name": "@lixenwraith/lxt",
+  "version": "0.0.0",
+  "description": "A terminal of cell frames diffed and written without allocation, with keys, mouse and resizes as events, over liblxt",
+  "license": "BSD-3-Clause",
+  "repository": "github:lixenwraith/terminal",
+  "type": "module",
+  "exports": {
+    "bun": "./bun.js",
+    "deno": "./deno.js",
+    "default": "./node.js"
+  },
+  "files": [
+    "abi.js",
+    "lxt.js",
+    "ffi.js",
+    "node.js",
+    "bun.js",
+    "bun-worker.js",
+    "deno.js"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "optionalDependencies": {
+    "@lixenwraith/lxt-linux-x64": "0.0.0",
+    "@lixenwraith/lxt-linux-arm64": "0.0.0",
+    "@lixenwraith/lxt-freebsd-x64": "0.0.0",
+    "@lixenwraith/lxt-darwin-arm64": "0.0.0",
+    "@lixenwraith/lxt-darwin-x64": "0.0.0",
+    "@lixenwraith/lxt-win32-x64": "0.0.0"
+  }
+}
