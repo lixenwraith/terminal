@@ -153,10 +153,14 @@ None runs before `open` has returned.
   again above the keyboard at twice its size, its left half filling the width, and
   the program learns the rows hidden (`Page.Covered`). This measures the visible
   height less the strip's, so the container must fill the window under the strip.
-- Glyphs: each rune a frame brings is rasterized once at the cell's device size,
-  from the font stack, into a mask of slots, and again on a zoom or a new font. A
-  rune the mask has no room for (the GPU's texture limit, 4096 px a side at most)
-  draws as U+FFFD.
+- Glyphs: each rune a frame brings is rasterized once in each style at the cell's
+  device size, from the font stack, into a mask of slots, and again on a zoom or a
+  new font. A font with no bold or italic has the browser make them. A wide rune
+  takes a slot a cell, and an emoji is drawn in shades of the cell's color. A rune
+  the mask has no room for (the GPU's texture limit, 4096 px a side at most) draws
+  as U+FFFD.
+- Lines: an underline in each shape and a strikethrough are drawn in code, on the
+  pixels [`glyph`](../glyph/README.md#lines) has them on. A blink is steady.
 - A hidden document: the program is told, and every key and button held is let go.
 
 ## extra.js
@@ -171,7 +175,8 @@ keeps every press, key and menu as above; with it:
   program gets none of it.
 - Copy: Ctrl+Insert and Ctrl+Shift+C copy the selection, as Cmd+C and the
   browser's own menus do: the hidden field holds its text, selected. A copy is
-  what each cell draws, a line a row, its trailing blanks dropped.
+  what each cell draws, a wide rune once, a line a row, its trailing blanks
+  dropped.
 - Menu: a right press where a left one would select opens the browser's own menu,
   with Copy and Paste, over the field moved under it. The page prevents any other.
 - A selection ends with a key for the program, a press of the program's, a click
@@ -205,8 +210,9 @@ script fills:
   the next call.
 - A cell is 12 bytes, as Go's `terminal.Cell` lays one out: the rune in 4,
   little-endian, the foreground in 3, the background in 3 and the attributes in
-  2. Its colors are drawn as `terminal.CellColors` reads them: reverse, dim, a
-  palette index and the terminal's own.
+  2, `terminal.Attr`'s bits. Its colors are drawn as `terminal.CellColors` reads
+  them: reverse, dim, a palette index and the terminal's own. A wide rune is two
+  cells, the rune under `AttrWide` (0x2000) and 0 under `AttrSpacer` (0x4000).
 - `cellRune(r)` is the code point a cell draws for `r`, as `terminal.CellRune`
   has it. Its tables and the palette are written from the Go package: `go test
   -run TestThePagesEncoderIsWrittenFromGo -update` rewrites them.
@@ -244,7 +250,19 @@ and reaches `on.message`. The worker itself posts `ready`, `frame`, `exit` and
 
 A frame is `terminal.RuneFrame`: little-endian 32-bit words `cols`, `rows`, `n`,
 then `n` records of four: the cell's index, its rune, foreground and background as
-`0xffRRGGBB`. Each frame is answered with `drawn`; Go sends the next after it.
+`0xRRGGBB`, the top byte of each the cell's attributes, `terminal.Attr`'s low byte
+over the foreground and its high one over the background:
+
+    over the foreground        over the background
+    0x01  bold                 0x04  strikethrough
+    0x04  italic               0x18  the shape, with an underline: 0x00 single,
+    0x08  underline                  0x08 double, 0x10 curly, 0x18 dotted
+    0x10  blink                0x20  the left half of a wide rune
+                               0x40  its right half
+
+Reverse and dim are in the colors, and any other bit is clear. A wide rune is two
+records, the rune in both. Each frame is answered with `drawn`; Go sends the next
+after it.
 
 Page to Go, through `event` (what `send` posts):
 

@@ -17,7 +17,11 @@ import (
 // Font is one face at several cell sizes, its strikes, read where a font file's
 // bytes lie: the README lays the file out
 type Font struct {
-	Name    string
+	Name string
+	// The face in bold, in italic and in both, nil for none, which a program sets: a
+	// styled cell of a rune one lacks, or at a size it lacks, is drawn regular
+	Bold, Italic, BoldItalic *Font
+
 	runes   []byte   // a little-endian word a glyph, ascending
 	strikes []*Atlas // smallest first
 }
@@ -158,6 +162,43 @@ func (a *Atlas) glyph(i int) []byte {
 	return a.rows[i*n:][:n]
 }
 
+// blank reports whether a glyph sets no pixel
+func blank(glyph []byte) bool {
+	for _, b := range glyph {
+		if b != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// faces is the strike in each face of its font, by a cell's bold and twice its
+// italic: nil for a face the font has not, or not at the strike's size
+func (a *Atlas) faces() (faces [4]*Atlas) {
+	faces[0] = a
+	for i, f := range [...]*Font{a.font.Bold, a.font.Italic, a.font.BoldItalic} {
+		if f != nil {
+			if s := f.Strike(a.Height); s.Width == a.Width && s.Height == a.Height {
+				faces[i+1] = s
+			}
+		}
+	}
+	return faces
+}
+
+// find is where the glyph of r is, in the face attrs asks for or, where that has
+// none, in the regular one
+func find(faces *[4]*Atlas, r rune, attrs terminal.Attr) (style, i int, ok bool) {
+	style = int(attrs&terminal.AttrBold | attrs&terminal.AttrItalic>>1)
+	if style != 0 && faces[style] != nil {
+		if i, ok = faces[style].font.index(r); ok {
+			return style, i, true
+		}
+	}
+	i, ok = faces[0].font.index(r)
+	return 0, i, ok
+}
+
 // bits is row y of a glyph as a word, its leftmost column the highest bit
 func (a *Atlas) bits(glyph []byte, y int) (bits uint32) {
 	for i, b := range glyph[y*a.stride:][:a.stride] {
@@ -181,43 +222,56 @@ func (z Zoom) Scale(f *Font, density, dp, by float64) float64 {
 	return min(max(math.Round(dp*by/z.Step)*z.Step, least), z.Most)
 }
 
-// Texture is a strike as a cell drawer takes it: every glyph with a set bit as one
-// slot of a mask, one byte a pixel, and the slot of each rune. A blank glyph has no
-// slot and is painted as background.
+// Texture is a strike as a cell drawer takes it: slots of a mask, one byte a pixel,
+// the kinds of line a cell's attributes ask for and then every glyph with a set bit,
+// in each face the strike's font has. A blank glyph has no slot and is painted as
+// background.
 type Texture struct {
 	atlas *Atlas
+	faces [4]*Atlas // the strike in each of its font's faces
 	bytes []byte
-	slots []int32 // by glyph, -1 for a blank one
+	slots [4][]int32 // by face and glyph, -1 for a blank one
 }
 
-// NewTexture encodes a as little-endian words and bytes: cell width, height and
-// slot count, each slot's rows one below the last with 255 where the glyph is set,
-// then each slot's rune as a word
+// NewTexture encodes a, with the faces of its font at its size, as little-endian
+// words and bytes: cell width, height and slot count, then each slot's rows one
+// below the last with 255 where it is set, an underline single, double, curly and
+// dotted and a strikethrough first
 func NewTexture(a *Atlas) *Texture {
-	t := &Texture{atlas: a, slots: make([]int32, a.font.Len())}
+	t := &Texture{atlas: a, faces: a.faces()}
 	t.bytes = appendWords(t.bytes, uint32(a.Width), uint32(a.Height), 0)
-	var runes []uint32
-	for i := range t.slots {
-		glyph := a.glyph(i)
-		var set byte
-		for _, b := range glyph {
-			set |= b
+	n, size := lineKinds, a.Width*a.Height
+	for kind := range lineKinds {
+		slot := make([]byte, size)
+		for _, b := range lineBars(kind, a.Width, a.Height) {
+			for i := range b.w * b.h {
+				slot[(b.y+i/b.w)*a.Width+b.x+i%b.w] = 0xff
+			}
 		}
-		if set == 0 {
-			t.slots[i] = -1
+		t.bytes = append(t.bytes, slot...)
+	}
+	for style, face := range t.faces {
+		if face == nil {
 			continue
 		}
-		t.slots[i] = int32(len(runes))
-		runes = append(runes, binary.LittleEndian.Uint32(a.font.runes[4*i:]))
-		for y := range a.Height {
-			bits := a.bits(glyph, y)
-			for shift := 31; shift > 31-a.Width; shift-- {
-				t.bytes = append(t.bytes, byte(0xff*(bits>>shift&1)))
+		t.slots[style] = make([]int32, face.font.Len())
+		for i := range t.slots[style] {
+			glyph := face.glyph(i)
+			if blank(glyph) {
+				t.slots[style][i] = -1
+				continue
+			}
+			t.slots[style][i] = int32(n)
+			n++
+			for y := range a.Height {
+				bits := face.bits(glyph, y)
+				for shift := 31; shift > 31-a.Width; shift-- {
+					t.bytes = append(t.bytes, byte(0xff*(bits>>shift&1)))
+				}
 			}
 		}
 	}
-	binary.LittleEndian.PutUint32(t.bytes[8:], uint32(len(runes)))
-	t.bytes = appendWords(t.bytes, runes...)
+	binary.LittleEndian.PutUint32(t.bytes[8:], uint32(n))
 	return t
 }
 
@@ -227,11 +281,15 @@ func (t *Texture) Atlas() *Atlas { return t.atlas }
 // Bytes is the encoded texture, as NewTexture lays it out
 func (t *Texture) Bytes() []byte { return t.bytes }
 
-// Slot is the slot of the glyph a cell of r draws (terminal.CellRune), -1 for a
-// glyph painted as background only
-func (t *Texture) Slot(r rune) int32 {
-	if i, ok := t.atlas.font.index(terminal.CellRune(r)); ok {
-		return t.slots[i]
+// Slot is the slot of the glyph a drawer paints for r under attrs, as CellGlyph has
+// the two: U+FFFD's for either half of a pair, its half the drawer's to take, and -1
+// for a glyph painted as background only
+func (t *Texture) Slot(r rune, attrs terminal.Attr) int32 {
+	if attrs&(terminal.AttrWide|terminal.AttrSpacer) != 0 {
+		r, attrs = utf8.RuneError, 0
+	}
+	if style, i, ok := find(&t.faces, terminal.CellRune(r), attrs); ok {
+		return t.slots[style][i]
 	}
 	return -1
 }
@@ -239,7 +297,7 @@ func (t *Texture) Slot(r rune) int32 {
 // Frame is the terminal.FrameEncoder of the texture's drawer: a terminal.CellFrame
 // whose ids are slots
 func (t *Texture) Frame(dst []byte, cells []terminal.Cell, cols, rows int, changed []uint64) []byte {
-	return terminal.CellFrame(dst, cells, cols, rows, changed, func(r rune) uint32 { return uint32(t.Slot(r)) })
+	return terminal.CellFrame(dst, cells, cols, rows, changed, func(r rune, attrs terminal.Attr) uint32 { return uint32(t.Slot(r, attrs)) })
 }
 
 func appendWords(dst []byte, words ...uint32) []byte {

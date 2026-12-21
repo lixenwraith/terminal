@@ -15,7 +15,8 @@ Each host that draws was run without its real hardware:
 
 - The page: headless Chromium, and Firefox on Xvfb, its WebGL Mesa's software
   GL, a context lost and restored (`WEBGL_lose_context`); `extra.js` headless in
-  both. Not run: Safari, iOS (the 4096 px a canvas holds, which `MASK_MOST`
+  both; its styles and wide runes in Chromium. Not run: Safari and Firefox making a
+  bold and an italic of one face, iOS (the 4096 px a canvas holds, which `MASK_MOST`
   rests on, is from memory), a real soft keyboard, a real pinch, an input
   method's composition, a GPU that holds textures under 4096 px or has no
   `highp` in a fragment shader, and the menu `extra.js` opens as a browser shows
@@ -26,8 +27,9 @@ Each host that draws was run without its real hardware:
   the server's copy under openbox and over `ssh -X` on one machine. Not run: a
   GPU, a vendor's `libOpenGL.so.0`, FreeBSD, `ssh -X` over a real link, a server
   of the other byte order, a visual with red in the low byte.
-- The Android view: its tests. A strike swap under a drawer's own thread needs an
-  app on a device.
+- The Android view: its tests, and a Go drawer over its texture. A strike swap
+  under a drawer's own thread, and the styles as a Java one paints them, need an app
+  on a device.
 - The page run by its own script (`program`, `web/frame.js`): under Node alone,
   against a canvas that records its calls. Not run: a browser.
 
@@ -325,17 +327,17 @@ which xkb's ru and gr layouts use) type nothing, so the window posts none of
 their keys but their Ctrl chords, which Xlib names by a Latin first group.
 Closes with keysymdef.h's legacy keysyms read as their Unicode characters.
 
-## A host draws two styles
+## A wide rune has no glyph in a window or a view
 
-- Priority: P1
-- Affected files: `frames.go` (`CellColors`, `CellFrame`), `glyph/raster.go`,
-  `web/page.js`, `android/`
+- Priority: P2
+- Affected files: `glyph/atlas.go` (`Font`, `Texture`), `glyph/raster.go`
+  (`mask`), `window/`, `android/`
 
-Of the seven styles a host draws dim and reverse, of an underline's shapes none,
-and of a wide rune's pair U+FFFD and a space; the frame record a page and a view
-read has no attributes. Closes with underlines in each shape and strikethrough
-drawn in code, strikes for bold and italic, a pair drawn in two columns, and the
-attributes in the frame record.
+Hack holds no wide rune, so a pair draws U+FFFD across its two cells, where a page
+draws the rune from the system's fonts. Closes with fallback faces from fonts read
+at run time, the files a program names or its system's, not a set baked here: a
+rune the face lacks drawn from an outline at the strike's size as a frame first
+brings it, and its slots in a texture made so too.
 
 ## A cell holds one rune, no underline color and no link
 

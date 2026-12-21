@@ -168,6 +168,9 @@ if err != nil {
 term := terminal.NewWithHost(win) // in place of terminal.New()
 ```
 
+`atlas.Hack` is the regular face, in which a bold or an italic cell is drawn
+regular; `atlas.HackFamily` has the bold and the italics too.
+
 `CGO_ENABLED=0 go build` builds it, for these three systems alone: a program
 built for other targets too opens the window in a file under that constraint.
 
@@ -272,11 +275,13 @@ or a page: `Flush` keeps the newest frame, and `Take` encodes the cells changed
 since the frame the drawer holds, the cursor's cell reversed (`SetCursor`): nil
 when none did, every cell after a resize, a `Sync` or a `SetEncoder`.
 `CellFrame` writes little-endian 32-bit words: columns, rows and a count, then
-for each cell its index, an id for its rune, and its colors as ARGB from
-`CellColors` (reverse, dim and a palette index resolved, the terminal's own as
-light gray on black). `RuneFrame`, the default, has the rune `Flush` would draw
-as the id, for a drawer that keeps glyphs of its own; [`glyph`](glyph/README.md)
-has the encoders of one that paints from a bitmap face.
+for each cell its index, an id for its glyph, and its colors from `CellColors`
+(reverse, dim and a palette index resolved, the terminal's own as light gray on
+black), each under a byte of the attributes left to draw. `CellGlyph` gives those
+with the rune, a wide one's in both its cells, each half marked. `RuneFrame`, the
+default, has that rune as the id, for a drawer that keeps glyphs of its own;
+[`glyph`](glyph/README.md) lays out the bits, and has the encoders of a drawer
+that paints from a bitmap face.
 
 ### Rendering pipeline
 
@@ -432,6 +437,12 @@ reads: 2 for a wide, fullwidth or emoji rune, the one a cell holds under
 `AttrWide`; 0 for a mark, a joining letter, a control or a format character; 1
 for the rest, exactly the runes a cell draws as themselves. An emulator fills
 its cells by it.
+
+A window, a page and a phone's view draw every style, a blink steady: the lines in
+code at the cell's size, bold and italic in the faces of the font handed to them,
+which a page's browser makes of a font without. A page draws a wide rune from the
+system's fonts, an emoji in shades of the cell's color; a window and a view hold
+no glyph for one and draw U+FFFD across its two cells.
 
 `Attr` is 16 bits wide; past the styles, bits say how to read a cell's colors:
 - With `AttrFg256` / `AttrBg256` set, `Fg.R` / `Bg.R` holds an xterm-256
@@ -743,16 +754,18 @@ script, which draws them, rather than as a module a page calls into.
 - [`inline`](inline/README.md) — styled text and in-place progress in the
   scrollback, for a CLI tool that does not own the screen.
 - [`glyph`](glyph/README.md) — for a host that draws cells itself: a bitmap face
-  at several cell sizes (its strikes), the software raster that draws a grid
-  with one, and a strike as a texture with the frames encoded for it. Its README
-  lays out the font file, the texture and the frames.
-- `atlas` — Hack as such a face, at 6x12, 8x16 and 12x24 (`Hack`, for a window's
-  `Config.Font` or a view's), and as a web font (`HackWeb`, for
+  at several cell sizes (its strikes), with a bold and italics or without, the
+  software raster that draws a grid with one, and a strike as a texture with the
+  frames encoded for it. Its README lays out the font file, the texture, the
+  frames and the lines.
+- `atlas` — Hack as such a face, at 6x12, 8x16 and 12x24, regular alone (`Hack`,
+  for a window's `Config.Font` or a view's) or with its bold, italic and bold
+  italic (`HackFamily`, 270 KB more), and as a web font (`HackWeb`, for
   `PageConfig.Font`). The application imports it and hands the face to its
-  renderer, and no renderer imports it, so a binary embeds only the form it names.
+  renderer, and no renderer imports it, so a binary embeds only what it names.
   Hack comes under the MIT and Bitstream Vera licenses:
   [`atlas/LICENSE`](atlas/LICENSE) travels with any binary that embeds the face.
-  [`tool/font-atlas`](tool/font-atlas/README.md) regenerates both files.
+  [`tool/font-atlas`](tool/font-atlas/README.md) regenerates its files.
 - `android` — the Go half of an Android view, with no binding of its own. A
   `View` is a `Host`: the view's pixels are its grid, its keys, touches and text
   are `Event`s, and a pinch is a zoom, which refits the grid. The drawer is the

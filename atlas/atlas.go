@@ -1,7 +1,8 @@
 // Package atlas is the font an application hands its renderer: Hack as a bitmap
-// face at three cell sizes, which a window or a view draws with, and as a web
-// font, which a page does. The application imports it and no renderer does, so a
-// binary carries the one it names. LICENSE is the font's.
+// face at three cell sizes, alone or with its bold and its italics, which a window
+// or a view draws with, and as a web font, which a page does. The application
+// imports it and no renderer does, so a binary carries what it names. LICENSE is the
+// font's.
 package atlas
 
 import (
@@ -14,27 +15,50 @@ import (
 //go:embed hack.bin
 var hackBin []byte
 
+//go:embed hack-bold.bin
+var hackBoldBin []byte
+
+//go:embed hack-italic.bin
+var hackItalicBin []byte
+
+//go:embed hack-bolditalic.bin
+var hackBoldItalicBin []byte
+
 //go:embed hack.woff2
 var hackWeb []byte
 
+// The fonts, each parsed at its first call: a variable initialized with a parse
+// would keep every file in every binary
 var (
-	hackOnce sync.Once
-	hack     *glyph.Font
+	hackOnce, familyOnce sync.Once
+	hack, family         *glyph.Font
 )
 
-// Hack is the face at 6x12, 8x16 and 12x24, every rune of the font a cell draws
-// as itself
+// Hack is the regular face at 6x12, 8x16 and 12x24, every rune of the font a cell
+// draws as itself: a bold or an italic cell is drawn regular
 func Hack() *glyph.Font {
-	hackOnce.Do(func() {
-		font, err := glyph.Parse(hackBin)
-		if err != nil {
-			panic("atlas: hack.bin: " + err.Error())
-		}
-		hack = font
-	})
+	hackOnce.Do(func() { hack = parse(hackBin) })
 	return hack
 }
 
-// HackWeb is the same runes as a woff2, what terminal.PageConfig.Font takes; the
-// caller leaves it as it is
+// HackFamily is Hack with its Bold, Italic and BoldItalic, each the runes it draws
+// otherwise than the regular: some 270 KB more in the binary that calls it
+func HackFamily() *glyph.Font {
+	familyOnce.Do(func() {
+		family = parse(hackBin) // its own, as Hack's has no other face
+		family.Bold, family.Italic, family.BoldItalic = parse(hackBoldBin), parse(hackItalicBin), parse(hackBoldItalicBin)
+	})
+	return family
+}
+
+func parse(file []byte) *glyph.Font {
+	font, err := glyph.Parse(file)
+	if err != nil {
+		panic("atlas: " + err.Error())
+	}
+	return font
+}
+
+// HackWeb is Hack's runes as a woff2, what terminal.PageConfig.Font takes, of which
+// a page's browser makes the bold and the italics; the caller leaves it as it is
 func HackWeb() []byte { return hackWeb }

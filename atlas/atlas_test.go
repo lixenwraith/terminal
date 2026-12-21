@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/lixenwraith/terminal"
 	"github.com/lixenwraith/terminal/glyph"
@@ -22,6 +23,40 @@ func TestEveryRuneIsOneColumnAndPrintableASCIIIsThere(t *testing.T) {
 	for r := ' '; r <= '~'; r++ {
 		if !Hack().Strikes()[0].Has(r) {
 			t.Errorf("%q is not in the face", r)
+		}
+	}
+}
+
+// Hack is the regular face alone, and its family that face with three more: each
+// at its sizes, its letters among the runes, and every rune one the regular holds
+// and draws otherwise at some size
+func TestAStyledFaceHoldsWhatItDrawsOtherwiseThanTheRegular(t *testing.T) {
+	if f := Hack(); f.Bold != nil || f.Italic != nil || f.BoldItalic != nil {
+		t.Error("Hack has a face besides the regular")
+	}
+	family := HackFamily()
+	draw := func(font *glyph.Font, height int, r rune) string {
+		return string(glyph.NewRaster(font.Strike(height)).Frame(nil, []terminal.Cell{{Rune: r, Attrs: terminal.AttrFgDefault}}, 1, 1, nil))
+	}
+	for name, face := range map[string]*glyph.Font{"bold": family.Bold, "italic": family.Italic, "bold italic": family.BoldItalic} {
+		holds := map[rune]bool{}
+		for _, r := range face.Runes() {
+			holds[r] = true
+			otherwise := false
+			for _, a := range Hack().Strikes() {
+				if s := face.Strike(a.Height); s.Width != a.Width || s.Height != a.Height {
+					t.Fatalf("%s: no strike of %dx%d", name, a.Width, a.Height)
+				}
+				otherwise = otherwise || draw(face, a.Height, r) != draw(Hack(), a.Height, r)
+			}
+			if !Hack().Strikes()[0].Has(r) || !otherwise {
+				t.Errorf("%s: %U is not in the regular, or drawn as it is there", name, r)
+			}
+		}
+		for r := 'A'; r <= 'z'; r++ {
+			if unicode.IsLetter(r) && !holds[r] {
+				t.Errorf("%s: %q is not in the face", name, r)
+			}
 		}
 	}
 }
@@ -44,18 +79,18 @@ func TestTheFaceHoldsEveryRuneOfTheUnicodeSet(t *testing.T) {
 }
 
 // A raster and a texture draw a cell as a terminal's Flush does: a rune it
-// draws as U+FFFD (a combining mark, a wide or emoji rune) as the face's U+FFFD,
-// one cell wide
+// draws as U+FFFD (a combining mark, a wide or emoji rune alone) as the face's
+// U+FFFD, one cell wide
 func TestACellDrawsTheRuneFlushWould(t *testing.T) {
 	for _, a := range Hack().Strikes() {
 		tex := glyph.NewTexture(a)
-		fffd := tex.Slot(0xfffd)
+		fffd := tex.Slot(0xfffd, 0)
 		frame := func(r rune) []byte {
 			return glyph.NewRaster(a).Frame(nil, []terminal.Cell{{Rune: r}}, 1, 1, nil)
 		}
 		for _, r := range "\u0301漢😀" {
-			if tex.Slot(r) != fffd || fffd < 0 || string(frame(r)) != string(frame(0xfffd)) {
-				t.Errorf("%dx%d: %U is drawn otherwise than U+FFFD, slot %d of %d", a.Width, a.Height, r, tex.Slot(r), fffd)
+			if tex.Slot(r, 0) != fffd || fffd < 0 || string(frame(r)) != string(frame(0xfffd)) {
+				t.Errorf("%dx%d: %U is drawn otherwise than U+FFFD, slot %d of %d", a.Width, a.Height, r, tex.Slot(r, 0), fffd)
 			}
 		}
 	}
@@ -73,7 +108,7 @@ func TestLinesReachTheirCellEdgesAndTheFullBlockIsSolid(t *testing.T) {
 		tex, w, h := glyph.NewTexture(a), a.Width, a.Height
 		// bits is the pixels of r's glyph in a box of the cell, row by row
 		bits := func(r rune, x0, y0, x1, y1 int) (bits uint64) {
-			slot := int(tex.Slot(r))
+			slot := int(tex.Slot(r, 0))
 			if slot < 0 {
 				t.Fatalf("%dx%d: %c is blank", w, h, r)
 			}

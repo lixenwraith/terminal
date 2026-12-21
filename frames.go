@@ -2,7 +2,6 @@ package terminal
 
 import (
 	"encoding/binary"
-	"math/bits"
 	"slices"
 	"sync"
 	"time"
@@ -128,45 +127,62 @@ func (f *Frames) Take() []byte {
 	return f.out
 }
 
-// CellFrame appends a frame as little-endian 32-bit words: cols, rows and the
-// count of records, then a record for each cell changed marks, or for every cell
-// when changed is nil: its index, the id of its rune (a drawer's name for the
-// glyph), and its foreground and background as ARGB
-func CellFrame(dst []byte, cells []Cell, cols, rows int, changed []uint64, id func(rune) uint32) []byte {
-	at := len(dst)
+// CellFrame appends a frame as little-endian 32-bit words: cols, rows and the count
+// of records, then a record for each cell changed marks and a pair's other half, or
+// for every cell when changed is nil: its index, the id of the glyph CellGlyph gives
+// it (a drawer's name for it), and its foreground and background as RGB, under the
+// low byte of its attributes and the high one
+func CellFrame(dst []byte, cells []Cell, cols, rows int, changed []uint64, id func(rune, Attr) uint32) []byte {
+	at, n := len(dst), len(cells)
 	dst = appendWords(dst, uint32(cols), uint32(rows), 0)
-	n := 0
 	if changed == nil {
-		for i, c := range cells {
-			dst = appendCell(dst, i, c, id)
+		dst = appendCells(dst, cells, cols, 0, 0, n, id)
+	} else {
+		n = min(n, len(changed)<<6)
+		row := 0 // the first cell of the row a run starts in
+		for i := nextSet(changed, 0, n); i < n; {
+			end := nextClear(changed, i, n)
+			for row+cols <= i {
+				row += cols
+			}
+			// A run's ends alone can cut a pair, whose other half then draws otherwise too
+			if i > row && cells[i-1].Attrs&(AttrWide|AttrSpacer) == AttrWide {
+				i--
+			}
+			if end < n && cells[end].Attrs&AttrSpacer != 0 && end%cols > 0 {
+				end++
+			}
+			dst = appendCells(dst, cells, cols, row, i, end, id)
+			i = nextSet(changed, end, n)
 		}
-		n = len(cells)
 	}
-	for w, word := range changed {
-		for ; word != 0; word &= word - 1 {
-			i := w<<6 | bits.TrailingZeros64(word)
-			dst = appendCell(dst, i, cells[i], id)
-			n++
-		}
-	}
-	binary.LittleEndian.PutUint32(dst[at+8:], uint32(n))
+	binary.LittleEndian.PutUint32(dst[at+8:], uint32((len(dst)-at-12)/16))
 	return dst
 }
 
 // RuneFrame is a CellFrame whose ids are the runes a Terminal's Flush would draw,
 // for a drawer that keeps glyphs of its own
 func RuneFrame(dst []byte, cells []Cell, cols, rows int, changed []uint64) []byte {
-	return CellFrame(dst, cells, cols, rows, changed, func(r rune) uint32 { return uint32(CellRune(r)) })
+	return CellFrame(dst, cells, cols, rows, changed, func(r rune, _ Attr) uint32 { return uint32(r) })
 }
 
-func appendCell(dst []byte, i int, c Cell, id func(rune) uint32) []byte {
-	fg, bg := CellColors(c)
-	return appendWords(dst, uint32(i), id(c.Rune), argb(fg), argb(bg))
+// appendCells appends the records of the cells from i up to end, the row of i
+// starting at cell first
+func appendCells(dst []byte, cells []Cell, cols, first, i, end int, id func(rune, Attr) uint32) []byte {
+	row := cells[first:min(first+cols, len(cells))]
+	for x := i - first; i < end; i, x = i+1, x+1 {
+		if x == cols {
+			x, row = 0, cells[i:i+cols]
+		}
+		fg, bg := CellColors(row[x])
+		r, attrs := CellGlyph(row, x)
+		dst = binary.LittleEndian.AppendUint64(dst, uint64(id(r, attrs))<<32|uint64(uint32(i)))
+		dst = binary.LittleEndian.AppendUint64(dst, uint64(attrs>>8)<<56|uint64(rgb(bg))<<32|uint64(attrs&0xff)<<24|uint64(rgb(fg)))
+	}
+	return dst
 }
 
-func argb(c color.RGB) uint32 {
-	return 0xff000000 | uint32(c.R)<<16 | uint32(c.G)<<8 | uint32(c.B)
-}
+func rgb(c color.RGB) uint32 { return uint32(c.R)<<16 | uint32(c.G)<<8 | uint32(c.B) }
 
 func appendWords(dst []byte, words ...uint32) []byte {
 	for _, w := range words {
@@ -181,8 +197,28 @@ var (
 	defaultBg = color.RGB{}
 )
 
+// CellGlyph is the rune a drawer draws in cell x of a row, and the attributes it
+// draws it with: the cell's styles but the two CellColors resolves. A pair is its
+// wide rune in both cells, the left half under AttrWide and the right one under
+// AttrSpacer; any other cell is what CellRune gives it, one column under neither.
+func CellGlyph(row []Cell, x int) (rune, Attr) {
+	c := &row[x]
+	attrs := c.Attrs & drawnAttrs
+	switch {
+	case c.Attrs&(AttrWide|AttrSpacer) == 0:
+	case pairs(row, x):
+		return c.Rune, attrs | AttrWide
+	case x > 0 && pairs(row, x-1):
+		return row[x-1].Rune, attrs | AttrSpacer
+	}
+	return CellRune(c.Rune), attrs
+}
+
+// drawnAttrs are the styles left to a drawer; the hosts here draw a blink steady
+const drawnAttrs = AttrStyle &^ (AttrDim | AttrReverse)
+
 // CellColors is a cell's foreground and background as a drawer paints them: reverse
-// swaps the two and dim halves the foreground; no other style reaches a drawer
+// swaps the two and dim halves the foreground, and the other styles are CellGlyph's
 func CellColors(c Cell) (fg, bg color.RGB) {
 	fg, bg = cellColor(c.Fg, c.Attrs&AttrFg256 != 0, c.Attrs&AttrFgDefault != 0, defaultFg),
 		cellColor(c.Bg, c.Attrs&AttrBg256 != 0, c.Attrs&AttrBgDefault != 0, defaultBg)

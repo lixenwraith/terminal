@@ -81,6 +81,9 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   `clipboard-read` and `clipboard-write` to the page's origin.
 - `performance.now()` resolves 0.1 ms on a page that is not cross-origin
   isolated: time a loop of calls, not one.
+- The two writers of a frame are set against each other in a browser: one page
+  under a wasm program and one under `frame.js`, the same cells in both, give the
+  same screenshot, with WebGL, in 2D and after a lost context.
 
 ## The C ABI
 
@@ -204,6 +207,14 @@ techniques, a bullet each. Delete a note the code has since made impossible.
 - Pillow rounds a fractional text position to a whole pixel and cuts a size to
   64ths of one: a line is moved in the font's units (a strike's `shift`), and the
   sizes are exact binary fractions.
+- A styled face's threshold is read from counts over Latin, Greek and Cyrillic: the
+  glyphs with as many parts and holes as at 48x96, and the pixels set against the
+  regular's. Under a sixth more of them a bold reads as regular; at the regular's
+  own threshold 6x12's fills its counters.
+- A package variable initialized with a call (`sync.OnceValue` over an embedded
+  file) keeps the file in every binary that links the package, named or not: each
+  face is parsed by the call that names it. `grep -c -a "Hack Bold"` of a binary
+  tells, a font file starting with its face's name.
 - Python 3.13 (Unicode 15.1) with the README's Pillow, fontTools and brotli,
   installed by pip in a venv, bakes `atlas/` byte for byte: bake the tool as it
   is first, and any difference after a change is the change's.
@@ -483,6 +494,11 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   strike: a test that wants 12x24 cells runs at density 2.
 - Tried for `Font.index` and no faster: a search without a branch (the probes
   chain) and `sort.Find` (twice as slow, a closure a probe).
+- `Frames.Take` of 160x45 cells all changed took 75 µs, and each thing added to a
+  record showed: an append a word where two words go in one, or a look at both
+  neighbors a cell where a run's ends do, 20 to 25 % each.
+- At a strike's own size a glyph's pixels are all or nothing, so a cell needs two
+  mixed colors and not 65: a third of a cell's cost where each has colors of its own.
 - A `tui` refactor is checked against HEAD's: copy HEAD's `tui` and the working
   one into a scratch module (`git show HEAD:tui/x.go`), draw each widget from
   both on random inputs into two identical buffers and compare them cell by
