@@ -529,6 +529,8 @@ func TestAnAttributeChangeSendsWhatChanged(t *testing.T) {
 		{"an underline's shape", ColorModeTrueColor, []Cell{{Rune: 'x', Fg: red, Bg: gray, Attrs: AttrUnderlineCurly}, {Rune: 'y', Fg: red, Bg: gray, Attrs: AttrUnderlineDotted},
 			{Rune: 'z', Fg: red, Bg: gray, Attrs: AttrUnderline}, {Rune: 'w', Fg: red, Bg: gray, Attrs: AttrUnderlineDouble}, {Rune: 'v', Fg: red, Bg: gray}},
 			"\x1b[0;4:3;38;2;200;0;0;48;2;9;9;9mx\x1b[4:4my\x1b[4mz\x1b[4:2mw\x1b[24mv"},
+		{"a shape beside another style", ColorModeTrueColor, []Cell{{Rune: 'x', Fg: red, Bg: gray, Attrs: AttrBold | AttrUnderlineCurly | AttrStrikethrough}},
+			"\x1b[0;1;4:3;9;38;2;200;0;0;48;2;9;9;9mx"},
 		{"a shape alone is no underline", ColorModeTrueColor, []Cell{{Rune: 'x', Fg: red, Bg: gray, Attrs: AttrUnderlineShape}, {Rune: 'y', Fg: red, Bg: gray, Attrs: AttrUnderlineCurly &^ AttrUnderline},
 			{Rune: 'z', Fg: red, Bg: gray, Attrs: AttrUnderline}}, "\x1b[0;38;2;200;0;0;48;2;9;9;9mxy\x1b[4mz"},
 		{"16 colors draw a shape single", ColorMode16, []Cell{{Rune: 'x', Fg: red, Attrs: AttrUnderlineCurly}, {Rune: 'y', Fg: red, Attrs: AttrUnderlineDotted}}, "\x1b[0;4;31;40mxy"},

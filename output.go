@@ -742,10 +742,8 @@ func (o *outputBuffer) appendAttrs(b []byte, fg, bg color.RGB, attr Attr, fgChan
 	}
 	if !delta {
 		b = append(b, '0')
-		for _, a := range &attrCodes {
-			if styleAttr&a.mask == a.is {
-				b = a.append(append(b, ';'))
-			}
+		for m := styleAttr &^ AttrUnderlineShape; m != 0; m &= m - 1 {
+			b = appendCode(append(b, ';'), m, attr)
 		}
 		b = o.appendColor(o.appendColor(b, fg, attr, 30, true), bg, attr, 40, true)
 	}
@@ -773,15 +771,11 @@ func (o *outputBuffer) appendDelta(b []byte, fg, bg color.RGB, attr Attr, fgChan
 	if (now^last)&AttrUnderlineShape != 0 {
 		on |= now & AttrUnderline
 	}
-	for _, a := range &offCodes {
-		if off&a.bit != 0 {
-			b = append(b, a.code...)
-		}
+	for m := off; m != 0; m &= m - 1 {
+		b = append(b, attrCodes[bits.TrailingZeros16(uint16(m))].off...)
 	}
-	for _, a := range &attrCodes {
-		if on&a.mask != 0 && now&a.mask == a.is {
-			b = append(a.append(b), ';')
-		}
+	for m := on &^ AttrUnderlineShape; m != 0; m &= m - 1 {
+		b = append(appendCode(b, m, attr), ';')
 	}
 	b = b[:len(b)-1]
 	if on&AttrBold != 0 && attr&AttrFgColor == AttrFg256 && fg.R < 8 {
@@ -848,37 +842,27 @@ func (o *outputBuffer) reduced(c color.RGB) color.RGB {
 	return color.RGB{R: color.RGBTo256(c)}
 }
 
-// attrCodes pairs each style, the bits of mask holding is, with its SGR parameter
-// and sub-parameter, in emission order: an underline's shapes are one each
-var attrCodes = [...]attrCode{
-	{AttrBold, AttrBold, '1', 0}, {AttrDim, AttrDim, '2', 0}, {AttrItalic, AttrItalic, '3', 0},
-	{underline, AttrUnderline, '4', 0}, {underline, AttrUnderlineDouble, '4', '2'},
-	{underline, AttrUnderlineCurly, '4', '3'}, {underline, AttrUnderlineDotted, '4', '4'},
-	{AttrBlink, AttrBlink, '5', 0}, {AttrReverse, AttrReverse, '7', 0}, {AttrStrikethrough, AttrStrikethrough, '9', 0},
-}
+// attrCodes are the SGR parameters that set each style bit, by its position, and
+// that turn it off, but bold's and dim's, which 22 turns off together; set bits go
+// in position order. An underline's two shape bits name its sub-parameter.
+var attrCodes = [16]struct {
+	on  byte
+	off string
+}{0: {'1', ""}, 1: {'2', ""}, 2: {'3', "23;"}, 3: {'4', "24;"}, 4: {'5', "25;"}, 5: {'7', "27;"}, 10: {'9', "29;"}}
 
-// underline masks an underline and its shape
-const underline = AttrUnderline | AttrUnderlineShape
+// shapeCodes are an underline's sub-parameters by the two bits of its shape, a
+// single one's none
+var shapeCodes = [4]byte{0, '2', '3', '4'}
 
-type attrCode struct {
-	mask, is  Attr
-	code, sub byte
-}
-
-// append appends a's parameter, and its sub-parameter where it has one
-func (a attrCode) append(b []byte) []byte {
-	if b = append(b, a.code); a.sub != 0 {
-		b = append(b, ':', a.sub)
+// appendCode appends the SGR parameter that sets the lowest style bit of m, as
+// attr has it: an underline's with the sub-parameter of its shape
+func appendCode(b []byte, m, attr Attr) []byte {
+	bit := bits.TrailingZeros16(uint16(m))
+	if b = append(b, attrCodes[bit].on); 1<<bit == AttrUnderline && attr&AttrUnderlineShape != 0 {
+		b = append(b, ':', shapeCodes[(attr&AttrUnderlineShape)>>11])
 	}
 	return b
 }
-
-// offCodes pairs each style bit but bold and dim, which 22 turns off together,
-// with the SGR parameter that turns it off, an underline in any shape
-var offCodes = [...]struct {
-	bit  Attr
-	code string
-}{{AttrItalic, "23;"}, {AttrUnderline, "24;"}, {AttrBlink, "25;"}, {AttrReverse, "27;"}, {AttrStrikethrough, "29;"}}
 
 // appendColor appends one color's SGR parameters, after a ';' when sep, for
 // base 30 (foreground) or 40 (background), as attr says to read it: the
