@@ -1033,9 +1033,45 @@ func parsedBy(r *inputReader, chunks ...string) (events []Event, held int) {
 func TestKnownSequencesKeepTheirKeys(t *testing.T) {
 	for _, s := range csiSequences {
 		want := []Event{{Type: EventKey, Key: s.key, Modifiers: s.mod}, key('x')}
+		if s.key > KeyCtrlUnderscore {
+			want = want[1:] // a key reported in full alone
+		}
 		if got, _ := parsed("\x1b[" + s.seq + "x"); !slices.Equal(got, want) {
 			t.Errorf("ESC [ %s: got %+v, want %+v", s.seq, got, want)
 		}
+	}
+}
+
+// In full a terminal's bytes read as far as they say: a control byte is Ctrl
+// with its character, Backtab is Tab with Shift, a capital its letter with
+// Shift, a character typed alone its text, and the keypad in application mode
+// its own keys, which at presses type their characters as other keys do
+func TestATerminalsBytesReadInFull(t *testing.T) {
+	full := func(k Key, r, shifted rune, text string, m Modifier) Event {
+		return Event{Type: EventKey, Key: k, Rune: r, Shifted: shifted, Text: text, Modifiers: m, Report: KeyReportFull}
+	}
+	for _, c := range []struct {
+		name, in string
+		want     Event
+	}{
+		{"ctrl+b", "\x02", full(KeyRune, 'b', 0, "", ModCtrl)},
+		{"ctrl+space", "\x00", full(KeyRune, ' ', 0, "", ModCtrl)},
+		{"a capital", "A", full(KeyRune, 'a', 'A', "A", ModShift)},
+		{"é", "é", full(KeyRune, 'é', 0, "é", 0)},
+		{"alt+a", "\x1ba", full(KeyRune, 'a', 0, "", ModAlt)},
+		{"backtab", "\x1b[Z", full(KeyTab, 0, 0, "", ModShift)},
+		{"enter", "\r", full(KeyEnter, 0, 0, "", 0)},
+		{"shift+up", "\x1b[1;2A", full(KeyUp, 0, 0, "", ModShift)},
+		{"keypad 1, application mode", "\x1bOq", full(KeyKP1, 0, 0, "1", 0)},
+		{"keypad enter, application mode", "\x1bOM", full(KeyKPEnter, 0, 0, "", 0)},
+		{"menu", "\x1b[29~", full(KeyMenu, 0, 0, "", 0)},
+	} {
+		if got, _ := parsedBy(&inputReader{report: KeyReportFull}, c.in); !slices.Equal(got, []Event{c.want}) {
+			t.Errorf("%s: %q reads as %+v, want %+v", c.name, c.in, got, c.want)
+		}
+	}
+	if got, _ := parsed("\x1bOq\x1bOM\x1bOX"); !slices.Equal(got, []Event{key('1'), {Type: EventKey, Key: KeyEnter}, key('=')}) {
+		t.Errorf("the keypad in application mode at presses: %+v", got)
 	}
 }
 
@@ -1117,7 +1153,8 @@ func TestMouseReportsNameTheirButtons(t *testing.T) {
 // Whatever bytes arrive, however reads split them, the reader sends the same
 // events, holds back no more than ESC and the longest sequence, and holds
 // nothing once four DEL, which end any sequence or character, and a paste
-// end follow; so too while the REP probe's answers are still to come
+// end follow; so too while the REP probe's answers are still to come, and
+// with keys in full
 func FuzzInputNeverStalls(f *testing.F) {
 	for _, s := range []string{"\x1b[?65;1;9;15;18;21;22cx", "\x1b\x7fx", "\x1b\xc3\xb6", "\x1b[\rx", "\x1b[<0;1;1;1Mx", "\x1b\x1b[A", "a\x1b[200~\x1b[A\x1b[201~b",
 		"\x1b[1;3R\x1b[?62c\x1b[1;3R"} {
@@ -1125,7 +1162,8 @@ func FuzzInputNeverStalls(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, in string, cut uint) {
 		cut %= uint(len(in)) + 1
-		for _, reader := range []func() *inputReader{func() *inputReader { return &inputReader{} }, func() *inputReader { return probing(new(int)) }} {
+		for _, reader := range []func() *inputReader{func() *inputReader { return &inputReader{} },
+			func() *inputReader { return probing(new(int)) }, func() *inputReader { return &inputReader{report: KeyReportFull} }} {
 			whole, held := parsedBy(reader(), in)
 			if split, _ := parsedBy(reader(), in[:cut], in[cut:]); !slices.Equal(whole, split) {
 				t.Fatalf("%q: whole %+v, split at %d %+v", in, whole, cut, split)
@@ -1138,6 +1176,52 @@ func FuzzInputNeverStalls(f *testing.F) {
 			}
 		}
 	})
+}
+
+// BenchmarkParseInput reads what a terminal sends: typed text, a bracketed
+// paste, the pointer's reports as it moves, and the key protocol's presses and
+// releases of typed text, those keys in full too; each event is taken off the
+// queue as a program would
+func BenchmarkParseInput(b *testing.B) {
+	var mouse, proto strings.Builder
+	for i := range 200 {
+		fmt.Fprintf(&mouse, "\x1b[<35;%d;%dM", 1+i%120, 1+i/12)
+	}
+	for _, c := range "the quick brown fox jumps over the lazy dog" {
+		fmt.Fprintf(&proto, "\x1b[%d;1;%du\x1b[%d;1:3u", c, c, c)
+	}
+	for _, c := range []struct {
+		name, in string
+		setup    func(r *inputReader)
+	}{
+		{"typed", strings.Repeat("The quick brown fox jumps over the lazy dog, à l'été: 5 €\x7f\r", 16), nil},
+		{"paste", "\x1b[200~" + strings.Repeat("for i := range n { sum += i }\n", 128) + "\x1b[201~",
+			func(r *inputReader) { r.pasteMode.Store(true) }},
+		{"mouse", mouse.String(), nil},
+		{"protocol", proto.String(),
+			func(r *inputReader) { r.decoding, r.source, r.report = true, KeySourceProtocol, KeyReportReleases }},
+		{"typed-full", strings.Repeat("The quick brown fox jumps over the lazy dog, à l'été: 5 €\x7f\r", 16),
+			func(r *inputReader) { r.report = KeyReportFull }},
+		{"protocol-full", proto.String(), func(r *inputReader) {
+			r.decoding, r.source, r.report = true, KeySourceProtocol, KeyReportReleases|KeyReportFull
+		}},
+	} {
+		b.Run(c.name, func(b *testing.B) {
+			r := &inputReader{eventCh: make(chan Event, len(c.in))}
+			if c.setup != nil {
+				c.setup(r)
+			}
+			in := []byte(c.in)
+			b.SetBytes(int64(len(in)))
+			b.ReportAllocs()
+			for b.Loop() {
+				r.parseInput(in)
+				for len(r.eventCh) > 0 {
+					<-r.eventCh
+				}
+			}
+		})
+	}
 }
 
 // The REP probe's cursor report is read as such only until the DA1 reply after

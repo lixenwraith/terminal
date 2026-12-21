@@ -2,52 +2,44 @@ package terminal
 
 import "testing"
 
-// TestAPagesKeyPressReportsWhatATerminalReports: a KeyboardEvent's key and modifiers
-// become the event parsed from the bytes a terminal sends for that key; what a
-// terminal never sees is refused.
-func TestAPagesKeyPressReportsWhatATerminalReports(t *testing.T) {
-	const shift, alt, ctrl, meta = pageShift, pageAlt, pageCtrl, pageMeta
-	key := func(k Key, m Modifier) Event {
-		return Event{Type: EventKey, Key: k, Modifiers: m}
-	}
-	char := func(r rune, m Modifier) Event {
-		return Event{Type: EventKey, Key: KeyRune, Rune: r, Modifiers: m}
+// TestAPagesKeyIsTheKeyInFull: a KeyboardEvent's key, code and modifiers make
+// the key in full: a character's key is its lower case, or with Shift the base
+// layout's in its place, the base layout's beneath it by its code; the keypad's
+// key by its code and what it types; the right of a modifier pair by its code;
+// and a key the page can't name is refused
+func TestAPagesKeyIsTheKeyInFull(t *testing.T) {
+	const shift, ctrl, meta, caps, num = pageShift, pageCtrl, pageMeta, pageCaps, pageNum
+	full := func(k Key, r, shifted, base rune, text string, m Modifier) Event {
+		return Event{Type: EventKey, Key: k, Rune: r, Shifted: shifted, Base: base, Text: text, Modifiers: m}
 	}
 	for _, c := range []struct {
-		key  string
-		mods uint8
-		want Event
+		key, code string
+		mods      uint8
+		want      Event
 	}{
-		{"a", 0, char('a', 0)},
-		{"A", shift, char('A', 0)},
-		{" ", 0, char(' ', 0)},
-		{"λ", 0, char('λ', 0)},
-		{"c", ctrl, key(KeyCtrlC, 0)},
-		{"C", ctrl | shift, key(KeyCtrlC, 0)},
-		{"h", ctrl, key(KeyBackspace, 0)},
-		{"[", ctrl, key(KeyEscape, 0)},
-		{" ", ctrl, key(KeyCtrlSpace, 0)},
-		{"Enter", 0, key(KeyEnter, 0)},
-		{"Enter", ctrl, key(KeyEnter, 0)},
-		{"Tab", 0, key(KeyTab, 0)},
-		{"Tab", shift, key(KeyBacktab, ModShift)},
-		{"Backspace", 0, key(KeyBackspace, 0)},
-		{"Delete", ctrl, key(KeyDelete, ModCtrl)},
-		{"ArrowUp", shift, key(KeyUp, ModShift)},
+		{"a", "KeyA", 0, full(KeyRune, 'a', 0, 0, "a", 0)},
+		{"A", "KeyA", shift, full(KeyRune, 'a', 'A', 0, "A", ModShift)},
+		{"A", "KeyA", caps, full(KeyRune, 'a', 0, 0, "A", ModCapsLock)},
+		{"!", "Digit1", shift, full(KeyRune, '1', '!', 0, "!", ModShift)},
+		{"c", "KeyC", ctrl, full(KeyRune, 'c', 0, 0, "", ModCtrl)},
+		{"с", "KeyC", 0, full(KeyRune, 'с', 0, 'c', "с", 0)},
+		{"λ", "", 0, full(KeyRune, 'λ', 0, 0, "λ", 0)},
+		{"1", "Numpad1", num, full(KeyKP1, 0, 0, 0, "1", ModNumLock)},
+		{"End", "Numpad1", 0, full(KeyKPEnd, 0, 0, 0, "", 0)},
+		{"Enter", "NumpadEnter", 0, full(KeyKPEnter, 0, 0, 0, "", 0)},
+		{"Shift", "ShiftRight", shift, full(KeyRightShift, 0, 0, 0, "", ModShift)},
+		{"Meta", "MetaLeft", meta, full(KeyLeftSuper, 0, 0, 0, "", ModSuper)},
+		{"Tab", "Tab", shift, full(KeyTab, 0, 0, 0, "", ModShift)},
+		{"F13", "F13", 0, full(KeyF13, 0, 0, 0, "", 0)},
+		{"Escape", "", 0, full(KeyEscape, 0, 0, 0, "", 0)},
 	} {
-		if got, ok := pageKey(c.key, c.mods); !ok || got != c.want {
-			t.Errorf("%q with %03b: %+v %v, want %+v", c.key, c.mods, got, ok, c.want)
+		if got, ok := pageKey(c.key, c.code, c.mods); !ok || got != c.want {
+			t.Errorf("%q at %q with %06b: %+v %v, want %+v", c.key, c.code, c.mods, got, ok, c.want)
 		}
 	}
-	for _, c := range []struct {
-		key  string
-		mods uint8
-	}{
-		{"Shift", shift}, {"Dead", 0}, {"Unidentified", 0}, {"Process", 0},
-		{"v", meta}, {"ArrowUp", meta}, {"1", ctrl}, {"", 0},
-	} {
-		if ev, ok := pageKey(c.key, c.mods); ok {
-			t.Errorf("%q with %03b was taken as %+v", c.key, c.mods, ev)
+	for _, c := range [][2]string{{"Dead", "Quote"}, {"Unidentified", ""}, {"Process", "KeyA"}, {"", ""}} {
+		if ev, ok := pageKey(c[0], c[1], 0); ok {
+			t.Errorf("%q at %q was taken as %+v", c[0], c[1], ev)
 		}
 	}
 }

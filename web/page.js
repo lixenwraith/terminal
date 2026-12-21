@@ -599,6 +599,9 @@ void main() {
             pointer = { enabled: msg.enabled, motion: msg.motion };
             lastCell = null;
             break;
+        case 'keys':
+            keysFull = !!msg.full;
+            break;
         case 'font':
             fontReady = loadFont(msg.data);
             break;
@@ -651,22 +654,37 @@ void main() {
        code, a soft keyboard's or a paste's text as input events once the browser has
        composed it. A key the program takes never reaches the field; the rest stay the
        browser's: the chords a terminal emulator keeps for itself (Meta or Alt,
-       Ctrl-Shift, F5, F11 and F12), paste, and a Ctrl chord a terminal has no byte for. */
+       Ctrl-Shift, F5, F11 and F12), paste, and a Ctrl chord a terminal has no byte for.
+       A program that asks for keys in full takes all but Meta's, F5, F11, F12 and paste. */
     const NAMED = /^(Escape|Enter|Tab|Backspace|Delete|Arrow(Up|Down|Left|Right)|Home|End|Page(Up|Down)|Insert|F([1-9]|1[0-2]))$/;
+    const FULL = /^(Shift|Control|Alt|AltGraph|Meta|OS|Hyper|CapsLock|NumLock|ScrollLock|PrintScreen|Pause|ContextMenu|Clear|F(1[3-9]|2[0-4])|Media[A-Za-z]+|AudioVolume[A-Za-z]+)$/;
     const CTRL = /^[a-zA-Z @[\\\]^_?]$/;   // the characters whose Ctrl chord a terminal sends
     const BROWSER = /^F(5|11|12)$/;        // the function keys the browser keeps
+    let keysFull = false;                  // the program asked for keys in full
 
     function mods(e) {
         return (e.shiftKey ? 1 : 0) | (e.altKey ? 2 : 0) | (e.ctrlKey ? 4 : 0) | (e.metaKey ? 8 : 0);
     }
 
+    // keyMods is a key's modifiers and its locks, Caps Lock 16 and Num Lock 32
+    function keyMods(e) {
+        const lock = function(name) { return e.getModifierState && e.getModifierState(name); };
+        return mods(e) | (lock('CapsLock') ? 16 : 0) | (lock('NumLock') ? 32 : 0);
+    }
+
     function onKey(e) {
         on.gesture();
-        if (e.isComposing || e.metaKey || e.altKey || (e.ctrlKey && e.shiftKey) || BROWSER.test(e.key)) return;
+        if (e.isComposing || BROWSER.test(e.key)) return;
         if (e.shiftKey && e.key === 'Insert') return;   // pastes, as Ctrl-Shift-V does; the text arrives below
         const char = [...e.key].length === 1;
-        if (!(char ? !e.ctrlKey || CTRL.test(e.key) : NAMED.test(e.key))) return;
-        send({ type: 'key', key: e.key, mods: mods(e), code: e.code, repeat: e.repeat });
+        if (keysFull) {
+            if (e.metaKey && e.key !== 'Meta' || e.ctrlKey && e.shiftKey && e.code === 'KeyV') return;
+            if (!char && !NAMED.test(e.key) && !FULL.test(e.key)) return;
+        } else {
+            if (e.metaKey || e.altKey || (e.ctrlKey && e.shiftKey)) return;
+            if (!(char ? !e.ctrlKey || CTRL.test(e.key) : NAMED.test(e.key))) return;
+        }
+        send({ type: 'key', key: e.key, mods: keyMods(e), code: e.code, repeat: e.repeat });
         e.preventDefault();
     }
 

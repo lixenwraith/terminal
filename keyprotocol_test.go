@@ -104,6 +104,53 @@ func TestProtocolPressesReadAsLegacyKeys(t *testing.T) {
 	}
 }
 
+// In full each key reads as the protocol reports it: the key, its character
+// unshifted, the keys beneath and in the base layout, its text and every
+// modifier; text with no key behind it is a character of no key
+func TestProtocolReportsKeysInFull(t *testing.T) {
+	type in = struct {
+		k                Key
+		r, shifted, base rune
+		text             string
+		m                Modifier
+	}
+	for _, c := range []struct {
+		name, report string
+		want         in
+	}{
+		{"a", "\x1b[97;1;97u", in{KeyRune, 'a', 0, 0, "a", 0}},
+		{"shift+a", "\x1b[97:65;2;65u", in{KeyRune, 'a', 'A', 0, "A", ModShift}},
+		{"ctrl+shift+t", "\x1b[116:84;6u", in{KeyRune, 't', 'T', 0, "", ModCtrl | ModShift}},
+		{"ctrl+1", "\x1b[49;5u", in{KeyRune, '1', 0, 0, "", ModCtrl}},
+		{"shift+1", "\x1b[49:33;2;33u", in{KeyRune, '1', '!', 0, "!", ModShift}},
+		{"super+a", "\x1b[97;9;97u", in{KeyRune, 'a', 0, 0, "a", ModSuper}},
+		{"caps lock a", "\x1b[97;65;65u", in{KeyRune, 'a', 0, 0, "A", ModCapsLock}},
+		{"ctrl+с, Cyrillic", "\x1b[1089::99;5u", in{KeyRune, 'с', 0, 'c', "", ModCtrl}},
+		{"altgr+q", "\x1b[64;1;64u", in{KeyRune, '@', 0, 0, "@", 0}},
+		{"keypad 1, num lock on", "\x1b[57400;129;49u", in{KeyKP1, 0, 0, 0, "1", ModNumLock}},
+		{"keypad enter", "\x1b[57414u", in{KeyKPEnter, 0, 0, 0, "", 0}},
+		{"keypad begin", "\x1b[E", in{KeyKPBegin, 0, 0, 0, "", 0}},
+		{"shift+tab", "\x1b[9;2u", in{KeyTab, 0, 0, 0, "", ModShift}},
+		{"shift+enter", "\x1b[13;2u", in{KeyEnter, 0, 0, 0, "", ModShift}},
+		{"ctrl+backspace", "\x1b[127;5u", in{KeyBackspace, 0, 0, 0, "", ModCtrl}},
+		{"super+up", "\x1b[1;9A", in{KeyUp, 0, 0, 0, "", ModSuper}},
+		{"hyper+f5", "\x1b[15;17~", in{KeyF5, 0, 0, 0, "", ModHyper}},
+		{"left shift alone", "\x1b[57441;2u", in{KeyLeftShift, 0, 0, 0, "", ModShift}},
+		{"f13", "\x1b[57376u", in{KeyF13, 0, 0, 0, "", 0}},
+		{"menu", "\x1b[57363u", in{KeyMenu, 0, 0, 0, "", 0}},
+		{"volume up", "\x1b[57439u", in{KeyVolumeUp, 0, 0, 0, "", 0}},
+		{"compose ü", "\x1b[0;;252u", in{KeyRune, 0, 0, 0, "ü", 0}},
+		{"two characters", "\x1b[97;1;97:98u", in{KeyRune, 'a', 0, 0, "ab", 0}},
+	} {
+		w := c.want
+		want := Event{Type: EventKey, Key: w.k, Rune: w.r, Shifted: w.shifted, Base: w.base, Text: w.text,
+			Modifiers: w.m, Report: KeyReportFull}
+		if got := decoded(KeyReportFull, c.report); !slices.Equal(got, []Event{want}) {
+			t.Errorf("%s: %q reads as %+v, want %+v", c.name, c.report, got, want)
+		}
+	}
+}
+
 // At releases each key reports its press, repeats and release, paired by the
 // key: a release carries its press's key whatever was let go first; modifier
 // keys alone report nothing; text with no key behind it is a tap
@@ -288,6 +335,41 @@ func TestProtocolSourceComesAndGoes(t *testing.T) {
 	}
 }
 
+// Keys in full take a source as releases do, the protocol pushed, and at
+// presses its releases are dropped; with no source allowed they come from the
+// terminal's bytes, as far as those say
+func TestKeysInFullTakeASource(t *testing.T) {
+	f := &fakeKeyTerm{has: true}
+	term := newTerm(f, ColorMode256)
+	if err := term.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer term.Fini()
+	ctrlShiftT := Event{Type: EventKey, Key: KeyRune, Rune: 't', Shifted: 'T', Modifiers: ModCtrl | ModShift, Report: KeyReportFull}
+	ctrlT := Event{Type: EventKey, Key: KeyRune, Rune: 't', Modifiers: ModCtrl, Report: KeyReportFull}
+
+	term.SetKeyReport(KeyReportFull, KeySourceProtocol)
+	if ev := poll(t, term); ev != (Event{Type: EventKeyReport, Report: KeyReportFull, Source: KeySourceProtocol}) {
+		t.Fatalf("asked for keys in full: %+v", ev)
+	}
+	f.typed("\x1b[116:84;6u\x1b[116:84;6:3u\x1b[116;5u")
+	for _, want := range []Event{ctrlShiftT, ctrlT} {
+		if ev := poll(t, term); ev != want {
+			t.Fatalf("got %+v, want %+v", ev, want)
+		}
+	}
+
+	term.SetKeyReport(KeyReportFull, 0)
+	if ev := poll(t, term); ev != (Event{Type: EventKeyReport, Report: KeyReportFull}) {
+		t.Fatalf("asked for keys in full with no source: %+v", ev)
+	}
+	waitFor(t, "the pop", func() bool { return f.pushed() == 0 })
+	f.typed("\x14")
+	if ev := poll(t, term); ev != ctrlT {
+		t.Fatalf("Ctrl+T from the bytes: %+v", ev)
+	}
+}
+
 // Focus is reported to an application that asked with SetFocusMode and to no
 // other, whatever its keys report. The terminal sends focus reports while the
 // application or the key protocol wants them, and stops once neither does.
@@ -378,10 +460,10 @@ func TestProtocolMissingIsPresses(t *testing.T) {
 	}
 }
 
-// decodedIn is what a reader decoding the protocol at releases sends for input
+// decodedIn is what a reader decoding the protocol at report sends for input
 // arriving in chunks, and how many bytes it holds back
-func decodedIn(chunks ...string) (events []Event, held int) {
-	r := &inputReader{eventCh: make(chan Event, 4096), decoding: true, report: KeyReportReleases}
+func decodedIn(report KeyReport, chunks ...string) (events []Event, held int) {
+	r := &inputReader{eventCh: make(chan Event, 4096), decoding: true, report: report}
 	r.pasteMode.Store(true)
 	var buf []byte
 	for _, c := range chunks {
@@ -397,21 +479,27 @@ func decodedIn(chunks ...string) (events []Event, held int) {
 
 // Whatever a terminal reporting by the protocol sends, however reads split it,
 // the reader sends the same events, holds back no more than a sequence, and
-// never sends a release before a press of the key it carries
+// never sends a release before a press of the key it carries; with keys in
+// full or not
 func FuzzProtocolNeverStalls(f *testing.F) {
-	for _, s := range []string{"\x1b[97:65;2;65u\x1b[97;1:3u", "\x1b[A\x1b[1;1:3A", "\x1b[0;;252:253u", "\x1b[57441;2u\x1b[3;5:2~", "\x1b[O\x1b[13;1:3u", "\x1b[99;5:3u"} {
-		f.Add(s, uint(len(s)/2))
+	for _, s := range []string{"\x1b[97:65;2;65u\x1b[97;1:3u", "\x1b[A\x1b[1;1:3A", "\x1b[0;;252:253u", "\x1b[57441;2u\x1b[3;5:2~", "\x1b[O\x1b[13;1:3u", "\x1b[99;5:3u",
+		"\x1b[1089::99;5u\x1b[57400;129;49u\x1b[E"} {
+		f.Add(s, uint(len(s)/2), false)
 	}
-	f.Fuzz(func(t *testing.T, in string, cut uint) {
+	f.Fuzz(func(t *testing.T, in string, cut uint, full bool) {
 		cut %= uint(len(in)) + 1
-		whole, held := decodedIn(in)
-		if split, _ := decodedIn(in[:cut], in[cut:]); !slices.Equal(whole, split) {
+		report := KeyReportReleases
+		if full {
+			report |= KeyReportFull
+		}
+		whole, held := decodedIn(report, in)
+		if split, _ := decodedIn(report, in[:cut], in[cut:]); !slices.Equal(whole, split) {
 			t.Fatalf("%q: whole %+v, split at %d %+v", in, whole, cut, split)
 		}
 		if held > csiMaxLen+1 {
 			t.Fatalf("%q: holds %d bytes", in, held)
 		}
-		if _, held := decodedIn(in, "\x7f\x7f\x7f\x7f\x1b[201~"); held != 0 {
+		if _, held := decodedIn(report, in, "\x7f\x7f\x7f\x7f\x1b[201~"); held != 0 {
 			t.Fatalf("%q: stalled holding %d bytes", in, held)
 		}
 		type id struct {

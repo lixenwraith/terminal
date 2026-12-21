@@ -33,7 +33,7 @@ var exposed = []struct {
 	{"Key", "Key", false},
 	{"Modifier", "Mod", true},
 	{"KeyAction", "Key", false},
-	{"KeyReport", "KeyReport", false},
+	{"KeyReport", "KeyReport", true},
 	{"KeySource", "KeySource", true},
 	{"MouseButton", "MouseBtn", false},
 	{"MouseAction", "MouseAction", false},
@@ -90,7 +90,10 @@ func goConstants(t *testing.T) (map[string][]goConst, map[string]int) {
 func snake(s string) string {
 	var b strings.Builder
 	for i, r := range s {
-		if i > 0 && unicode.IsUpper(r) && !unicode.IsUpper(rune(s[i-1])) {
+		// a word starts at a capital after a small letter or a digit, and at the
+		// last capital of an acronym followed by a small letter (KPPageUp)
+		acronym := i+1 < len(s) && unicode.IsLower(rune(s[i+1]))
+		if i > 0 && unicode.IsUpper(r) && (!unicode.IsUpper(rune(s[i-1])) || acronym) {
 			b.WriteByte('_')
 		}
 		b.WriteRune(unicode.ToUpper(r))

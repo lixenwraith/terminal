@@ -2,7 +2,8 @@ package terminal
 
 // The console source: a kernel console's keyboard switched to raw keycodes.
 // Each key types what the console types for it cooked, read as a legacy
-// terminal's bytes are, and is held by its keycode.
+// terminal's bytes are, or in full is the key its keymap names, and is held by
+// its keycode.
 
 // keyConsole is a kernel console whose keyboard the reader can switch to raw
 // keycodes: the Linux console, FreeBSD's vt(4). The reader calls it from its
@@ -20,8 +21,9 @@ type keyConsole interface {
 	cooked()
 
 	// keys decodes raw keycodes, keeping a partial one for the next call, and
-	// reports each key event with what the console types for it
-	keys(data []byte, key func(code uint32, action KeyAction, typed []byte))
+	// reports each key event with what the console types for it and the key in
+	// full its keymap names, as named makes it
+	keys(data []byte, key func(code uint32, action KeyAction, typed []byte, named Event))
 
 	// front is whether the console is the one on screen, the one the
 	// keyboard types into
@@ -78,7 +80,7 @@ func (r *inputReader) rawConsole() {
 		return
 	}
 	r.holds = KeyHolds{}
-	r.source, r.report = KeySourceConsole, KeyReportReleases
+	r.source = KeySourceConsole
 }
 
 // consoleRead reads raw keycodes, and ends every hold while another console
@@ -94,8 +96,9 @@ func (r *inputReader) consoleRead(data []byte) {
 
 // consoleKey sends a key event as what the console types for it reads: the
 // last key held by the keycode, any before it as taps, as a dead key's
-// character the key types before its own
-func (r *inputReader) consoleKey(code uint32, action KeyAction, typed []byte) {
+// character the key types before its own. In full the key held is the one its
+// keymap names, typing the character the console typed for it.
+func (r *inputReader) consoleKey(code uint32, action KeyAction, typed []byte, named Event) {
 	if action == KeyRelease {
 		r.sendKey(code, Event{Type: EventKey, Action: KeyRelease})
 		return
@@ -108,10 +111,48 @@ func (r *inputReader) consoleKey(code uint32, action KeyAction, typed []byte) {
 		}
 		last, have = ev, true
 	})
-	if have {
+	switch {
+	case r.report&KeyReportFull != 0 && named.Key != KeyNone:
+		if have && last.Key == KeyRune {
+			named.Text = runeText(last.Rune)
+		}
+		named.Action = action
+		r.sendKey(code, named)
+	case have:
 		last.Action = action
 		r.sendKey(code, last)
 	}
+}
+
+// pc101 is the character each key types unshifted in the PC-101 layout, by its
+// keycode, which the Linux console and FreeBSD's vt(4) share for these keys
+const pc101 = "\x00\x001234567890-=\x00\x00qwertyuiop[]\x00\x00asdfghjkl;'`\x00\\zxcvbnm,./\x00\x00\x00 "
+
+// baseKey is the key in the base layout of a keycode, zero for none or for the
+// key itself
+func baseKey(code int, key rune) rune {
+	if code >= len(pc101) || rune(pc101[code]) == key {
+		return 0
+	}
+	return rune(pc101[code])
+}
+
+// textKey is the key a console keymap's character names: Escape, Tab,
+// Backspace and Enter by their control characters, KeyNone for another
+func textKey(r rune) (Key, rune) {
+	switch {
+	case r == 0x1b:
+		return KeyEscape, 0
+	case r == '\t':
+		return KeyTab, 0
+	case r == 0x7f, r == 0x08:
+		return KeyBackspace, 0
+	case r == '\r', r == '\n':
+		return KeyEnter, 0
+	case !printable(r):
+		return KeyNone, 0
+	}
+	return KeyRune, r
 }
 
 // typedKeys reads what a console types for one key as a legacy terminal's

@@ -86,33 +86,33 @@ func TestAFingerDragsOncePerCell(t *testing.T) {
 	}
 }
 
-// TestKeysArriveAsATerminalReportsThem: a named key, Ctrl with a letter as its
-// control byte, Shift-Tab as back-tab and a typed character are the events a
-// terminal parses for them, modifiers riding only the editing, navigation and
-// function keys; a key no terminal has is left to the system.
-func TestKeysArriveAsATerminalReportsThem(t *testing.T) {
-	key := func(k terminal.Key, mods terminal.Modifier) terminal.Event {
-		return terminal.Event{Type: terminal.EventKey, Key: k, Modifiers: mods}
+// TestAKeyIsTheKeyInFull: Android's key code, typed character and meta state make
+// the key in full: a character's key is its lower case, or with Shift the base
+// layout's in its place, the base layout's beneath it by its code, Back is Escape,
+// the keypad's key is the one its character says, and a volume key is the system's
+func TestAKeyIsTheKeyInFull(t *testing.T) {
+	full := func(k terminal.Key, r, shifted, base rune, text string, m terminal.Modifier) terminal.Event {
+		return terminal.Event{Type: terminal.EventKey, Key: k, Rune: r, Shifted: shifted, Base: base, Text: text, Modifiers: m}
 	}
+	const shift, ctrl = terminal.ModShift, terminal.ModCtrl
 	for _, c := range []struct {
 		name       string
 		code, meta int32
 		char       rune
 		want       terminal.Event
 	}{
-		{"back", 4, 0, 0, key(terminal.KeyEscape, 0)},
-		{"enter", 66, 0, '\n', key(terminal.KeyEnter, 0)},
-		{"ctrl enter", 66, metaCtrl, '\n', key(terminal.KeyEnter, 0)},
-		{"shift up", 19, metaShift, 0, key(terminal.KeyUp, terminal.ModShift)},
-		{"ctrl caret", 75, metaCtrl, '^', key(terminal.KeyCtrlCaret, 0)},
-		{"backspace", 67, 0, 0, key(terminal.KeyBackspace, 0)},
-		{"shift tab", 61, metaShift, '\t', key(terminal.KeyBacktab, terminal.ModShift)},
-		{"ctrl c", 31, metaCtrl, 'c', key(terminal.KeyCtrlC, 0)},
-		{"ctrl h", 36, metaCtrl, 'h', key(terminal.KeyBackspace, 0)},
-		{"ctrl space", 62, metaCtrl, ' ', key(terminal.KeyCtrlSpace, 0)},
-		{"shifted letter", 29, metaShift, 'A', terminal.Event{Type: terminal.EventKey, Key: terminal.KeyRune, Rune: 'A'}},
-		{"alt letter", 29, metaAlt, 'a', terminal.Event{Type: terminal.EventKey, Key: terminal.KeyRune, Rune: 'a', Modifiers: terminal.ModAlt}},
-		{"space", 62, 0, ' ', terminal.Event{Type: terminal.EventKey, Key: terminal.KeyRune, Rune: ' '}},
+		{"back", 4, 0, 0, full(terminal.KeyEscape, 0, 0, 0, "", 0)},
+		{"ctrl enter", 66, metaCtrl, '\n', full(terminal.KeyEnter, 0, 0, 0, "", ctrl)},
+		{"shift tab", 61, metaShift, '\t', full(terminal.KeyTab, 0, 0, 0, "", shift)},
+		{"a", 29, 0, 'a', full(terminal.KeyRune, 'a', 0, 0, "a", 0)},
+		{"shift a", 29, metaShift, 'A', full(terminal.KeyRune, 'a', 'A', 0, "A", shift)},
+		{"ctrl c", 31, metaCtrl, 'c', full(terminal.KeyRune, 'c', 0, 0, "", ctrl)},
+		{"shift 1", 8, metaShift, '!', full(terminal.KeyRune, '1', '!', 0, "!", shift)},
+		{"a Cyrillic layout's с", 31, metaCtrl, 'с', full(terminal.KeyRune, 'с', 0, 'c', "", ctrl)},
+		{"meta and caps lock", 29, metaMeta | metaCapsLock, 'A', full(terminal.KeyRune, 'a', 0, 0, "A", terminal.ModSuper|terminal.ModCapsLock)},
+		{"keypad 1", 145, metaNumLock, '1', full(terminal.KeyKP1, 0, 0, 0, "1", terminal.ModNumLock)},
+		{"keypad end", 145, 0, 0, full(terminal.KeyKPEnd, 0, 0, 0, "", 0)},
+		{"right shift", 60, metaShift, 0, full(terminal.KeyRightShift, 0, 0, 0, "", shift)},
 	} {
 		if got, ok := keyEvent(c.code, c.char, c.meta); !ok || got != c.want {
 			t.Errorf("%s: %+v %v, want %+v", c.name, got, ok, c.want)

@@ -1,7 +1,8 @@
-// keys — shows each key event the terminal reports, for trying key releases
-// where a game runs: a Linux or FreeBSD console, Alacritty, ssh, tmux, a browser.
+// keys — shows each key event the terminal reports, for trying key releases and
+// keys in full where a game runs: a Linux or FreeBSD console, Alacritty, ssh,
+// tmux, a browser.
 //
-// Keys: F2 asks for releases or gives them back · Ctrl+C quits
+// Keys: F2 asks for releases or gives them back · F3 keys in full · Ctrl+C quits
 package main
 
 import (
@@ -31,7 +32,7 @@ func main() {
 
 	v := &viewer{term: term}
 	term.SetFocusMode(true)
-	v.ask(true)
+	v.ask(true, false)
 	for {
 		v.draw()
 		ev := term.PollEvent()
@@ -51,13 +52,13 @@ func main() {
 			if ev.Action == terminal.KeyRelease {
 				continue
 			}
-			switch ev.Key {
-			case terminal.KeyCtrlC:
+			switch {
+			case ev.Key == terminal.KeyCtrlC, ev.Key == terminal.KeyRune && ev.Rune == 'c' && ev.Modifiers&terminal.ModCtrl != 0:
 				return
-			case terminal.KeyF2:
-				if ev.Action == terminal.KeyPress {
-					v.ask(!v.releases)
-				}
+			case ev.Key == terminal.KeyF2 && ev.Action == terminal.KeyPress:
+				v.ask(!v.releases, v.full)
+			case ev.Key == terminal.KeyF3 && ev.Action == terminal.KeyPress:
+				v.ask(v.releases, !v.full)
 			}
 		}
 	}
@@ -67,20 +68,27 @@ func main() {
 type viewer struct {
 	term     terminal.Terminal
 	releases bool
+	full     bool
 	report   string
 	lines    []string
 }
 
-// ask asks for releases, from the console, the terminal's protocol or the
-// page, or gives them back
-func (v *viewer) ask(releases bool) {
-	v.releases, v.report = releases, "asking"
+// ask asks for releases and keys in full, from the console, the terminal's
+// protocol or the page, or gives them back
+func (v *viewer) ask(releases, full bool) {
+	v.releases, v.full, v.report = releases, full, "asking"
+	var report terminal.KeyReport
 	if releases {
-		v.term.SetKeyReport(terminal.KeyReportReleases,
-			terminal.KeySourceConsole|terminal.KeySourceProtocol|terminal.KeySourceHost)
+		report |= terminal.KeyReportReleases
+	}
+	if full {
+		report |= terminal.KeyReportFull
+	}
+	if report == terminal.KeyReportPresses {
+		v.term.SetKeyReport(report, 0)
 		return
 	}
-	v.term.SetKeyReport(terminal.KeyReportPresses, 0)
+	v.term.SetKeyReport(report, terminal.KeySourceConsole|terminal.KeySourceProtocol|terminal.KeySourceHost)
 }
 
 // log adds a line, keeping the last screenful
@@ -113,7 +121,7 @@ func (v *viewer) draw() {
 	}
 	text(0, "keys: "+v.report, terminal.AttrBold|terminal.AttrReverse)
 	if h > 1 {
-		text(1, "F2 asks for releases or gives them back · Ctrl+C quits", terminal.AttrDim)
+		text(1, "F2 asks for releases or gives them back · F3 keys in full · Ctrl+C quits", terminal.AttrDim)
 	}
 	shown := v.lines[max(0, len(v.lines)-(h-2)):]
 	for y := 2; y < h; y++ {
@@ -126,8 +134,9 @@ func (v *viewer) draw() {
 	v.term.Flush(cells, w, h)
 }
 
-// describe is a key event in one line: its action, key, modifiers and
-// whether its release was made up for a hold whose own can't arrive
+// describe is a key event in one line: its action, modifiers and key, in full
+// what it types and the keys beneath, and whether its release was made up for
+// a hold whose own can't arrive
 func describe(ev terminal.Event) string {
 	key := terminal.KeyName(ev.Key)
 	if ev.Key == terminal.KeyRune {
@@ -137,12 +146,32 @@ func describe(ev terminal.Event) string {
 	for _, m := range []struct {
 		mod  terminal.Modifier
 		name string
-	}{{terminal.ModCtrl, "ctrl"}, {terminal.ModAlt, "alt"}, {terminal.ModShift, "shift"}} {
+	}{{terminal.ModCtrl, "ctrl"}, {terminal.ModAlt, "alt"}, {terminal.ModShift, "shift"}, {terminal.ModSuper, "super"},
+		{terminal.ModHyper, "hyper"}, {terminal.ModMeta, "meta"}} {
 		if ev.Modifiers&m.mod != 0 {
 			mods = append(mods, m.name)
 		}
 	}
 	line := fmt.Sprintf("%-8v %s", ev.Action, strings.Join(append(mods, key), "+"))
+	if ev.Report&terminal.KeyReportFull != 0 {
+		line += fmt.Sprintf("  text %q", ev.Text)
+		for _, r := range []struct {
+			name string
+			r    rune
+		}{{"shifted", ev.Shifted}, {"base", ev.Base}} {
+			if r.r != 0 {
+				line += fmt.Sprintf(" %s %q", r.name, r.r)
+			}
+		}
+		for _, m := range []struct {
+			mod  terminal.Modifier
+			name string
+		}{{terminal.ModCapsLock, "caps lock"}, {terminal.ModNumLock, "num lock"}} {
+			if ev.Modifiers&m.mod != 0 {
+				line += ", " + m.name
+			}
+		}
+	}
 	if ev.Lost {
 		line += "  (lost)"
 	}

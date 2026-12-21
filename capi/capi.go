@@ -400,6 +400,8 @@ func (h *handle) take(out []C.lxt_event) int {
 			mouse_button: C.uint8_t(ev.MouseBtn),
 			mouse_action: C.uint8_t(ev.MouseAction),
 			rune:         C.int32_t(ev.Rune),
+			shifted:      C.int32_t(ev.Shifted),
+			base:         C.int32_t(ev.Base),
 			x:            C.int32_t(ev.MouseX),
 			y:            C.int32_t(ev.MouseY),
 			report:       C.uint8_t(ev.Report),

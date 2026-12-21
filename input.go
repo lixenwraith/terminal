@@ -21,21 +21,26 @@ const (
 	EventKeyReport // What a SetKeyReport ask came to: Report through Source
 )
 
-// Event represents a terminal input event
+// Event represents a terminal input event. A key in full (KeyReportFull) is
+// named apart from what it types: KeyRune with its character unshifted in Rune,
+// or a named key, Text what it types and Modifiers every modifier held; Report
+// says it is in full. README.md has the rest.
 type Event struct {
 	Type      EventType
 	Key       Key
-	Rune      rune
+	Rune      rune // For KeyRune: the character; in full the key's, unshifted, 0 for text no key types
 	Modifiers Modifier
 	Action    KeyAction // For EventKey: KeyPress unless the terminal reports releases
 	Lost      bool      // For a KeyRelease the package made for a hold whose own release can't arrive
+	Shifted   rune      // For a key in full: what it types with Shift, while Shift is held, where the source says
 	Width     int       // For EventResize
 	Height    int       // For EventResize
 	Err       error     // For EventError
-	Text      string    // For EventPaste: the pasted bytes as sent, controls included
+	Text      string    // For EventPaste: the pasted bytes as sent, controls included; for a key in full, what it types
 	Focused   bool      // For EventFocus: whether the terminal now has focus
-	Report    KeyReport // For EventKeyReport: what the terminal now reports of each key
-	Source    KeySource // For EventKeyReport: the source releases come from, zero for presses
+	Report    KeyReport // For EventKeyReport: what the terminal now reports of each key; KeyReportFull on a key in full
+	Source    KeySource // For EventKeyReport: where keys come from, zero for a legacy terminal's bytes
+	Base      rune      // For a key in full: the key in the base layout (US), where the source says and it is not Rune
 
 	// Mouse event fields
 	MouseX      int
@@ -574,7 +579,7 @@ func (r *inputReader) parseCSI(data []byte) (int, Event) {
 	}
 
 	if key, mod, ok := lookupCSI(data[2:n]); ok {
-		return n, Event{Type: EventKey, Key: key, Modifiers: mod}
+		return n, r.named(Event{Type: EventKey, Key: key, Modifiers: mod})
 	}
 
 	// Unknown but valid CSI syntax - consume and return KeyNone
@@ -596,8 +601,8 @@ func (r *inputReader) parseSS3(data []byte) (int, Event) {
 		return 0, Event{}
 	}
 	if key, mod, ok := lookupSS3(data[2:3]); ok {
-		ev := Event{Type: EventKey, Key: key, Modifiers: mod}
-		if r.decoding && key != KeyRune {
+		ev := r.named(Event{Type: EventKey, Key: key, Modifiers: mod})
+		if r.decoding && ev.Key != KeyRune && ev.Key != KeyNone {
 			// A terminal reporting by the protocol names this key too
 			r.sendKey(protoNamed+uint32(key), ev)
 			return 3, Event{Type: EventKey, Key: KeyNone}
@@ -606,6 +611,24 @@ func (r *inputReader) parseSS3(data []byte) (int, Event) {
 	}
 	// Unknown SS3 - consume to prevent garbage
 	return 3, Event{Type: EventKey, Key: KeyNone}
+}
+
+// named is ev, a key a legacy terminal's bytes name, at the level reported: in
+// full a keypad key types its character; else it is its twin, and a key only
+// reported in full (Menu, the keypad's Begin) is none
+func (r *inputReader) named(ev Event) Event {
+	if ev.Key <= KeyCtrlUnderscore {
+		return ev
+	}
+	if r.report&KeyReportFull == 0 {
+		ev.Key, ev.Rune = keypadTwin(ev.Key)
+		return ev
+	}
+	if c := keyInfo[ev.Key].char; c != 0 {
+		ev.Text = runeText(c)
+	}
+	ev.Report = KeyReportFull
+	return ev
 }
 
 // parseControl maps control characters to keys
@@ -767,12 +790,28 @@ func parseSGRParams(data []byte) (btn, x, y int, ok bool) {
 	return btn, x, y, true
 }
 
-// sendKey sends a key event at the level the terminal reports. code names the
-// physical key the event came from, zero for one the terminal names none for:
-// at releases such a key can't be held, so its release follows at once.
+// sendKey sends a key event at the level the terminal reports, in full where it
+// is asked for. code names the physical key the event came from, zero for one
+// the terminal names none for: at releases such a key can't be held, so its
+// release follows at once.
 func (r *inputReader) sendKey(code uint32, ev Event) {
+	if r.report != KeyReportPresses {
+		r.sendReported(code, ev)
+		return
+	}
+	if ev.Action != KeyRelease {
+		ev.Action = KeyPress
+		r.sendEvent(ev)
+	}
+}
+
+// sendReported is sendKey at releases or in full, off the path of presses
+func (r *inputReader) sendReported(code uint32, ev Event) {
+	if r.report&KeyReportFull != 0 {
+		ev = unfold(ev)
+	}
 	switch {
-	case r.report == KeyReportPresses:
+	case r.report&KeyReportReleases == 0:
 		if ev.Action != KeyRelease {
 			ev.Action = KeyPress
 			r.sendEvent(ev)
@@ -866,24 +905,30 @@ func decodeRune(data []byte) (rune, int) {
 // either case, space and '@', '[' '\' ']' '^' '_', '-' and '/' as '_', and the
 // digits 2 to 7 have one; ok is false for any other character.
 func ControlKey(r rune) (Key, bool) {
-	var b byte
-	switch {
-	case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z':
-		b = byte(r) & 0x1f
-	case r == ' ', r == '@', r == '2':
-		b = 0x00
-	case r == '[', r == '3':
-		b = 0x1b
-	case r == '\\', r == '4':
-		b = 0x1c
-	case r == ']', r == '5':
-		b = 0x1d
-	case r == '^', r == '6':
-		b = 0x1e
-	case r == '_', r == '-', r == '/', r == '7':
-		b = 0x1f
-	default:
+	b, ok := controlByte(r)
+	if !ok {
 		return KeyNone, false
 	}
 	return (*inputReader)(nil).parseControl(b).Key, true
+}
+
+// controlByte is the byte Ctrl with r sends, as ControlKey reads it
+func controlByte(r rune) (byte, bool) {
+	switch {
+	case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z':
+		return byte(r) & 0x1f, true
+	case r == ' ', r == '@', r == '2':
+		return 0x00, true
+	case r == '[', r == '3':
+		return 0x1b, true
+	case r == '\\', r == '4':
+		return 0x1c, true
+	case r == ']', r == '5':
+		return 0x1d, true
+	case r == '^', r == '6':
+		return 0x1e, true
+	case r == '_', r == '-', r == '/', r == '7':
+		return 0x1f, true
+	}
+	return 0, false
 }

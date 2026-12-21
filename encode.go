@@ -2,87 +2,32 @@ package terminal
 
 import (
 	"bytes"
-	"unicode"
 	"unicode/utf8"
 )
 
 // KeyModes are the modes a program set that decide how a terminal sends it a
-// key: the cursor keys' application mode (DECCKM), and the key protocol's flags
-// in force (CSI > flags u), zero for a legacy terminal's bytes
+// key: the cursor keys' application mode (DECCKM), the keypad's (DECKPAM), and
+// the key protocol's flags in force (CSI > flags u), zero for a legacy
+// terminal's bytes
 type KeyModes struct {
 	AppCursor bool
+	AppKeypad bool
 	Protocol  uint8
-}
-
-// keySent is how a terminal sends each key but KeyRune and Ctrl with a letter:
-// seq as a legacy terminal sends it unmodified, and for a key the protocol
-// reports as CSI code u that code, with the modifier the key itself holds
-var keySent = [...]struct {
-	seq  string
-	code int32
-	held Modifier
-}{
-	KeyEscape:           {"\x1b", 27, 0},
-	KeyEnter:            {"\r", 13, 0},
-	KeyTab:              {"\t", 9, 0},
-	KeyBacktab:          {"\x1b[Z", 9, ModShift},
-	KeyBackspace:        {"\x7f", 127, 0},
-	KeyDelete:           {seq: "\x1b[3~"},
-	KeyUp:               {seq: "\x1b[A"},
-	KeyDown:             {seq: "\x1b[B"},
-	KeyLeft:             {seq: "\x1b[D"},
-	KeyRight:            {seq: "\x1b[C"},
-	KeyHome:             {seq: "\x1b[H"},
-	KeyEnd:              {seq: "\x1b[F"},
-	KeyPageUp:           {seq: "\x1b[5~"},
-	KeyPageDown:         {seq: "\x1b[6~"},
-	KeyInsert:           {seq: "\x1b[2~"},
-	KeyF1:               {seq: "\x1bOP"},
-	KeyF2:               {seq: "\x1bOQ"},
-	KeyF3:               {seq: "\x1bOR"},
-	KeyF4:               {seq: "\x1bOS"},
-	KeyF5:               {seq: "\x1b[15~"},
-	KeyF6:               {seq: "\x1b[17~"},
-	KeyF7:               {seq: "\x1b[18~"},
-	KeyF8:               {seq: "\x1b[19~"},
-	KeyF9:               {seq: "\x1b[20~"},
-	KeyF10:              {seq: "\x1b[21~"},
-	KeyF11:              {seq: "\x1b[23~"},
-	KeyF12:              {seq: "\x1b[24~"},
-	KeyCtrlSpace:        {"\x00", ' ', ModCtrl},
-	KeyCtrlBackslash:    {"\x1c", '\\', ModCtrl},
-	KeyCtrlBracketLeft:  {"\x1b", '[', ModCtrl},
-	KeyCtrlBracketRight: {"\x1d", ']', ModCtrl},
-	KeyCtrlCaret:        {"\x1e", '^', ModCtrl},
-	KeyCtrlUnderscore:   {"\x1f", '_', ModCtrl},
-}
-
-// ctrlLetters are the bytes Ctrl with A to Z sends
-const ctrlLetters = "\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a"
-
-// sentAs is keySent's row for k, Ctrl with a letter its control byte
-func sentAs(k Key) (seq string, code int32, held Modifier) {
-	if k >= KeyCtrlA && k <= KeyCtrlZ {
-		i := int(k - KeyCtrlA)
-		return ctrlLetters[i : i+1], int32('a' + i), ModCtrl
-	}
-	if int(k) < len(keySent) {
-		s := keySent[k]
-		return s.seq, s.code, s.held
-	}
-	return "", 0, 0
 }
 
 // AppendKey appends what a terminal in modes m sends for the key event ev, which
 // input parsing reads back as ev: a legacy terminal's bytes, or the key
-// protocol's as its flags ask. It appends nothing for what the modes cannot
-// say: a release without the protocol's event types, a modifier a legacy
-// terminal drops.
+// protocol's as its flags ask. ev is a key as a legacy terminal sends it, or a
+// key in full (KeyReportFull), whose fields the protocol carries whole. It
+// appends nothing for what the modes cannot say: a release without the
+// protocol's event types; in a legacy terminal's bytes a lone modifier, a key
+// past F12 or a media key, and Super, Hyper and Meta on any key.
 func AppendKey(dst []byte, ev Event, m KeyModes) []byte {
 	if ev.Type != EventKey {
 		return dst
 	}
-	f, mods := m.Protocol, ev.Modifiers&(ModShift|ModAlt|ModCtrl)
+	ev = unfold(ev)
+	f, mods := m.Protocol, ev.Modifiers
 	event := 1 + int(ev.Action) // the protocol's event type: press, repeat, release
 	if f&protoEventTypes == 0 {
 		if ev.Action == KeyRelease {
@@ -90,79 +35,168 @@ func AppendKey(dst []byte, ev Event, m KeyModes) []byte {
 		}
 		event = 1
 	}
+	if f&protoAllKeys == 0 {
+		mods &^= modLocks // the locks go with every key or none
+	}
 	// The protocol sends as CSI u what legacy bytes leave ambiguous
 	coded := f&(protoDisambiguate|protoAllKeys) != 0
-	if ev.Key == KeyRune && mods&ModCtrl != 0 {
-		if k, ok := ControlKey(ev.Rune); ok {
-			ev.Key, mods = k, mods&ModAlt
-		}
-	}
-	if ev.Key == KeyRune {
-		return appendRuneKey(dst, ev.Rune, mods, event, f, coded)
-	}
-	seq, code, held := sentAs(ev.Key)
-	switch {
-	case seq == "":
+	k := ev.Key
+	if int(k) >= len(keyInfo) {
 		return dst
-	case code == 0:
-		return appendFunctionKey(dst, seq, mods, event, f != 0, m.AppCursor)
-	case coded && (f&protoAllKeys != 0 || mods|held != 0 || ev.Key == KeyEscape):
-		return appendCSIu(dst, code, 0, mods|held, event, 0)
+	}
+	info := keyInfo[k]
+	switch {
+	case k == KeyRune:
+		return appendRuneKey(dst, ev, mods, event, f, coded)
+	case keypad(k) && info.char != 0:
+		return appendKeypadKey(dst, ev, mods, event, f, coded, m.AppKeypad)
+	case keypad(k) && !coded && info.twin != KeyNone:
+		if m.AppKeypad && k == KeyKPEnter && mods&^ModShift == 0 && event != 3 {
+			return append(dst, 0x1b, 'O', 'M')
+		}
+		k, info = info.twin, keyInfo[info.twin] // a legacy terminal sends its twin
+	case info.code >= protoFirst && info.seq == "":
+		// The keys only the protocol sends; a lone modifier or lock with all keys alone
+		lone := k >= KeyCapsLock && k <= KeyNumLock || k >= KeyLeftShift
+		if !coded || lone && f&protoAllKeys == 0 {
+			return dst
+		}
+		return appendCSIu(dst, info.code, 0, 0, mods, event, "")
+	case info.code >= protoFirst && coded:
+		return appendCSIu(dst, info.code, 0, 0, mods, event, "")
+	}
+	switch {
+	case info.seq == "":
+		return dst
+	case info.code == 0 || info.code >= protoFirst:
+		if f == 0 {
+			mods &= modLegacy
+		}
+		return appendFunctionKey(dst, info.seq, mods, event, f != 0, m.AppCursor)
+	case coded && (f&protoAllKeys != 0 || mods != 0 || k == KeyEscape):
+		return appendCSIu(dst, info.code, 0, 0, mods, event, "")
 	case event == 3:
 		return dst
 	}
 	if mods&ModAlt != 0 {
 		dst = append(dst, 0x1b)
 	}
-	return append(dst, seq...)
+	if k == KeyTab && mods&ModShift != 0 {
+		return append(dst, "\x1b[Z"...)
+	}
+	return append(dst, info.seq...)
 }
 
-// appendRuneKey appends a key that types r: its text, after ESC for Alt, or
-// where the protocol's flags f ask, CSI u with the key's code, the lower case
-// of a letter, and its shifted character and text as f has them
-func appendRuneKey(dst []byte, r rune, mods Modifier, event int, f uint8, coded bool) []byte {
-	if !utf8.ValidRune(r) {
+// appendRuneKey appends a key that types a character: what appendTyped sends, or
+// where the protocol's flags f ask, CSI u with the key's code, its shifted and
+// base-layout keys and its text as f has them
+func appendRuneKey(dst []byte, ev Event, mods Modifier, event int, f uint8, coded bool) []byte {
+	if !utf8.ValidRune(ev.Rune) {
 		return dst
 	}
-	if f&protoAllKeys == 0 && (!coded || mods&(ModAlt|ModCtrl) == 0) {
+	if f&protoAllKeys == 0 && (!coded || mods&^ModShift == 0) {
 		if event == 3 {
 			return dst
 		}
-		if mods&ModAlt != 0 {
-			dst = append(dst, 0x1b)
+		return appendTyped(dst, ev, mods)
+	}
+	var shifted, base rune
+	if f&protoAlternates != 0 {
+		if mods&ModShift != 0 {
+			shifted = ev.Shifted
 		}
-		return utf8.AppendRune(dst, r)
+		base = ev.Base
 	}
-	code, shifted, text := r, rune(0), rune(0)
-	if lower := unicode.ToLower(r); lower != r {
-		code, mods = lower, mods|ModShift
-		if f&protoAlternates != 0 {
-			shifted = r
-		}
+	text := ""
+	if f&protoAllKeys != 0 && f&protoText != 0 && event != 3 {
+		text = ev.Text
 	}
-	if f&protoAllKeys != 0 && f&protoText != 0 && mods&(ModAlt|ModCtrl) == 0 && event != 3 {
-		text = r
-	}
-	return appendCSIu(dst, code, shifted, mods, event, text)
+	return appendCSIu(dst, ev.Rune, shifted, base, mods, event, text)
 }
 
-// appendCSIu appends CSI code[:shifted] ; modifiers[:event] ; text u, each part
-// left out where it is the default
-func appendCSIu(dst []byte, code, shifted rune, mods Modifier, event int, text rune) []byte {
+// appendTyped appends what a legacy terminal sends for a key that types: with
+// Ctrl the control byte of its character, else of its key in the base layout,
+// else the character; without, its text; ESC first for Alt
+func appendTyped(dst []byte, ev Event, mods Modifier) []byte {
+	ch := ev.Rune
+	if mods&ModShift != 0 && ev.Shifted != 0 {
+		ch = ev.Shifted
+	}
+	at := len(dst)
+	if mods&ModAlt != 0 {
+		dst = append(dst, 0x1b)
+	}
+	b, ok := controlByte(ch)
+	if !ok && ev.Base != 0 {
+		b, ok = controlByte(ev.Base)
+	}
+	switch {
+	case mods&ModCtrl != 0 && ok:
+		return append(dst, b)
+	case ev.Text != "" && mods&ModCtrl == 0:
+		return append(dst, ev.Text...)
+	case ch != 0 && utf8.ValidRune(ch):
+		return utf8.AppendRune(dst, ch)
+	}
+	return dst[:at]
+}
+
+// appendKeypadKey appends a keypad key that types a character: under the
+// protocol's flags f its own code, as text where they leave a key that types
+// alone; in application keypad mode SS3 and its letter; else its character as
+// appendTyped sends one
+func appendKeypadKey(dst []byte, ev Event, mods Modifier, event int, f uint8, coded, app bool) []byte {
+	c := keyInfo[ev.Key].char
+	if f&protoAllKeys != 0 || coded && mods&^ModShift != 0 {
+		text := ""
+		if f&protoText != 0 && event != 3 {
+			text = ev.Text
+		}
+		return appendCSIu(dst, keyInfo[ev.Key].code, 0, 0, mods, event, text)
+	}
+	if event == 3 {
+		return dst
+	}
+	if app && !coded && mods&^ModShift == 0 {
+		if c == '=' {
+			return append(dst, 0x1b, 'O', 'X')
+		}
+		return append(dst, 0x1b, 'O', byte(c)+0x40)
+	}
+	typed := ev
+	typed.Rune, typed.Shifted, typed.Base = c, 0, 0
+	return appendTyped(dst, typed, mods)
+}
+
+// appendCSIu appends CSI code[:shifted[:base]] ; modifiers[:event] ; text u,
+// each part left out where it is the default, the text's code points split by ':'
+func appendCSIu(dst []byte, code, shifted, base rune, mods Modifier, event int, text string) []byte {
 	dst = appendInt(append(dst, csi...), int(code))
-	if shifted > 0 {
-		dst = appendInt(append(dst, ':'), int(shifted))
+	if shifted > 0 || base > 0 {
+		dst = append(dst, ':')
+		if shifted > 0 {
+			dst = appendInt(dst, int(shifted))
+		}
+		if base > 0 {
+			dst = appendInt(append(dst, ':'), int(base))
+		}
 	}
 	if mods != 0 || event != 1 {
 		dst = appendInt(append(dst, ';'), 1+int(mods))
 		if event != 1 {
 			dst = append(dst, ':', byte('0'+event))
 		}
-	} else if text > 0 {
+	} else if text != "" {
 		dst = append(dst, ';')
 	}
-	if text > 0 {
-		dst = appendInt(append(dst, ';'), int(text))
+	if text != "" {
+		dst = append(dst, ';')
+		for i, r := range []rune(text) {
+			if i > 0 {
+				dst = append(dst, ':')
+			}
+			dst = appendInt(dst, int(r))
+		}
 	}
 	return append(dst, 'u')
 }

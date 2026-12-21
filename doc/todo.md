@@ -319,22 +319,16 @@ that go at once.
 
 Closes with `lxt_waits` beside `lxt_blocked_ns`, in the headers and the crate.
 
-## A key is reported as a legacy terminal sends it
+## The X window types no legacy keysym past Latin-1
 
-- Priority: P1
-- Affected files: `key.go`, `input.go`, `keyprotocol.go` (`protoKey`),
-  `window/window.go` (`keyEvent`), `pagekeys.go`, `android/input.go`
+- Priority: P2
+- Affected files: `window/keys.go` (`keysymRune`)
 
-The protocol's decoder and every host fold a key to what a legacy terminal
-sends: Shift goes into the rune, Ctrl with a letter is its control key, Ctrl
-with a character that has no control byte is dropped, Super and the locks are
-never reported, and a keypad key is its main-block twin. Ctrl+Shift+T reads as
-Ctrl+T and Ctrl+1 as nothing, so a program has no such chord, and `AppendKey`
-sends a child's terminal the folded key: a keypad key as its twin, no Super, and
-under the protocol no key beneath a shifted character but a letter's.
-
-Closes with an event that names the key apart from what it types and carries
-every modifier, a report level that asks for it, and `AppendKey` sending it.
+A keysym is a character where it is Latin-1, the keypad's or in the Unicode
+block; the legacy keysyms of other scripts (Cyrillic's 0x6xx, Greek's 0x7xx,
+which xkb's ru and gr layouts use) type nothing, so the window posts none of
+their keys but their Ctrl chords, which Xlib names by a Latin first group.
+Closes with keysymdef.h's legacy keysyms read as their Unicode characters.
 
 ## A host draws two styles, one range of rows and no scroll
 

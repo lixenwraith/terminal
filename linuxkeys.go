@@ -216,6 +216,188 @@ func (k *linuxKeys) key(code int, down, rep bool) (typed []byte, act consoleAct)
 	return typed, act
 }
 
+// named is the key the keymap names for a keycode as the console stands after
+// its event, in full: by its plain entry, with the character the Shift map has
+// while Shift is down, its key in the base layout, and the console's modifiers
+// and locks, AltGr's aside; KeyNone where the plain map names nothing
+func (k *linuxKeys) named(code int) Event {
+	plain := k.km.maps[0]
+	if code >= nrKeys || plain == nil {
+		return Event{}
+	}
+	ev := Event{Type: EventKey, Modifiers: k.mods(), Report: KeyReportFull}
+	if ev.Key, ev.Rune = k.symKey(plain[code], code); ev.Key == KeyNone {
+		return Event{}
+	}
+	if ev.Key == KeyRune {
+		if shift := k.km.maps[1<<kgShift]; shift != nil && ev.Modifiers&ModShift != 0 {
+			if key, r := k.symKey(shift[code], code); key == KeyRune {
+				ev.Shifted = r
+			}
+		}
+		ev.Base = baseKey(code, ev.Rune)
+	}
+	return ev
+}
+
+// symKey is the key a keysym names, its character for KeyRune: a dead key by
+// the character it accents with
+func (k *linuxKeys) symKey(sym uint16, code int) (Key, rune) {
+	if sym < 0xf000 {
+		return textKey(rune(sym))
+	}
+	switch t, val := symType(sym), byte(sym); t {
+	case ktLatin, ktLetter:
+		return textKey(rune(val))
+	case ktFn:
+		return linuxFnKey(val), 0
+	case ktSpec:
+		switch val {
+		case 1:
+			return KeyEnter, 0
+		case 7:
+			return KeyCapsLock, 0
+		case 8, 19:
+			return KeyNumLock, 0
+		case 9:
+			return KeyScrollLock, 0
+		}
+	case ktPad:
+		return k.padKey(val)
+	case ktCur:
+		if val < 4 {
+			return [...]Key{KeyDown, KeyLeft, KeyRight, KeyUp}[val], 0
+		}
+	case ktShift, ktLock, ktSLock:
+		return linuxModifierKey(val, code), 0
+	case ktDead:
+		if int(val) < len(deadChars) {
+			return KeyRune, rune(deadChars[val])
+		}
+	case ktDead2:
+		return KeyRune, rune(val)
+	case ktCSI:
+		return tildeKeys[int32(val)], 0
+	}
+	return KeyNone, 0
+}
+
+// linuxFnKey is the key a function key's string (KT_FN) stands for: F1 to F20,
+// the editing keys, Pause, then F21 on
+func linuxFnKey(val byte) Key {
+	switch {
+	case val < 12:
+		return KeyF1 + Key(val)
+	case val < 20:
+		return KeyF13 + Key(val-12)
+	case val >= 30 && val < 45:
+		return KeyF21 + Key(val-30)
+	}
+	switch val {
+	case fnFind:
+		return KeyHome
+	case fnInsert:
+		return KeyInsert
+	case fnRemove:
+		return KeyDelete
+	case fnSelect:
+		return KeyEnd
+	case fnPgUp:
+		return KeyPageUp
+	case fnPgDn:
+		return KeyPageDown
+	case 29:
+		return KeyPause
+	}
+	return KeyNone
+}
+
+// padKey is the keypad key a KT_PAD value names: with Num Lock on the key that
+// types, off the key that moves, as pad types them
+func (k *linuxKeys) padKey(val byte) (Key, rune) {
+	num := k.leds&ledNum != 0
+	switch {
+	case val < 10 && num:
+		return KeyKP0 + Key(val), 0
+	case val < 10:
+		return [...]Key{KeyKPInsert, KeyKPEnd, KeyKPDown, KeyKPPageDown, KeyKPLeft, KeyKPBegin, KeyKPRight,
+			KeyKPHome, KeyKPUp, KeyKPPageUp}[val], 0
+	case val == 15 && num:
+		return KeyKPSeparator, 0
+	case val == 16 && num:
+		return KeyKPDecimal, 0
+	case val == 15, val == 16:
+		return KeyKPDelete, 0
+	case int(val) < len(padChars):
+		switch c := rune(padChars[val]); c {
+		case '+':
+			return KeyKPAdd, 0
+		case '-':
+			return KeyKPSubtract, 0
+		case '*':
+			return KeyKPMultiply, 0
+		case '/':
+			return KeyKPDivide, 0
+		case '\r':
+			return KeyKPEnter, 0
+		default:
+			return KeyRune, c // the keypad's ± and parentheses, which no key names
+		}
+	}
+	return KeyNone, 0
+}
+
+// linuxModifierKey is the key a modifier group's keysym names, left or right
+// by the keycode where the group says neither
+func linuxModifierKey(group byte, code int) Key {
+	switch group {
+	case kgShift, kgShiftL, kgCapsShift:
+		if code == 54 {
+			return KeyRightShift
+		}
+		return KeyLeftShift
+	case kgShiftR:
+		return KeyRightShift
+	case kgCtrl, kgCtrlL:
+		if code == 97 {
+			return KeyRightCtrl
+		}
+		return KeyLeftCtrl
+	case kgCtrlR:
+		return KeyRightCtrl
+	case kgAlt:
+		if code == 100 {
+			return KeyRightAlt
+		}
+		return KeyLeftAlt
+	case kgAltGr:
+		return KeyISOLevel3Shift
+	}
+	return KeyNone
+}
+
+// mods are the modifiers and locks the console has, as the protocol names them
+func (k *linuxKeys) mods() Modifier {
+	state := (k.shift | k.slock) ^ k.lock
+	var m Modifier
+	if state&(1<<kgShift|1<<kgShiftL|1<<kgShiftR) != 0 {
+		m |= ModShift
+	}
+	if state&(1<<kgCtrl|1<<kgCtrlL|1<<kgCtrlR) != 0 {
+		m |= ModCtrl
+	}
+	if state&(1<<kgAlt) != 0 {
+		m |= ModAlt
+	}
+	if k.leds&ledCaps != 0 {
+		m |= ModCapsLock
+	}
+	if k.leds&ledNum != 0 {
+		m |= ModNumLock
+	}
+	return m
+}
+
 // deadChars are the characters of the dead keys KT_DEAD names by number, as
 // the accent table knows them
 const deadChars = "`'^~\",_U.*=cki#o!?+-)(:n;$@"

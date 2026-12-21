@@ -272,3 +272,42 @@ func TestFreeBSDConsoleDeadKeys(t *testing.T) {
 		}
 	}
 }
+
+// In full a key is the one the keymap names: by its entry with no modifier,
+// with its Shift entry's character while Shift is down, the keypad by its
+// keycode and Num Lock, and the keyboard's modifiers and locks
+func TestFreeBSDConsoleNamesKeysByItsKeymap(t *testing.T) {
+	full := func(k Key, r, shifted rune, m Modifier) Event {
+		return Event{Type: EventKey, Key: k, Rune: r, Shifted: shifted, Modifiers: m, Report: KeyReportFull}
+	}
+	down := func(code int) stroke { return stroke{code, true} }
+	for _, c := range []struct {
+		name    string
+		strokes []stroke // the last names the key
+		locks   uint32
+		want    Event
+	}{
+		{"a", []stroke{down(keyA)}, 0, full(KeyRune, 'a', 0, 0)},
+		{"shift+1", []stroke{down(keyLeftShift), down(2)}, 0, full(KeyRune, '1', '!', ModShift)},
+		{"ctrl+alt+a", []stroke{down(keyLeftCtrl), down(keyLeftAlt), down(keyA)}, 0, full(KeyRune, 'a', 0, ModCtrl|ModAlt)},
+		{"a with caps lock", []stroke{down(keyA)}, fbsdCLKED, full(KeyRune, 'a', 0, ModCapsLock)},
+		{"escape", []stroke{down(1)}, 0, full(KeyEscape, 0, 0, 0)},
+		{"enter", []stroke{down(keyEnter)}, 0, full(KeyEnter, 0, 0, 0)},
+		{"right shift", []stroke{down(keyRtShift)}, 0, full(KeyRightShift, 0, 0, ModShift)},
+		{"right alt, AltGr", []stroke{down(fbsdKeyRightAlt)}, 0, full(KeyISOLevel3Shift, 0, 0, 0)},
+		{"f1", []stroke{down(keyF1)}, 0, full(KeyF1, 0, 0, 0)},
+		{"home", []stroke{down(fbsdKeyHome)}, 0, full(KeyHome, 0, 0, 0)},
+		{"the left Windows key", []stroke{down(105)}, 0, full(KeyLeftSuper, 0, 0, 0)},
+		{"keypad 2", []stroke{down(keyKP2)}, 0, full(KeyKPDown, 0, 0, 0)},
+		{"keypad 2 with num lock", []stroke{down(keyKP2)}, fbsdNLKED, full(KeyKP2, 0, 0, ModNumLock)},
+	} {
+		k := &fbsdKeys{km: testFreeBSDKeymap(t)}
+		k.seed(c.locks)
+		for _, s := range c.strokes {
+			k.key(s.code, s.down)
+		}
+		if got := k.named(c.strokes[len(c.strokes)-1].code); got != c.want {
+			t.Errorf("%s: %+v, want %+v", c.name, got, c.want)
+		}
+	}
+}

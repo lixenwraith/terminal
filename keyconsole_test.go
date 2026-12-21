@@ -58,7 +58,7 @@ func (f *fakeConsole) cooked() {
 	}
 }
 
-func (f *fakeConsole) keys(data []byte, key func(code uint32, action KeyAction, typed []byte)) {
+func (f *fakeConsole) keys(data []byte, key func(code uint32, action KeyAction, typed []byte, named Event)) {
 	f.dec.decode(data, func(code int, down bool) {
 		action := KeyRelease
 		if down {
@@ -68,7 +68,7 @@ func (f *fakeConsole) keys(data []byte, key func(code uint32, action KeyAction, 
 			}
 		}
 		typed, _ := f.kb.key(code, down, action == KeyRepeat)
-		key(uint32(code), action, typed)
+		key(uint32(code), action, typed, f.kb.named(code))
 	})
 }
 
@@ -183,6 +183,35 @@ func TestConsoleSourceComesAndGoes(t *testing.T) {
 	term.Fini()
 	if _, _, _, _, _, closed := f.state(); !closed {
 		t.Error("Fini left the console open")
+	}
+}
+
+// In full the console's keys are the ones its keymap names, typing what the
+// console types for them and held by their keycodes; a modifier, which types
+// nothing, is a key too
+func TestConsoleReportsKeysInFull(t *testing.T) {
+	f := newFakeConsole(t)
+	term := newTerm(f, ColorModeNone)
+	if err := term.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer term.Fini()
+	term.SetKeyReport(KeyReportReleases|KeyReportFull, KeySourceConsole)
+	if ev := poll(t, term); ev != (Event{Type: EventKeyReport, Report: KeyReportReleases | KeyReportFull, Source: KeySourceConsole}) {
+		t.Fatalf("answered %+v, want releases in full from the console", ev)
+	}
+	full := func(k Key, r rune, text string, m Modifier, a KeyAction) Event {
+		return Event{Type: EventKey, Key: k, Rune: r, Text: text, Modifiers: m, Action: a, Report: KeyReportFull}
+	}
+	f.keyed(keyLeftCtrl, keyA, up(keyA), up(keyLeftCtrl), keyA, up(keyA))
+	for i, w := range []Event{
+		full(KeyLeftCtrl, 0, "", ModCtrl, KeyPress), full(KeyRune, 'a', "", ModCtrl, KeyPress),
+		full(KeyRune, 'a', "", ModCtrl, KeyRelease), full(KeyLeftCtrl, 0, "", ModCtrl, KeyRelease),
+		full(KeyRune, 'a', "a", 0, KeyPress), full(KeyRune, 'a', "a", 0, KeyRelease),
+	} {
+		if ev := poll(t, term); ev != w {
+			t.Fatalf("event %d: %+v, want %+v", i, ev, w)
+		}
 	}
 }
 

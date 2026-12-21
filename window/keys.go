@@ -33,27 +33,107 @@ func heldButton(state uint32) terminal.MouseButton {
 // X modifier state bits
 const (
 	stateShift   = 1 << 0
+	stateLock    = 1 << 1 // Caps Lock
 	stateControl = 1 << 2
 	stateMod1    = 1 << 3 // Alt on every common layout
+	stateMod2    = 1 << 4 // Num Lock on every common layout
+	stateMod4    = 1 << 6 // Super on every common layout
 	stateButton1 = 1 << 8
 	stateButton2 = 1 << 9
 	stateButton3 = 1 << 10
 )
 
-// keysymKeys maps the X keysyms of non-printing keys to the key a terminal reports
-// for them, keypad variants included
+// keysymKeys maps the X keysyms of the keys that type no character, and of the
+// keypad's, to the keys they are in full
 var keysymKeys = map[uint64]terminal.Key{
-	0xff1b: terminal.KeyEscape, 0xff0d: terminal.KeyEnter, 0xff8d: terminal.KeyEnter,
-	0xff09: terminal.KeyTab, 0xfe20: terminal.KeyBacktab, 0xff08: terminal.KeyBackspace,
-	0xffff: terminal.KeyDelete, 0xff9f: terminal.KeyDelete,
-	0xff52: terminal.KeyUp, 0xff97: terminal.KeyUp, 0xff54: terminal.KeyDown, 0xff99: terminal.KeyDown,
-	0xff51: terminal.KeyLeft, 0xff96: terminal.KeyLeft, 0xff53: terminal.KeyRight, 0xff98: terminal.KeyRight,
-	0xff50: terminal.KeyHome, 0xff95: terminal.KeyHome, 0xff57: terminal.KeyEnd, 0xff9c: terminal.KeyEnd,
-	0xff55: terminal.KeyPageUp, 0xff9a: terminal.KeyPageUp, 0xff56: terminal.KeyPageDown, 0xff9b: terminal.KeyPageDown,
-	0xff63: terminal.KeyInsert, 0xff9e: terminal.KeyInsert,
+	0xff1b: terminal.KeyEscape, 0xff0d: terminal.KeyEnter, 0xff09: terminal.KeyTab, 0xfe20: terminal.KeyTab,
+	0xff08: terminal.KeyBackspace, 0xffff: terminal.KeyDelete, 0xff52: terminal.KeyUp, 0xff54: terminal.KeyDown,
+	0xff51: terminal.KeyLeft, 0xff53: terminal.KeyRight, 0xff50: terminal.KeyHome, 0xff57: terminal.KeyEnd,
+	0xff55: terminal.KeyPageUp, 0xff56: terminal.KeyPageDown, 0xff63: terminal.KeyInsert,
 	0xffbe: terminal.KeyF1, 0xffbf: terminal.KeyF2, 0xffc0: terminal.KeyF3, 0xffc1: terminal.KeyF4,
 	0xffc2: terminal.KeyF5, 0xffc3: terminal.KeyF6, 0xffc4: terminal.KeyF7, 0xffc5: terminal.KeyF8,
 	0xffc6: terminal.KeyF9, 0xffc7: terminal.KeyF10, 0xffc8: terminal.KeyF11, 0xffc9: terminal.KeyF12,
+	0xffe5: terminal.KeyCapsLock, 0xff14: terminal.KeyScrollLock, 0xff7f: terminal.KeyNumLock,
+	0xff61: terminal.KeyPrintScreen, 0xff13: terminal.KeyPause, 0xff67: terminal.KeyMenu,
+	0xffb0: terminal.KeyKP0, 0xffb1: terminal.KeyKP1, 0xffb2: terminal.KeyKP2, 0xffb3: terminal.KeyKP3,
+	0xffb4: terminal.KeyKP4, 0xffb5: terminal.KeyKP5, 0xffb6: terminal.KeyKP6, 0xffb7: terminal.KeyKP7,
+	0xffb8: terminal.KeyKP8, 0xffb9: terminal.KeyKP9, 0xffae: terminal.KeyKPDecimal, 0xffaf: terminal.KeyKPDivide,
+	0xffaa: terminal.KeyKPMultiply, 0xffad: terminal.KeyKPSubtract, 0xffab: terminal.KeyKPAdd,
+	0xff8d: terminal.KeyKPEnter, 0xffbd: terminal.KeyKPEqual, 0xffac: terminal.KeyKPSeparator,
+	0xff96: terminal.KeyKPLeft, 0xff98: terminal.KeyKPRight, 0xff97: terminal.KeyKPUp, 0xff99: terminal.KeyKPDown,
+	0xff9a: terminal.KeyKPPageUp, 0xff9b: terminal.KeyKPPageDown, 0xff95: terminal.KeyKPHome,
+	0xff9c: terminal.KeyKPEnd, 0xff9e: terminal.KeyKPInsert, 0xff9f: terminal.KeyKPDelete, 0xff9d: terminal.KeyKPBegin,
+	0xffe1: terminal.KeyLeftShift, 0xffe2: terminal.KeyRightShift, 0xffe3: terminal.KeyLeftCtrl,
+	0xffe4: terminal.KeyRightCtrl, 0xffe9: terminal.KeyLeftAlt, 0xffea: terminal.KeyRightAlt,
+	0xffeb: terminal.KeyLeftSuper, 0xffec: terminal.KeyRightSuper, 0xffed: terminal.KeyLeftHyper,
+	0xffee: terminal.KeyRightHyper, 0xffe7: terminal.KeyLeftMeta, 0xffe8: terminal.KeyRightMeta,
+	0xfe03: terminal.KeyISOLevel3Shift, 0xfe11: terminal.KeyISOLevel5Shift,
+	0x1008ff14: terminal.KeyMediaPlay, 0x1008ff31: terminal.KeyMediaPause, 0x1008ff15: terminal.KeyMediaStop,
+	0x1008ff97: terminal.KeyMediaFastForward, 0x1008ff3e: terminal.KeyMediaRewind,
+	0x1008ff17: terminal.KeyMediaTrackNext, 0x1008ff16: terminal.KeyMediaTrackPrevious,
+	0x1008ff1c: terminal.KeyMediaRecord, 0x1008ff11: terminal.KeyVolumeDown, 0x1008ff13: terminal.KeyVolumeUp,
+	0x1008ff12: terminal.KeyVolumeMute,
+}
+
+func init() {
+	for k := terminal.KeyF13; k <= terminal.KeyF35; k++ { // F13 to F35 follow F12 in X's keysyms
+		keysymKeys[0xffca+uint64(k-terminal.KeyF13)] = k
+	}
+}
+
+// keyIn is the key in full of a key press: keysym is what the server makes of
+// the key with the event's state, unshifted with Shift and Lock cleared,
+// shifted with Shift alone added, and base with no modifier in the first group,
+// the key in the base layout. A key that types no character and names no key,
+// a dead key among them, is none.
+func keyIn(keysym, unshifted, shifted, base uint64, state uint32) terminal.Event {
+	ev := terminal.Event{Type: terminal.EventKey, Modifiers: keyModifiers(state | ownMask(keysym))}
+	if keysym == 0xfe20 { // ISO_Left_Tab is Tab with Shift
+		ev.Modifiers |= terminal.ModShift
+	}
+	r := keysymRune(keysym)
+	if k := keysymKeys[keysym]; k != terminal.KeyNone {
+		ev.Key = k
+	} else if r != 0 {
+		ev.Key, ev.Rune = terminal.KeyRune, keysymRune(unshifted)
+		if ev.Rune == 0 {
+			ev.Rune = r
+		}
+		if state&stateShift != 0 {
+			ev.Shifted = keysymRune(shifted)
+		}
+		if b := keysymRune(base); b != ev.Rune {
+			ev.Base = b
+		}
+	}
+	if r != 0 && state&stateControl == 0 {
+		ev.Text = string(r)
+	}
+	return ev
+}
+
+// ownMask is the state bit a modifier key's press adds, which X's state, that
+// of the moment before, does not hold yet
+func ownMask(keysym uint64) uint32 {
+	switch keysym {
+	case 0xffeb, 0xffec: // Super_L, Super_R
+		return stateMod4
+	}
+	return modifierMask(keysym)
+}
+
+// keyModifiers are the modifiers and locks of a state, as the protocol names them
+func keyModifiers(state uint32) terminal.Modifier {
+	m := modifiers(state)
+	for _, b := range [...]struct {
+		bit uint32
+		mod terminal.Modifier
+	}{{stateMod4, terminal.ModSuper}, {stateLock, terminal.ModCapsLock}, {stateMod2, terminal.ModNumLock}} {
+		if state&b.bit != 0 {
+			m |= b.mod
+		}
+	}
+	return m
 }
 
 // zoomKey is the zoom step of a key press: Ctrl with = or + in, with - out and with

@@ -39,7 +39,10 @@ typedef struct lxt_cell {
 	uint16_t attrs;
 } lxt_cell;
 
-/* An event from lxt_poll; which fields hold what follows its type */
+/* An event from lxt_poll; which fields hold what follows its type. A key in full
+ * (LXT_KEY_REPORT_FULL in report) is named apart from what it types: rune is its
+ * character unshifted, 0 for text no key types, text what it types, and mods
+ * every modifier held; shifted and base are 0 where the source cannot say. */
 typedef struct lxt_event {
 	uint8_t type;         /* LXT_EVENT_* */
 	uint8_t mods;         /* LXT_MOD_* bits of a key or mouse event */
@@ -49,12 +52,14 @@ typedef struct lxt_event {
 	uint8_t mouse_button; /* LXT_MOUSE_BTN_* */
 	uint8_t mouse_action; /* LXT_MOUSE_ACTION_* */
 	int32_t rune;
+	int32_t shifted;      /* a key in full's character with Shift, while Shift is held */
+	int32_t base;         /* a key in full's key in the base layout (US) where not rune */
 	int32_t x;            /* a mouse event's column, a resize's columns */
 	int32_t y;            /* a mouse event's row, a resize's rows */
-	uint8_t report;       /* a key report's LXT_KEY_REPORT_* */
+	uint8_t report;       /* a key report's LXT_KEY_REPORT_* bits; LXT_KEY_REPORT_FULL on a key in full */
 	uint8_t source;       /* a key report's LXT_KEY_SOURCE_* */
 	uint16_t reserved;
-	uint32_t text_len;    /* a paste's or an error's text, in bytes */
+	uint32_t text_len;    /* a paste's, an error's or a key in full's text, in bytes */
 	const char *text;     /* NUL after text_len; valid until the next lxt_poll */
 } lxt_event;
 
@@ -139,12 +144,102 @@ typedef void (*lxt_resize_fn)(void *ctx, int cols, int rows);
 #define LXT_KEY_CTRL_BRACKET_RIGHT 58
 #define LXT_KEY_CTRL_CARET 59
 #define LXT_KEY_CTRL_UNDERSCORE 60
+#define LXT_KEY_CAPS_LOCK 61
+#define LXT_KEY_SCROLL_LOCK 62
+#define LXT_KEY_NUM_LOCK 63
+#define LXT_KEY_PRINT_SCREEN 64
+#define LXT_KEY_PAUSE 65
+#define LXT_KEY_MENU 66
+#define LXT_KEY_F13 67
+#define LXT_KEY_F14 68
+#define LXT_KEY_F15 69
+#define LXT_KEY_F16 70
+#define LXT_KEY_F17 71
+#define LXT_KEY_F18 72
+#define LXT_KEY_F19 73
+#define LXT_KEY_F20 74
+#define LXT_KEY_F21 75
+#define LXT_KEY_F22 76
+#define LXT_KEY_F23 77
+#define LXT_KEY_F24 78
+#define LXT_KEY_F25 79
+#define LXT_KEY_F26 80
+#define LXT_KEY_F27 81
+#define LXT_KEY_F28 82
+#define LXT_KEY_F29 83
+#define LXT_KEY_F30 84
+#define LXT_KEY_F31 85
+#define LXT_KEY_F32 86
+#define LXT_KEY_F33 87
+#define LXT_KEY_F34 88
+#define LXT_KEY_F35 89
+#define LXT_KEY_KP0 90
+#define LXT_KEY_KP1 91
+#define LXT_KEY_KP2 92
+#define LXT_KEY_KP3 93
+#define LXT_KEY_KP4 94
+#define LXT_KEY_KP5 95
+#define LXT_KEY_KP6 96
+#define LXT_KEY_KP7 97
+#define LXT_KEY_KP8 98
+#define LXT_KEY_KP9 99
+#define LXT_KEY_KP_DECIMAL 100
+#define LXT_KEY_KP_DIVIDE 101
+#define LXT_KEY_KP_MULTIPLY 102
+#define LXT_KEY_KP_SUBTRACT 103
+#define LXT_KEY_KP_ADD 104
+#define LXT_KEY_KP_ENTER 105
+#define LXT_KEY_KP_EQUAL 106
+#define LXT_KEY_KP_SEPARATOR 107
+#define LXT_KEY_KP_LEFT 108
+#define LXT_KEY_KP_RIGHT 109
+#define LXT_KEY_KP_UP 110
+#define LXT_KEY_KP_DOWN 111
+#define LXT_KEY_KP_PAGE_UP 112
+#define LXT_KEY_KP_PAGE_DOWN 113
+#define LXT_KEY_KP_HOME 114
+#define LXT_KEY_KP_END 115
+#define LXT_KEY_KP_INSERT 116
+#define LXT_KEY_KP_DELETE 117
+#define LXT_KEY_KP_BEGIN 118
+#define LXT_KEY_MEDIA_PLAY 119
+#define LXT_KEY_MEDIA_PAUSE 120
+#define LXT_KEY_MEDIA_PLAY_PAUSE 121
+#define LXT_KEY_MEDIA_REVERSE 122
+#define LXT_KEY_MEDIA_STOP 123
+#define LXT_KEY_MEDIA_FAST_FORWARD 124
+#define LXT_KEY_MEDIA_REWIND 125
+#define LXT_KEY_MEDIA_TRACK_NEXT 126
+#define LXT_KEY_MEDIA_TRACK_PREVIOUS 127
+#define LXT_KEY_MEDIA_RECORD 128
+#define LXT_KEY_VOLUME_DOWN 129
+#define LXT_KEY_VOLUME_UP 130
+#define LXT_KEY_VOLUME_MUTE 131
+#define LXT_KEY_LEFT_SHIFT 132
+#define LXT_KEY_LEFT_CTRL 133
+#define LXT_KEY_LEFT_ALT 134
+#define LXT_KEY_LEFT_SUPER 135
+#define LXT_KEY_LEFT_HYPER 136
+#define LXT_KEY_LEFT_META 137
+#define LXT_KEY_RIGHT_SHIFT 138
+#define LXT_KEY_RIGHT_CTRL 139
+#define LXT_KEY_RIGHT_ALT 140
+#define LXT_KEY_RIGHT_SUPER 141
+#define LXT_KEY_RIGHT_HYPER 142
+#define LXT_KEY_RIGHT_META 143
+#define LXT_KEY_ISO_LEVEL3_SHIFT 144
+#define LXT_KEY_ISO_LEVEL5_SHIFT 145
 
 /* Modifier */
 #define LXT_MOD_NONE 0x0
 #define LXT_MOD_SHIFT 0x1
 #define LXT_MOD_ALT 0x2
 #define LXT_MOD_CTRL 0x4
+#define LXT_MOD_SUPER 0x8
+#define LXT_MOD_HYPER 0x10
+#define LXT_MOD_META 0x20
+#define LXT_MOD_CAPS_LOCK 0x40
+#define LXT_MOD_NUM_LOCK 0x80
 
 /* KeyAction */
 #define LXT_KEY_PRESS 0
@@ -152,8 +247,9 @@ typedef void (*lxt_resize_fn)(void *ctx, int cols, int rows);
 #define LXT_KEY_RELEASE 2
 
 /* KeyReport */
-#define LXT_KEY_REPORT_PRESSES 0
-#define LXT_KEY_REPORT_RELEASES 1
+#define LXT_KEY_REPORT_PRESSES 0x0
+#define LXT_KEY_REPORT_RELEASES 0x1
+#define LXT_KEY_REPORT_FULL 0x2
 
 /* KeySource */
 #define LXT_KEY_SOURCE_CONSOLE 0x1
@@ -289,8 +385,9 @@ LXT_API int lxt_set_focus(lxt_terminal *t, int on);
  * before lxt_init or after, they are the program's own. */
 LXT_API int lxt_set_signals(lxt_terminal *t, int on);
 
-/* Asks for keys at report (LXT_KEY_REPORT_*) from the first of allow's
- * LXT_KEY_SOURCE_* the terminal has; an LXT_EVENT_KEY_REPORT answers */
+/* Asks for keys at report (LXT_KEY_REPORT_* bits: releases, keys in full) from
+ * the first of allow's LXT_KEY_SOURCE_* the terminal has; an
+ * LXT_EVENT_KEY_REPORT answers */
 LXT_API int lxt_set_key_report(lxt_terminal *t, int report, int allow);
 
 /* Gives the screen back as Ctrl+Z does, until the shell continues the process */

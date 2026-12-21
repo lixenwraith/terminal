@@ -124,8 +124,9 @@ None runs before `open` has returned.
 - Fits the grid to the whole cells the container holds and reports each change.
 - Keys: a key the program takes is sent with its `code` and its release. Left to
   the browser: chords with Meta or Alt, Ctrl-Shift, F5, F11, F12, Shift-Insert,
-  and a Ctrl chord a terminal has no byte for. Composed text and a paste are one
-  `text` each.
+  and a Ctrl chord a terminal has no byte for; asked for keys in full, the
+  program takes all but Meta's chords, F5, F11, F12 and the paste chords.
+  Composed text and a paste are one `text` each.
 - Pointer: buttons, drags and the wheel at their cell while the program asked for
   the pointer, motion once a cell while it asked for motion. A finger is the left
   button, marked `touch`, and is sent with the pointer off too; Go then takes it

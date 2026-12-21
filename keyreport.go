@@ -4,33 +4,43 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"unicode/utf8"
 )
 
-// KeyReport is how much a terminal reports of each key
+// KeyReport is how much a terminal reports of each key (bitmask); zero is
+// presses, each key as a legacy terminal sends it, and a key held down repeats
+// as more presses
 type KeyReport uint8
 
 const (
-	KeyReportPresses  KeyReport = iota // presses; a key held down repeats as more presses
-	KeyReportReleases                  // presses, repeats and releases, each with its KeyAction
+	KeyReportPresses  KeyReport = 0      // presses alone
+	KeyReportReleases KeyReport = 1 << 0 // presses, repeats and releases, each with its KeyAction
+	KeyReportFull     KeyReport = 1 << 1 // each key named apart from what it types, with every modifier
 )
 
+// String returns the report's names, Presses or Releases and then Full, joined by |
 func (r KeyReport) String() string {
-	if r == KeyReportReleases {
-		return "Releases"
+	name := "Presses"
+	if r&KeyReportReleases != 0 {
+		name = "Releases"
 	}
-	return "Presses"
+	if r&KeyReportFull != 0 {
+		name += "|Full"
+	}
+	return name
 }
 
-// KeySource is where key releases come from (bitmask). SetKeyReport tries the
-// sources a game allows in the order below; a terminal with none of them
-// reports presses, as every terminal does until a game asks.
+// KeySource is where key releases and keys in full come from (bitmask).
+// SetKeyReport tries the sources a game allows in the order below; a terminal
+// with none of them reports presses, as every terminal does until a game asks,
+// and keys in full as far as its bytes say.
 type KeySource uint8
 
 const (
 	// KeySourceConsole is the kernel console's own keyboard, switched to raw
-	// keycodes while releases are asked for: the Linux console on the VT the
-	// game runs on, and FreeBSD's vt(4). Never over ssh, where the keyboard is
-	// the far terminal's.
+	// keycodes while releases or keys in full are asked for: the Linux console
+	// on the VT the game runs on, and FreeBSD's vt(4). Never over ssh, where the
+	// keyboard is the far terminal's.
 	KeySourceConsole KeySource = 1 << iota
 
 	// KeySourceProtocol is the terminal's key event protocol (CSI u with event
@@ -134,63 +144,130 @@ func (h *KeyHolds) end(i int, lost bool) Event {
 // HostKeys is the key report of a host that reads its platform's own key
 // events, a window, a page or a phone, and posts them as a terminal would:
 // presses until a game asks for releases, then each key's press, repeats and
-// release, paired by the host's code for the physical key. Post takes the events
-// it makes and is set before use; any goroutine may call any method.
+// release, paired by the host's code for the physical key; each key as a legacy
+// terminal sends it until the game asks for keys in full. A host hands it every
+// key in full. Post takes the events it makes and is set before use; any
+// goroutine may call any method.
 type HostKeys struct {
 	Post func(Event)
 
-	mu       sync.Mutex
-	releases bool
-	holds    KeyHolds
+	mu     sync.Mutex
+	report KeyReport // what the host reports of each key now
+	host   bool      // the host's own keys fill keys in full, as the game allows
+	holds  KeyHolds
 }
 
 // Ask answers a game's SetKeyReport with an EventKeyReport: releases when it asks a
 // host for them and this one can tell a release from a repeat, presses otherwise,
-// which ends every hold as lost
+// which ends every hold as lost; keys in full whenever it asks for them, from the
+// host where it allows the host, else as far as a legacy terminal would say
 func (k *HostKeys) Ask(report KeyReport, allow KeySource, can bool) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	k.releases = can && report == KeyReportReleases && allow&KeySourceHost != 0
-	answer := Event{Type: EventKeyReport}
-	if k.releases {
-		answer.Report, answer.Source = KeyReportReleases, KeySourceHost
-	} else {
+	k.host, k.report = allow&KeySourceHost != 0, report&KeyReportFull
+	if can && k.host && report&KeyReportReleases != 0 {
+		k.report |= KeyReportReleases
+	}
+	answer := Event{Type: EventKeyReport, Report: k.report}
+	if k.host && k.report != 0 {
+		answer.Source = KeySourceHost
+	}
+	if k.report&KeyReportReleases == 0 {
 		k.holds.ReleaseAll(k.Post)
 	}
 	k.Post(answer)
 }
 
-// Down is the key code names going down as ev, or repeating while held; with
-// releases reported its Up ends the hold
+// Down is the key code names going down as ev, a key in full, or repeating
+// while held; with releases reported its Up ends the hold. A key a legacy
+// terminal sends nothing for goes nowhere unless keys are reported in full.
 func (k *HostKeys) Down(code uint32, ev Event, repeat bool) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	if !k.releases {
+	ev, ok := k.form(ev)
+	switch {
+	case !ok:
+	case k.report&KeyReportReleases == 0:
 		k.Post(ev)
-		return
+	default:
+		if repeat {
+			ev.Action = KeyRepeat
+		}
+		k.holds.Report(code, ev, k.Post)
 	}
-	if repeat {
-		ev.Action = KeyRepeat
+}
+
+// form is ev, a key in full, as the game asked for it: in full from the host,
+// in full as far as a legacy terminal would say, or as one sends it; false for
+// a key a legacy terminal sends nothing for, but in full
+func (k *HostKeys) form(ev Event) (Event, bool) {
+	ev.Report = KeyReportFull
+	if k.report&KeyReportFull != 0 && k.host {
+		return ev, true
 	}
-	k.holds.Report(code, ev, k.Post)
+	legacy, ok := hostLegacy(ev)
+	if ok && k.report&KeyReportFull != 0 {
+		legacy = unfold(legacy)
+	}
+	return legacy, ok
+}
+
+// hostLegacy is ev, a key in full, as the hosts have always reported it, as a
+// legacy terminal sends it: Shift goes into the character, Ctrl with one is
+// its control key, modifiers go with the editing, navigation and function
+// keys alone and Alt with a character, and the keypad goes as its twins. It is
+// false for a key a legacy terminal sends nothing for.
+func hostLegacy(ev Event) (Event, bool) {
+	out := Event{Type: EventKey, Action: ev.Action, Lost: ev.Lost}
+	mods := ev.Modifiers & modLegacy
+	k, ch := ev.Key, ev.Rune
+	if keypad(k) {
+		k, ch = keypadTwin(k)
+	} else if mods&ModShift != 0 && ev.Shifted != 0 {
+		ch = ev.Shifted
+	}
+	switch {
+	case k == KeyRune && mods&ModCtrl != 0:
+		c, ok := ControlKey(ch)
+		out.Key, out.Modifiers = c, mods&ModAlt
+		return out, ok
+	case k == KeyRune:
+		t, size := utf8.DecodeRuneInString(ev.Text)
+		out.Key, out.Rune, out.Modifiers = KeyRune, t, mods&ModAlt
+		return out, size > 0 // a key that types nothing: a dead key, the keypad's with Num Lock off
+	case k == KeyTab && mods&ModShift != 0, k == KeyBacktab:
+		out.Key, out.Modifiers = KeyBacktab, ModShift
+	case k == KeyDelete, k >= KeyUp && k <= KeyF12:
+		out.Key, out.Modifiers = k, mods
+	case k >= KeyEscape && k <= KeyBackspace:
+		out.Key = k
+	default:
+		return out, false // F13 and up, the locks, media keys, a modifier alone, the keypad's Begin
+	}
+	return out, true
 }
 
 // Up is the key code names coming up
 func (k *HostKeys) Up(code uint32) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	if k.releases {
+	if k.report&KeyReportReleases != 0 {
 		k.holds.Report(code, Event{Type: EventKey, Action: KeyRelease}, k.Post)
 	}
 }
 
-// Tap is a key with no release of its own to come, a soft keyboard's text or a key
-// the host made: with releases reported it lets go as it presses, lost
+// Tap is a key in full with no release of its own to come, a soft keyboard's
+// text or a key the host made: with releases reported it lets go as it
+// presses, lost
 func (k *HostKeys) Tap(ev Event) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	ev, ok := k.form(ev)
+	if !ok {
+		return
+	}
 	k.Post(ev)
-	if k.releases {
+	if k.report&KeyReportReleases != 0 {
 		ev.Action, ev.Lost = KeyRelease, true
 		k.Post(ev)
 	}

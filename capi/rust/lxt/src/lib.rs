@@ -53,11 +53,11 @@ macro_rules! bits {
 newtype! {
     /// A named key; `Key::RUNE` for text, its character in the event
     Key(u16);
-    /// Shift, Alt and Ctrl, as bits
+    /// The modifiers held and the locks on, as bits
     Modifier(u8);
     /// A press, a repeat or a release
     KeyAction(u8);
-    /// How much a terminal reports of each key
+    /// How much a terminal reports of each key, as bits
     KeyReport(u8);
     /// Where key releases come from, as bits
     KeySource(u8);
@@ -73,7 +73,7 @@ newtype! {
     Attr(u16);
 }
 
-bits!(Modifier, KeySource, MouseMode, Attr);
+bits!(Modifier, KeyReport, KeySource, MouseMode, Attr);
 
 include!("consts.rs");
 
@@ -111,12 +111,18 @@ pub fn cell_rune(ch: char) -> char {
 /// What an event says
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
+    /// A key; in full (`full`) named apart from what it types: `rune` its
+    /// character unshifted, `text` what it types, `mods` every modifier held
     Key {
         key: Key,
         rune: Option<char>,
+        shifted: Option<char>,
+        base: Option<char>,
+        text: String,
         mods: Modifier,
         action: KeyAction,
         lost: bool,
+        full: bool,
     },
     Mouse {
         x: i32,
@@ -155,12 +161,20 @@ impl Event {
         match e.type_ {
             sys::LXT_EVENT_KEY => Event::Key {
                 key: Key(e.key),
-                rune: (e.key == sys::LXT_KEY_RUNE)
+                rune: (e.key == sys::LXT_KEY_RUNE && e.rune != 0)
                     .then(|| char::from_u32(e.rune as u32))
                     .flatten(),
+                shifted: (e.shifted != 0)
+                    .then(|| char::from_u32(e.shifted as u32))
+                    .flatten(),
+                base: (e.base != 0)
+                    .then(|| char::from_u32(e.base as u32))
+                    .flatten(),
+                text: text(),
                 mods,
                 action: KeyAction(e.action),
                 lost: e.flags & sys::LXT_FLAG_LOST != 0,
+                full: e.report & sys::LXT_KEY_REPORT_FULL != 0,
             },
             sys::LXT_EVENT_MOUSE => Event::Mouse {
                 x: e.x,
