@@ -189,11 +189,11 @@ func (th Theme) Full() Theme {
 		th = DefaultTheme
 	}
 	th.Text = th.Text.or(DefaultTheme.Text)
-	ink := Style{Fg: th.Text.Fg, Attr: th.Text.Attr & fgBits}
+	ink := Style{Fg: th.Text.Fg, Attr: th.Text.Attr & terminal.AttrFgColor, marks: th.Text.marks & markFg}
 	if !ink.hasFg() {
 		ink.Attr = own
 	}
-	under := func(a terminal.Attr) Style { return Style{Fg: ink.Fg, Attr: ink.Attr | a} }
+	under := func(a terminal.Attr) Style { return Style{Fg: ink.Fg, Attr: ink.Attr | a, marks: ink.marks} }
 	th.Muted, th.Accent = th.Muted.or(under(terminal.AttrDim)), th.Accent.or(under(terminal.AttrBold))
 	th.Error, th.Border = th.Error.or(under(terminal.AttrBold|terminal.AttrUnderline)), th.Border.or(ink)
 	th.Selected, th.Cursor = th.Selected.or(under(terminal.AttrReverse)), th.Cursor.or(under(terminal.AttrReverse))
@@ -245,11 +245,12 @@ func (th *Theme) Faint(role, surface Style) Style {
 
 // ink is Ink, with lesser added to role's styles on a pair
 func (th *Theme) ink(role, surface Style, lesser terminal.Attr) Style {
-	text := surface.Fg == th.Text.Fg && surface.Attr&fgBits == th.Text.Attr&fgBits
+	text := surface.Fg == th.Text.Fg && surface.Attr&terminal.AttrFgColor == th.Text.Attr&terminal.AttrFgColor &&
+		surface.marks&markFg == th.Text.marks&markFg
 	if text || !surface.hasFg() || !surface.hasBg() {
 		return role.On(surface)
 	}
-	return Style{Fg: surface.Fg, Attr: surface.Attr&fgBits | role.Attr&terminal.AttrStyle | lesser}.On(surface)
+	return Style{Fg: surface.Fg, Attr: surface.Attr&terminal.AttrFgColor | role.Attr&terminal.AttrStyle | lesser, marks: surface.marks & markFg}.On(surface)
 }
 
 // themes are the themes by name, in the order added

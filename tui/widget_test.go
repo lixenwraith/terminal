@@ -869,7 +869,7 @@ func TestEveryWidgetDrawsItsThemesColors(t *testing.T) {
 			r := canvas(40, 8, c.th)
 			draw(r)
 			for i, cell := range r.Cells {
-				if !c.ok(cell) || cell.Attrs&marks != 0 {
+				if !c.ok(cell) {
 					t.Errorf("%s, %s: cell %d,%d %q fg %v bg %v attrs %x", name, widget, i%r.W, i/r.W, cell.Rune, cell.Fg, cell.Bg, cell.Attrs)
 					break
 				}
@@ -970,7 +970,7 @@ func TestAnUnsetRoleIsItsNearest(t *testing.T) {
 		t.Errorf("glyphs %+v", f.Glyphs)
 	}
 	paper := Style{Bg: color.RGB{R: 250, G: 250, B: 250}}.Inked()
-	black := func(a terminal.Attr) Style { return Style{Attr: markFg | a} }
+	black := func(a terminal.Attr) Style { return Style{Attr: a, marks: markFg} }
 	f = Theme{Text: paper}.Full()
 	for role, c := range map[string][2]Style{
 		"Muted": {f.Muted, black(terminal.AttrDim)}, "Accent": {f.Accent, black(terminal.AttrBold)},
@@ -999,7 +999,7 @@ func TestAThemeOfTextAloneDrawsEveryWidgetInItsTwoColors(t *testing.T) {
 		r := canvas(40, 8, th)
 		draw(r)
 		for i, c := range r.Cells {
-			if c.Fg != ink || c.Bg != paper || c.Attrs&(terminal.AttrFgColor|terminal.AttrBgColor|marks) != 0 {
+			if c.Fg != ink || c.Bg != paper || c.Attrs&(terminal.AttrFgColor|terminal.AttrBgColor) != 0 {
 				t.Errorf("%s: cell %d,%d %q fg %v bg %v attrs %x", widget, i%r.W, i/r.W, c.Rune, c.Fg, c.Bg, c.Attrs)
 				break
 			}
@@ -1019,8 +1019,8 @@ func TestAnInkOnAPairDrawsInThePairsForeground(t *testing.T) {
 	for name, c := range map[string][2]Style{
 		"muted on a foreground alone": {th.Faint(th.Muted, lined), Style{Fg: th.Muted.Fg, Attr: terminal.AttrUnderline}},
 		"muted in text's foreground":  {th.Faint(th.Muted, Style{Fg: th.Text.Fg, Bg: blue}), Style{Fg: th.Muted.Fg, Bg: blue}},
-		"accent on a pair":            {th.Ink(th.Accent, th.Bar), Style{Bg: gray, Attr: terminal.AttrBold | markFg}},
-		"muted on a pair":             {th.Faint(th.Muted, th.Bar), Style{Bg: gray, Attr: terminal.AttrDim | markFg}},
+		"accent on a pair":            {th.Ink(th.Accent, th.Bar), Style{Bg: gray, Attr: terminal.AttrBold, marks: markFg}},
+		"muted on a pair":             {th.Faint(th.Muted, th.Bar), Style{Bg: gray, Attr: terminal.AttrDim, marks: markFg}},
 		"text on a pair":              {th.On(th.Bar), th.Bar},
 		"accent on a bare":            {th.Ink(th.Accent, th.Selected), Style{Fg: th.Accent.Fg, Bg: blue, Attr: terminal.AttrBold}},
 		"muted on a bare":             {th.Faint(th.Muted, th.Selected), Style{Fg: th.Muted.Fg, Bg: blue}},
