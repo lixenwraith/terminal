@@ -305,10 +305,11 @@ func TestTheLibraryKeepsItsContract(t *testing.T) {
 
 		// Over a library built with -race, which ends the program at the first
 		// race. Go's race runtime maps memory for a program laid out as Go links
-		// one, which a C program on Linux is with -no-pie.
+		// one, which a C program on Linux amd64 is with -no-pie; on arm64 it
+		// faults as Go starts.
 		t.Run("race", func(t *testing.T) {
-			if runtime.GOOS != "linux" {
-				t.Skip("a C program under Go's race runtime is run on Linux alone")
+			if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+				t.Skip("a C program under Go's race runtime runs on Linux amd64 alone")
 			}
 			if b, err := exec.Command("go", "list", "-race", "runtime").CombinedOutput(); err != nil {
 				t.Skipf("no race runtime: %s", b)

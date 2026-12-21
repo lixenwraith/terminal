@@ -126,9 +126,11 @@ static void *finishing(void *t) {
 	return NULL;
 }
 
+// same is whether a and b are one mode; a BSD kernel sets PENDIN itself as a tty
+// goes canonical again, until the next read
 static int same(const struct termios *a, const struct termios *b) {
 	return a->c_iflag == b->c_iflag && a->c_oflag == b->c_oflag && a->c_cflag == b->c_cflag &&
-	       a->c_lflag == b->c_lflag;
+	       (a->c_lflag & ~(tcflag_t)PENDIN) == (b->c_lflag & ~(tcflag_t)PENDIN);
 }
 
 static int child(void) {
@@ -201,7 +203,8 @@ static int child(void) {
 		for (int k = 0; k < 3; k++)
 			pthread_join(th[k], NULL);
 		REQUIRE(lxt_fini(t) == LXT_OK, "fini after the threads\n");
-		REQUIRE(tcgetattr(0, &now) == 0 && same(&now, &found), "round %d left the terminal raw\n", round);
+		REQUIRE(tcgetattr(0, &now) == 0 && same(&now, &found), "round %d left lflag %#lx, found %#lx\n", round,
+		        (unsigned long)now.c_lflag, (unsigned long)found.c_lflag);
 		lxt_free(t);
 	}
 	say("done\n");

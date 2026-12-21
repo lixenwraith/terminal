@@ -112,10 +112,14 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   1s:TERM,1500ms:TERM,2s:TERM` on one that polls nothing shows it.
 - An archive built with `-race` runs in a C program on Linux amd64 only linked
   `-no-pie`: a PIE one ends at start with `ThreadSanitizer failed to allocate`
-  and status 66. C's `main` never reaches Go's race exit, so a race is a failure
-  only under `GORACE=halt_on_error=1`.
+  and status 66, and on arm64 even a `-no-pie` one faults in `racecalladdr` as
+  Go's runtime starts. C's `main` never reaches Go's race exit, so a race is a
+  failure only under `GORACE=halt_on_error=1`.
 - The pty test's parent answers each status request (`ESC [ 5 n`): unanswered,
   every `Fini` and `Suspend` waits out `paceSettle`, half a second.
+- macOS sets `PENDIN` in `c_lflag` as a tty goes canonical again, until the next
+  read: a termios read after `lxt_fini` differs from the one before `lxt_init` by
+  that bit alone. FreeBSD does not.
 - zig (`pip install ziglang`, `python3 -m ziglang cc -target aarch64-macos` or
   `x86_64-freebsd`) builds the archive for macOS and FreeBSD and links the tests
   against it; its macOS headers have no `<util.h>`, so the pty test compiles only
