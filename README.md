@@ -183,6 +183,10 @@ built for other targets too opens the window in a file under that constraint.
   step, as `glyph.Zoom{Least: 4, Most: 40, Step: 0.5}` does, and Ctrl with `0`
   goes back to the font's own size. Ctrl-Shift-V and Shift-Insert post the
   clipboard's text as one `EventPaste`.
+- `Copy` hands text to the clipboard, or on X11 to the primary selection, the
+  text last selected, which a middle click pastes; `Paste` posts either's text
+  as that `EventPaste`, and `SetTitle` names the window. Windows keeps no
+  primary selection: a copy to it is kept nowhere.
 
 ### On Android
 
@@ -554,6 +558,24 @@ next frame drawn whole and the size read again. It refuses, saying why, where no
 shell could continue the process: stops ignored, the process leading its
 session (run with `exec`, or as a terminal's own command), its parent gone or
 in another session; and while a console's keyboard is raw.
+
+### Sending input
+
+A program that is a terminal to another, an emulator or a multiplexer with a
+child on a pseudo-terminal, sends that child its input as a terminal would:
+
+- `AppendKey` appends a key event's bytes for the modes the child set
+  (`KeyModes`): the cursor keys' application mode, and the key protocol's flags,
+  zero for a legacy terminal's bytes. It sends nothing for what the modes
+  cannot say, a release without the protocol's event types among them.
+- `AppendMouse` appends a pointer event as `MouseEncodingSGR` or
+  `MouseEncodingX10`; which events the child asked for is the program's to
+  decide.
+- `AppendPaste` appends a paste, between the paste's marks with every end mark
+  in the text taken out, or typed, each line ended as Enter ends it; and
+  `AppendFocus` a focus report.
+
+Input parsing reads back what they append as the event sent.
 
 ### Key releases
 

@@ -4,6 +4,7 @@ import (
 	"runtime"
 	"slices"
 	"testing"
+	"time"
 	"unsafe"
 
 	"github.com/lixenwraith/terminal"
@@ -328,6 +329,57 @@ func TestAWindowOpensHoldingTheGridOnScreen(t *testing.T) {
 			}
 		}
 		w.Close()
+	}
+}
+
+// TestACopyIsWhatAPasteReads: text a window copies to the clipboard is the paste
+// it posts when asked, its line ends LF again, and a copy to the primary
+// selection, which Windows has none of, leaves the clipboard its own
+func TestACopyIsWhatAPasteReads(t *testing.T) {
+	w, err := Open(Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 10})
+	if err != nil {
+		t.Skip(err)
+	}
+	defer w.Close()
+	const text = "héllo\nworld ✓ 𝄞"
+	w.Copy(Clipboard, text)
+	w.Copy(Primary, "selected")
+	w.Paste(Clipboard)
+	for until := time.After(10 * time.Second); ; {
+		select {
+		case ev := <-w.Events():
+			if ev.Type != terminal.EventPaste {
+				continue
+			}
+			if ev.Text != text {
+				t.Errorf("pasted %q, want %q", ev.Text, text)
+			}
+		case <-until:
+			t.Error("no paste")
+		}
+		return
+	}
+}
+
+// TestTheTitleSetIsTheWindowsName: a title set while the window is open is the
+// text the system holds for it
+func TestTheTitleSetIsTheWindowsName(t *testing.T) {
+	w, err := Open(Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 10})
+	if err != nil {
+		t.Skip(err)
+	}
+	defer w.Close()
+	const title = "ünï ✓"
+	w.SetTitle(title)
+	getText := user32.NewProc("GetWindowTextW")
+	var got string
+	for until := time.Now().Add(5 * time.Second); got != title && time.Now().Before(until); time.Sleep(10 * time.Millisecond) {
+		var buf [64]uint16
+		getText.Call(w.hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+		got = windows.UTF16ToString(buf[:])
+	}
+	if got != title {
+		t.Errorf("the window is named %q, want %q", got, title)
 	}
 }
 

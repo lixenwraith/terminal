@@ -19,12 +19,20 @@ type native struct {
 	presenter  presenter
 	detectable bool // the server repeats a held key as presses alone
 
-	// A paste: the atoms it reads the clipboard by, the paste chord's key while it
-	// is down, and a large clipboard's text as its pieces come
-	clipboard, utf8, incr, pasteAtom uintptr
-	pasteKey                         uint32
-	pieces                           bool
-	pasted                           []byte
+	// A paste: the atoms it reads a selection by, the paste chord's key while it
+	// is down, and a large selection's text as its pieces come
+	selections            [2]uintptr // by Selection
+	utf8, incr, pasteAtom uintptr
+	pasteKey              uint32
+	pieces                bool
+	pasted                []byte
+
+	// A copy: the text the window owns each selection with, nil where another
+	// program's copy took it, the atoms a requestor asks by, and the longest text
+	// one request of the server's carries
+	copied           [2]*string
+	targets, netName uintptr
+	most             int
 }
 
 // pollWake bounds how long the X watcher takes to notice Close
@@ -40,26 +48,29 @@ const (
 
 // X event types and the input mask that selects them
 const (
-	xKeyPress        = 2
-	xKeyRelease      = 3
-	xButtonPress     = 4
-	xButtonRelease   = 5
-	xMotionNotify    = 6
-	xFocusIn         = 9
-	xFocusOut        = 10
-	xExpose          = 12
-	xMapNotify       = 19
-	xConfigureNotify = 22
-	xPropertyNotify  = 28
-	xSelectionNotify = 31
-	xClientMessage   = 33
-	xEventMask       = 1<<0 | 1<<1 | 1<<2 | 1<<3 | 1<<6 | 1<<15 | 1<<17 | 1<<21 | 1<<22
-	xaAtom           = 4 // the ATOM property type
-	propModeReplace  = 0
-	propNewValue     = 0         // a PropertyNotify's state
-	propWhole        = 1<<29 - 1 // in 32-bit units: whatever a property holds
-	notifyInferior   = 2         // focus event details
-	notifyPointer    = 5
+	xKeyPress         = 2
+	xKeyRelease       = 3
+	xButtonPress      = 4
+	xButtonRelease    = 5
+	xMotionNotify     = 6
+	xFocusIn          = 9
+	xFocusOut         = 10
+	xExpose           = 12
+	xMapNotify        = 19
+	xConfigureNotify  = 22
+	xPropertyNotify   = 28
+	xSelectionNotify  = 31
+	xClientMessage    = 33
+	xSelectionClear   = 29
+	xSelectionRequest = 30
+	xEventMask        = 1<<0 | 1<<1 | 1<<2 | 1<<3 | 1<<6 | 1<<15 | 1<<17 | 1<<21 | 1<<22
+	xaPrimary         = 1 // the PRIMARY selection's atom
+	xaAtom            = 4 // the ATOM property type
+	propModeReplace   = 0
+	propNewValue      = 0         // a PropertyNotify's state
+	propWhole         = 1<<29 - 1 // in 32-bit units: whatever a property holds
+	notifyInferior    = 2         // focus event details
+	notifyPointer     = 5
 )
 
 // xEvent is Xlib's XEvent union, 24 longs; fields are read at their LP64 offsets
@@ -115,6 +126,8 @@ func (w *Window) run(cfg Config, opened chan<- error) {
 		case <-w.iconify:
 			xIconifyWindow(w.dpy, w.win, xDefaultScreen(w.dpy))
 			xFlush(w.dpy)
+		case <-w.told:
+			w.heed()
 		}
 	}
 }
@@ -148,10 +161,14 @@ func (w *Window) create(cfg Config) error {
 		var supported int32
 		w.detectable = xkbSetDetectableAutoRepeat(w.dpy, 1, &supported) != 0 && supported != 0
 	}
-	xStoreName(w.dpy, w.win, cfg.Title)
 	w.deleteAtom = xInternAtom(w.dpy, "WM_DELETE_WINDOW", 0)
-	w.clipboard, w.utf8 = xInternAtom(w.dpy, "CLIPBOARD", 0), xInternAtom(w.dpy, "UTF8_STRING", 0)
+	w.selections = [2]uintptr{Clipboard: xInternAtom(w.dpy, "CLIPBOARD", 0), Primary: xaPrimary}
+	w.utf8, w.targets = xInternAtom(w.dpy, "UTF8_STRING", 0), xInternAtom(w.dpy, "TARGETS", 0)
 	w.incr, w.pasteAtom = xInternAtom(w.dpy, "INCR", 0), xInternAtom(w.dpy, "TERMINAL_PASTE", 0)
+	w.netName = xInternAtom(w.dpy, "_NET_WM_NAME", 0)
+	// A request's words less its own header and a property's, in bytes
+	w.most = 4*int(max(xExtendedMaxRequestSize(w.dpy), xMaxRequestSize(w.dpy))) - 64
+	w.setTitle(cfg.Title)
 	xSetWMProtocols(w.dpy, w.win, &w.deleteAtom, 1)
 	xSetWMNormalHints(w.dpy, w.win, &sizeHints{flags: hintMinSize | hintResizeInc | hintBaseSize,
 		minW: int32(cw), minH: int32(ch), incW: int32(cw), incH: int32(ch)})
@@ -284,7 +301,7 @@ func (w *Window) handle(ev *xEvent) bool {
 		if pasteKey(keysym, state) {
 			if code != w.pasteKey { // a repeat pastes nothing
 				w.pasteKey = code
-				xConvertSelection(w.dpy, w.clipboard, w.utf8, w.pasteAtom, w.win, ev.uint64At(56))
+				xConvertSelection(w.dpy, w.selections[Clipboard], w.utf8, w.pasteAtom, w.win, ev.uint64At(56))
 				xFlush(w.dpy)
 			}
 			return true
@@ -343,8 +360,73 @@ func (w *Window) handle(ev *xEvent) bool {
 		if w.pieces && uintptr(ev.uint64At(40)) == w.pasteAtom && ev.int32At(56) == propNewValue {
 			return w.paste()
 		}
+	case xSelectionRequest:
+		w.answer(ev)
+	case xSelectionClear: // another program's copy took the selection
+		for sel, atom := range w.selections {
+			if atom == uintptr(ev.uint64At(40)) {
+				w.copied[sel] = nil
+			}
+		}
 	}
 	return true
+}
+
+// setTitle names the window, for a window manager that reads UTF-8 and one that
+// reads Latin-1 alone
+func (w *Window) setTitle(title string) {
+	xStoreName(w.dpy, w.win, title)
+	xChangeBytes(w.dpy, w.win, w.netName, w.utf8, 8, propModeReplace, title, int32(len(title)))
+	xFlush(w.dpy)
+}
+
+// offer takes sel for the window, to answer its requestors with text
+func (w *Window) offer(sel Selection, text string) {
+	w.copied[sel] = &text
+	xSetSelectionOwner(w.dpy, w.selections[sel], w.win, 0)
+	xFlush(w.dpy)
+}
+
+// request asks sel's owner for its text, which handle posts as a paste
+func (w *Window) request(sel Selection) {
+	xConvertSelection(w.dpy, w.selections[sel], w.utf8, w.pasteAtom, w.win, 0)
+	xFlush(w.dpy)
+}
+
+// answer gives a program that asked for a selection the window owns its text, or
+// the targets it comes as, in the property the program named, and tells it so;
+// any other ask, or a text past one request, is refused with no property
+func (w *Window) answer(ev *xEvent) {
+	requestor, selection := uintptr(ev.uint64At(40)), uintptr(ev.uint64At(48))
+	target, property := uintptr(ev.uint64At(56)), uintptr(ev.uint64At(64))
+	if property == 0 {
+		property = target // a requestor older than ICCCM names none
+	}
+	var text *string
+	for sel, atom := range w.selections {
+		if atom == selection {
+			text = w.copied[sel]
+		}
+	}
+	switch {
+	case text == nil:
+		property = 0
+	case target == w.targets:
+		atoms := [2]uintptr{w.targets, w.utf8}
+		xChangeProperty(w.dpy, requestor, property, xaAtom, 32, propModeReplace, &atoms[0], int32(len(atoms)))
+	case target == w.utf8 && len(*text) <= w.most:
+		xChangeBytes(w.dpy, requestor, property, w.utf8, 8, propModeReplace, *text, int32(len(*text)))
+	default:
+		property = 0
+	}
+	// SelectionNotify: the requestor, the selection, the target, the property
+	// and the request's time, after the event's type, serial, flag and display
+	var notify xEvent
+	*(*int32)(unsafe.Pointer(&notify)) = xSelectionNotify
+	notify[3], notify[4], notify[5] = int64(w.dpy), int64(requestor), int64(selection)
+	notify[6], notify[7], notify[8] = int64(target), int64(property), int64(ev.uint64At(72))
+	xSendEvent(w.dpy, requestor, 0, 0, &notify)
+	xFlush(w.dpy)
 }
 
 // paste reads what the clipboard's owner wrote to the paste's property, deleting

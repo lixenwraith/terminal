@@ -61,12 +61,19 @@ var (
 	xFlush              func(dpy uintptr) int32
 	xIconifyWindow      func(dpy, win uintptr, screen int32) int32
 	xConvertSelection   func(dpy, selection, target, property, requestor uintptr, time uint64) int32
-	xFree               func(data *byte) int32
-	xSync               func(dpy uintptr, discard int32) int32
-	xDefaultVisual      func(dpy uintptr, screen int32) *xVisual
-	xDefaultDepth       func(dpy uintptr, screen int32) int32
-	xDefaultGC          func(dpy uintptr, screen int32) uintptr
-	xCreateImage        func(dpy uintptr, visual *xVisual, depth uint32, format, offset int32, data *byte,
+	xSetSelectionOwner  func(dpy, selection, owner uintptr, time uint64) int32
+	xSendEvent          func(dpy, win uintptr, propagate int32, mask int64, ev *xEvent) int32
+	// XChangeProperty again, for a property of bytes
+	xChangeBytes            func(dpy, win, property, typ uintptr, format, mode int32, data string, n int32) int32
+	xMaxRequestSize         func(dpy uintptr) int64
+	xExtendedMaxRequestSize func(dpy uintptr) int64
+	xSetErrorHandler        func(handler uintptr) uintptr
+	xFree                   func(data *byte) int32
+	xSync                   func(dpy uintptr, discard int32) int32
+	xDefaultVisual          func(dpy uintptr, screen int32) *xVisual
+	xDefaultDepth           func(dpy uintptr, screen int32) int32
+	xDefaultGC              func(dpy uintptr, screen int32) uintptr
+	xCreateImage            func(dpy uintptr, visual *xVisual, depth uint32, format, offset int32, data *byte,
 		width, height uint32, pad, bytesPerLine int32) *xImage
 	xPutImage          func(dpy, win, gc uintptr, img *xImage, sx, sy, dx, dy int32, width, height uint32) int32
 	xClearArea         func(dpy, win uintptr, x, y int32, width, height uint32, exposures int32) int32
@@ -147,10 +154,33 @@ type symbol struct {
 }
 
 var loaded struct {
-	done bool
-	err  error
-	gl   *glLib // the GL library bound, nil where EGL or none loads
-	noGL error  // why gl is nil
+	done   bool
+	err    error
+	gl     *glLib  // the GL library bound, nil where EGL or none loads
+	noGL   error   // why gl is nil
+	xError uintptr // the X error handler Xlib had
+}
+
+// xErrorEvent is XErrorEvent as 64-bit systems lay it out
+type xErrorEvent struct {
+	kind                 int32
+	display              uintptr
+	resource, serial     uint64
+	code, request, minor uint8
+}
+
+// The error and the requests of an answer to a selection's requestor
+const badWindow, opChangeProperty, opSendEvent = 3, 18, 25
+
+// xError is the process's X error handler: an answer to a selection's requestor
+// that is gone by then is dropped, and any other error goes to the handler Xlib
+// had, which ends the process
+func xError(dpy uintptr, e *xErrorEvent) uintptr {
+	if e.code == badWindow && (e.request == opChangeProperty || e.request == opSendEvent) {
+		return 0
+	}
+	r, _, _ := purego.SyscallN(loaded.xError, dpy, uintptr(unsafe.Pointer(e)))
+	return r
 }
 
 // load opens Xlib, and EGL and the first GL library that loads, and binds every
@@ -161,6 +191,7 @@ func load() error {
 		loaded.done, loaded.gl = true, nil
 		loaded.err = bindLib(libX11, xSyms, []symbol{{"XkbSetDetectableAutoRepeat", &xkbSetDetectableAutoRepeat}})
 		if loaded.err == nil {
+			loaded.xError = xSetErrorHandler(purego.NewCallback(xError))
 			loaded.noGL = bindGL()
 		}
 	}
@@ -191,6 +222,9 @@ var xSyms = []symbol{
 	{"XPending", &xPending}, {"XNextEvent", &xNextEvent},
 	{"XLookupString", &xLookupString}, {"XFlush", &xFlush}, {"XIconifyWindow", &xIconifyWindow},
 	{"XConvertSelection", &xConvertSelection}, {"XGetWindowProperty", &xGetWindowProperty},
+	{"XSetSelectionOwner", &xSetSelectionOwner}, {"XSendEvent", &xSendEvent}, {"XChangeProperty", &xChangeBytes},
+	{"XMaxRequestSize", &xMaxRequestSize}, {"XExtendedMaxRequestSize", &xExtendedMaxRequestSize},
+	{"XSetErrorHandler", &xSetErrorHandler},
 	{"XFree", &xFree}, {"XSync", &xSync},
 	{"XDefaultVisual", &xDefaultVisual}, {"XDefaultDepth", &xDefaultDepth}, {"XDefaultGC", &xDefaultGC},
 	{"XCreateImage", &xCreateImage}, {"XPutImage", &xPutImage}, {"XClearArea", &xClearArea},

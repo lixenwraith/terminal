@@ -161,10 +161,11 @@ each of them from a `Glyphs`.
 - Affected files: `web/extra.js`, `window/`, `android/`
 
 `extra.js` lets a mouse on a page select the screen's text and copy it. A finger
-selects nothing there, and a window or a phone's view has no selection: the
-window reads the clipboard for a paste and writes nothing to it. Closes, once a
-program wants it, with the window selecting as the page does and copying to the
-clipboard (X11's CLIPBOARD, Windows' `SetClipboardData`), then a finger's.
+selects nothing there, and a window or a phone's view has no selection: a
+program in a window selects for itself and calls `Copy`, which on X11 refuses a
+text past one request of the server's, 16 MB where it takes big ones. Closes,
+once a program wants it, with the window selecting as the page does, a copy of
+any length sent in pieces (INCR), then a finger's selection.
 
 ## A page and a phone's view post no focus event
 
@@ -347,12 +348,12 @@ The protocol's decoder and every host fold a key to what a legacy terminal
 sends: Shift goes into the rune, Ctrl with a letter is its control key, Ctrl
 with a character that has no control byte is dropped, Super and the locks are
 never reported, and a keypad key is its main-block twin. Ctrl+Shift+T reads as
-Ctrl+T and Ctrl+1 as nothing, so a program has no such chord and nothing can
-encode a key for a child's terminal.
+Ctrl+T and Ctrl+1 as nothing, so a program has no such chord, and `AppendKey`
+sends a child's terminal the folded key: a keypad key as its twin, no Super, and
+under the protocol no key beneath a shifted character but a letter's.
 
 Closes with an event that names the key apart from what it types and carries
-every modifier, a report level that asks for it, and key and mouse encoders
-whose output the decoders read back as the event.
+every modifier, a report level that asks for it, and `AppendKey` sending it.
 
 ## A host draws two styles, one range of rows and no scroll
 
@@ -479,6 +480,16 @@ keyboard raw with none to restore it; on FreeBSD it has its program's name, so a
 kill by name ends both. Closes with a guard that checks its own name and what 3
 and 4 are, a program that switches back when its guard ends, and a name of the
 guard's own on FreeBSD.
+
+## The encoders send two pointer encodings
+
+- Priority: P3
+- Affected files: `encode.go`
+
+`AppendMouse` sends SGR's reports (mode 1006) and X10's three bytes. A program
+that asks for UTF-8 coordinates (1005), urxvt's (1015) or SGR in pixels (1016)
+is sent neither, and `AppendKey` sends no modifyOtherKeys form. Closes with an
+encoding for each a program is found to ask for.
 
 ## The diff runs a row at a time
 
