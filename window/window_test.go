@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/lixenwraith/color"
 	"github.com/lixenwraith/terminal"
@@ -154,11 +155,11 @@ func (p *player) step(k int) {
 	}
 }
 
-// BenchmarkPresent times a frame through the window: copy, raster and the host's
-// present, by each presenter it has, finished before the next frame, which changes
-// none of its cells, a seventh, every one, or moves them a row. Its shapes are a
-// window's pixels and its cell, the strike's own 12x24 or that stretched: by 2,
-// each pixel a block, or by 1.5, filtered.
+// BenchmarkPresent times a frame through the window: copy, raster or records and
+// the host's present, by each presenter it has, finished before the next frame,
+// which changes none of its cells, a seventh, every one, or moves them a row. Its
+// shapes are a window's pixels and its cell, the strike's own 12x24 or that
+// stretched by 2 or by 1.5. swap-ns/op is the part GL's swaps took.
 func BenchmarkPresent(b *testing.B) {
 	for _, shape := range []struct {
 		name string
@@ -189,16 +190,24 @@ func BenchmarkPresent(b *testing.B) {
 					w.Flush(frames[0], cfg.Cols, cfg.Rows)
 					w.present()
 					b.ResetTimer()
+					swapWait = 0
 					for i := range b.N {
 						w.Flush(frames[(i+1)%2], cfg.Cols, cfg.Rows)
 						w.present()
 						finish()
+					}
+					if swapWait > 0 {
+						b.ReportMetric(float64(swapWait)/float64(b.N), "swap-ns/op")
 					}
 				})
 			}
 		}
 	}
 }
+
+// swapWait is how long a benchmark's swaps took, each handing on a frame the GPU
+// had finished: what a compositor that takes one when it draws makes a frame wait
+var swapWait time.Duration
 
 // gameFrames are two frames where every cell has a glyph and a background, as a
 // game frame does, differing in one cell of every, in none for 0

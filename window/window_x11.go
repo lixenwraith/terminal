@@ -144,7 +144,7 @@ func (w *Window) open(cfg Config) error {
 	if err := w.create(cfg); err != nil {
 		return err
 	}
-	p, err := newPresenter(w.dpy, w.win)
+	p, err := newPresenter(w.dpy, w.win, w.font)
 	if err != nil {
 		w.release()
 		return err
@@ -267,16 +267,12 @@ func (w *Window) watch(fd int, wake chan<- struct{}) {
 	}
 }
 
-// present draws the newest frame posted: the rows it moved are moved and those it
-// drew shown, and a frame that changed none, at the cell drawn last, is not drawn
-// again
-func (w *Window) present() {
-	w.rasterize()
-	w.presenter.show(w.raster, w.winW, w.winH)
-}
+// present shows the newest frame posted, by what it changed: a frame that changed
+// nothing, at the cell drawn last, is not drawn again
+func (w *Window) present() { w.presenter.show(w) }
 
 // draw shows the frame last shown in the window as it now is
-func (w *Window) draw() { w.presenter.draw(w.raster, w.winW, w.winH) }
+func (w *Window) draw() { w.presenter.draw(w) }
 
 // press takes a key going down, or repeating: a chord the window keeps for itself,
 // or a key it posts
@@ -330,7 +326,7 @@ func lookup(ev *xEvent, state uint32) uint64 {
 }
 
 // recell hands the presenter the cell a zoom or the scale left
-func (w *Window) recell() { w.presenter.cell(w.raster, w.cw, w.ch, w.atlas.Width, w.atlas.Height) }
+func (w *Window) recell() { w.presenter.cell(w) }
 
 // pump handles every X event queued; false once the window was told to stop
 // while posting

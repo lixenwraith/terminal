@@ -11,24 +11,24 @@ import (
 	"github.com/lixenwraith/terminal/glyph"
 )
 
-// presenter shows the raster's frames in the window: GL draws each as a texture,
-// or the X server copies the raster's own pixels
+// presenter shows a window's frames in it: a GPU draws their cells, GL draws the
+// raster's picture of each as a texture, or the X server copies that picture
 type presenter interface {
-	// cell has the raster draw for a window cell of cw by ch pixels, the strike's
-	// being tw by th
-	cell(r *glyph.Raster, cw, ch, tw, th int)
-	// show brings the window to the raster's last frame, from the rows it moved and
-	// those it drew: once a frame, as a move done twice is another
-	show(r *glyph.Raster, winW, winH int)
-	// draw shows the frame whole in the window as it now is
-	draw(r *glyph.Raster, winW, winH int)
+	// cell takes the window's cell, w.cw by w.ch pixels, and the strike that draws it
+	cell(w *Window)
+	// show brings the window to the newest frame posted, from what that changed:
+	// once a frame, as a move done twice is another
+	show(w *Window)
+	// draw shows the frame last shown whole, in the window as it now is
+	draw(w *Window)
 	release()
 }
 
-// newPresenter draws with GL where a context starts on a renderer of a GPU's, and
-// else has the X server copy the raster, which outdraws a renderer on the CPU;
-// GL's software renderer is kept where the server's visual takes no such copy
-func newPresenter(dpy, win uintptr) (presenter, error) {
+// newPresenter draws cells with GL where a context starts on a renderer of a
+// GPU's, or the raster's picture where that GPU draws no cell, and else has the X
+// server copy the picture, which outdraws a renderer on the CPU; GL's software
+// renderer is kept where the server's visual takes no such copy
+func newPresenter(dpy, win uintptr, font *glyph.Font) (presenter, error) {
 	noGL := loaded.noGL
 	var soft *gpu
 	if loaded.gl != nil {
@@ -40,7 +40,15 @@ func newPresenter(dpy, win uintptr) (presenter, error) {
 			soft = g
 		default:
 			if noGL = g.attach(win); noGL == nil {
-				return g, nil
+				// A renderer that names itself only with a surface may be the CPU's
+				if g.renderer = glGetString(glRenderer); !software(g.renderer) {
+					if d, err := newDrawer(g, font); err == nil {
+						return d, nil
+					}
+				}
+				if noGL = g.setup(); noGL == nil {
+					return g, nil
+				}
 			}
 			g.release()
 		}
@@ -54,7 +62,9 @@ func newPresenter(dpy, win uintptr) (presenter, error) {
 	}
 	if soft != nil {
 		if noGL = soft.attach(win); noGL == nil {
-			return soft, nil
+			if noGL = soft.setup(); noGL == nil {
+				return soft, nil
+			}
 		}
 		soft.release()
 	}
@@ -132,17 +142,20 @@ func packed(dpy uintptr, v *xVisual, depth int32) int32 {
 
 // cell has the raster draw the window's own cell, which the server copies and
 // never scales, in the visual's order
-func (x *ximage) cell(r *glyph.Raster, cw, ch, _, _ int) {
-	r.SetCell(cw, ch)
-	r.SetBGRA(x.bgra)
+func (x *ximage) cell(w *Window) {
+	w.raster.SetCell(w.cw, w.ch)
+	w.raster.SetBGRA(x.bgra)
 }
 
-// show has the server move the rows the raster's last frame moved and copies the
-// runs it drew, or the frame whole where its pixels are new. Rows moved from where
-// another window covers this one come as a GraphicsExpose, before the next frame.
-func (x *ximage) show(r *glyph.Raster, winW, winH int) {
+// show has the raster draw the newest frame posted, the server move the rows that
+// moved, and copies the runs it drew, or the frame whole where its pixels are new.
+// Rows moved from where another window covers this one come as a GraphicsExpose,
+// before the next frame.
+func (x *ximage) show(w *Window) {
+	w.rasterize()
+	r, winW, winH := w.raster, w.winW, w.winH
 	if x.image(r) {
-		x.draw(r, winW, winH)
+		x.draw(w)
 		return
 	}
 	moved, drawn := r.Changed()
@@ -163,7 +176,8 @@ func (x *ximage) show(r *glyph.Raster, winW, winH int) {
 }
 
 // draw clears what the frame, centered, leaves of the window and copies it whole
-func (x *ximage) draw(r *glyph.Raster, winW, winH int) {
+func (x *ximage) draw(w *Window) {
+	r, winW, winH := w.raster, w.winW, w.winH
 	x.image(r)
 	pw, ph := r.Bounds()
 	fx, fy := (winW-pw)/2, (winH-ph)/2

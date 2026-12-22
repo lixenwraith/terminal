@@ -324,6 +324,47 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   the shell whose command line names it: `pkill -x`.
 - `load` binds without a display: a scratch test under `-overlay` calls it from
   goroutines with `-race` wherever `libX11.so.6` is installed, no Xvfb needed.
+- `WINDOW_TEST_DISPLAY=:0 go test .` opens the windows of the tests that only draw
+  on a desktop, with its GPU and its manager; the rest keep their Xvfb, since a
+  layout test would change the desktop's keyboard and a paste test its clipboard.
+  There a swap reaches the server when the compositor takes it, so `XGetImage`
+  after `glFinish` and `XSync` may read the frame before: `holds` reads for a
+  second. A manager sizes a window by whole cells and holds one larger than the
+  screen to the screen, so a 4K window on a 1080p display is not 4K.
+- `Xvfb :N -screen 0 3840x2160x24` with `WINDOW_TEST_DISPLAY=:N
+  LIBGL_ALWAYS_SOFTWARE=1` reads back a 4K window drawn by llvmpipe. On a machine
+  with NVIDIA's driver, Xvfb's EGL is Mesa's all the same.
+- What a shader computes at less than 32 bits differs by driver, and GLSL ES 1.00
+  gives it little: a texel is read at its sampler's precision, lowp unless set,
+  which llvmpipe computes in 16-bit floats, where 65536.0 is infinity and times 0
+  no number; `gl_FragCoord` is mediump; NVIDIA 580 defines no
+  `GL_FRAGMENT_PRECISION_HIGH` and has highp. The cell shader failed for each
+  under one driver and passed under the other.
+- A binding is a variable: a test counts or fails a GL call by wrapping it
+  (`glTexSubImage2D`, `eglSwapBuffers`) and putting it back. A lost context is
+  played by `eglMakeCurrent` to none and `eglDestroyContext`: the next swap fails.
+- Under GNOME on Wayland (XWayland, NVIDIA 580) a swap at interval 0 still waits
+  on the compositor, two swaps a refresh: 8.3 ms a frame at 60 Hz whatever the
+  work. `BenchmarkPresent` reports the swaps' part as `swap-ns/op`; the work is
+  the rest, and a thread woken from such a wait runs it slower than a loop does.
+- The cell shader is proven by mutants of `gl.go` under `go test -overlay` on
+  both displays: a rounding term dropped, a pair's half, a line's kind, an
+  upload's rows each fail `TestAGPUDrawsACellAsTheRasterDoes` or its neighbors.
+- A benchmark row that skips, as one whose window did not open (one in 2,700 on
+  Xvfb, `cannot open the X display`), prints `0  NaN ns/op`, and benchstat
+  (x/perf of 2026-11) given a NaN sample to compare allocates without end: 21 GB
+  in under a minute, which ended a desktop session twice. `grep -c NaN` the
+  files first, and run what reads them, and any program not run before, in a
+  cgroup of its own: `systemd-run --user --scope -p MemoryMax=1G -p
+  MemorySwapMax=0 -p OOMPolicy=kill` ends that command alone, and the user's
+  journal says what a unit peaked at.
+- `gpubench.sh` ends at the first pass an X error ends, and on a desktop one
+  comes (the todo's lost drawable): its rounds are run by a loop that runs such a
+  pass again and keeps what it wrote apart. A memory watchdog beside it logged
+  the X server and the compositor steady over 4,000 windows.
+- Where `HOME` cannot be written Mesa keeps no shader cache and llvmpipe compiles
+  a window's shaders at each open, 3 s of a benchmark row and a message in the
+  middle of its line: `MESA_SHADER_CACHE_DIR` names a cache.
 
 - `XLookupString` on a copy of a key event with another state names the key at
   another level: Shift and Lock cleared, Shift added, or no modifier and group 0

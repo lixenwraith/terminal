@@ -2,14 +2,27 @@
 
 How the window shows a frame, and what that was measured to save.
 
-## GL, or the server's copy
+## A GPU, or the server's copy
 
-- GL shows a frame as a texture, the raster drawn at the strike's cell and
-  stretched in the shader. Its renderer is read first, in a context with no
-  surface: a GPU's keeps GL. Where it is the CPU's (llvmpipe, softpipe, swrast),
-  where EGL or no GL library loads, or where no context starts, the X server
-  copies the frame instead. A display whose default visual is not 24- or 32-bit
-  TrueColor, a byte a channel, keeps GL's software renderer.
+- GL's renderer is read first, in a context with no surface. A GPU's draws the
+  cells: one quad over the frame, a pixel finding its cell in three textures, a
+  texel a cell (its foreground and its background as a record of
+  `terminal.CellFrame` has them, each under a byte of its attributes, and its
+  slot) and its glyph in the strike's mask (`glyph.Texture`), which the shader
+  scales to the window's cell as the raster does, in whole numbers. The lines,
+  which the raster has on a cell's whole pixels, are a texture made at each
+  cell. The pixels are `glyph.Raster`'s at any zoom, and the raster draws none.
+- A frame is the records of the cells it changed (`terminal.Frames`) and
+  uploads the rows of texels they lie in; one that changed none draws nothing.
+  A context that is lost fails its swap and is made again, with the mask and the
+  frame it held.
+- A GPU that compiles no such shader, for want of a 32-bit float in a fragment,
+  or whose textures hold no strike's mask, shows the raster's picture as one
+  texture, drawn at the strike's cell and stretched.
+- Where the renderer is the CPU's (llvmpipe, softpipe, swrast), where EGL or no
+  GL library loads, or where no context starts, the X server copies that picture
+  instead. A display whose default visual is not 24- or 32-bit TrueColor, a byte
+  a channel, keeps GL's software renderer and the picture as a texture.
 - llvmpipe's cost is its draw: it samples the texture for every pixel of the
   window on the CPU, then hands the server the result whole. The copy draws
   nothing past the raster, at the window's own cell since the server never
@@ -25,12 +38,80 @@ How the window shows a frame, and what that was measured to save.
 - Pixels another window covers cannot be moved: the server says so
   (`GraphicsExpose`) before `XSync` returns, and the frame is drawn whole before
   the next one could carry the hole along.
-- A GL texture is not moved in place, so its moved rows are uploaded as drawn.
+- The picture as a GL texture is not moved in place, so its moved rows are
+  uploaded as drawn. A GPU's cells are searched for no scroll: rows that moved
+  are rows of cells that changed, 12 bytes a cell uploaded and no pixel.
 - On Windows a frame is an internal paint, with no part of the window named, so
   one that names any is the system's and is drawn whole; `ScrollDC` moves rows and
   names what it left to draw.
 
 ## Measured
+
+`BenchmarkPresent` on a desktop, a GeForce GTX 1060 by NVIDIA's driver 580
+under GNOME's XWayland, 1920x1080 at 60 Hz: v0.31.0, v0.32.0 and a second copy
+of v0.31.0 in turn nine times, in `gpubench.sh`'s rounds, the medians,
+milliseconds a frame. Before is the raster's picture as a texture, which a GPU
+showed until v0.32.0, and after is the cells.
+
+```
+                     the picture, v0.31.0            the cells, v0.32.0
+                     0%     14%    100%   scrolled   0%     14%    100%   scrolled
+a frame
+1920x1080 12x24      0.084  8.2    8.4    8.4        0.091  8.2    8.3    8.5
+3840x2160 12x24      0.15   10.8   19.5   12.2       0.14   8.3    8.4    8.5
+3840x2160 24x48      0.071  8.4    8.6    8.5        0.069  8.4    8.3    8.5
+1908x1080 18x36      0.070  8.4    8.3    8.3        0.17   8.3    8.4    8.4
+3834x2160 18x36      0.14   8.4    9.1    8.3        0.096  8.3    8.2    8.2
+without its swap's wait
+1920x1080 12x24             3.4    5.5    3.4               1.2    1.9    2.4
+3840x2160 12x24             10.6   19.8   12.1              2.3    3.0    3.3
+3840x2160 24x48             3.4    5.5    3.7               1.4    2.2    2.0
+1908x1080 18x36             2.7    3.1    3.1               1.2    1.6    1.6
+3834x2160 18x36             5.1    9.2    5.5               1.7    3.0    3.1
+```
+
+- The compositor takes two swaps a refresh, so a frame that swaps takes 8.3 ms
+  whatever its work, and a swap of a frame finished early waits out the rest:
+  `swap-ns/op`, which v0.32.0's benchmark reports and the lower rows leave out,
+  the picture's as v0.32.0 shows it. A frame of 4K cells all changed is 19.8 ms
+  of work as a picture and 3.0 as cells: 1.8 the records, 0.4 the planes and
+  their uploads, 0.5 the GPU's draw.
+- The display is 1920x1080 and its manager holds a larger window to it: a 4K
+  frame's cells are all rastered, uploaded or encoded, and the pixels drawn are
+  the screen's.
+- By the picture and by the server's copy, which v0.32.0 leaves as they were, a
+  frame that changed moved by -5.6 to +3.3 % and the control's by -8.0 to +3.3.
+  One that changed nothing, 0.02 to 0.17 ms, swings by tens of percent either
+  way on a desktop in use, the control's too.
+- vif with two bots in a 1440x960 window, two runs of 20 s each way: 27 and 29 %
+  of a core by v0.30.0's window, 26 and 25 by this one; the X server's 3 % and
+  the compositor's 10 did not move.
+
+The path with no GPU, which v0.32.0 leaves as it was, by `winbench.sh` on Xvfb,
+llvmpipe on two threads: v0.31.0, v0.32.0 and a second copy of v0.31.0 in turn
+nine times, the medians.
+
+```
+                     v0.31.0                         v0.32.0
+                     0%     14%    100%   scrolled   0%     14%    100%   scrolled
+the server's copy
+1920x1080 12x24      0.023  2.4    4.4    1.8        0.023  2.3    4.7    1.9
+3840x2160 12x24      0.090  8.6    17.9   6.6        0.089  8.8    17.7   6.8
+3840x2160 24x48      0.050  8.0    15.4   6.6        0.052  7.5    15.9   6.7
+1908x1080 18x36      0.017  2.3    4.7    1.8        0.017  2.4    4.6    1.9
+3834x2160 18x36      0.064  8.9    18.5   6.5        0.062  8.1    17.8   6.6
+the picture as a texture
+1920x1080 12x24      0.10   11.2   11.8   11.2       0.11   11.3   12.2   11.2
+3840x2160 12x24      0.44   42.2   43.0   42.3       0.44   42.2   43.3   41.9
+3840x2160 24x48      0.45   40.9   39.4   41.2       0.45   40.1   40.5   41.0
+1908x1080 18x36      0.10   14.4   14.6   13.8       0.10   13.9   14.0   13.9
+3834x2160 18x36      0.44   52.1   52.0   53.0       0.44   51.5   51.5   51.2
+```
+
+- No row moved past the control: v0.32.0's medians lie -8.4 to +7.4 % from
+  v0.31.0's and the second copy's -3.1 to +7.5 %, and over all rows the mean
+  moved by 0.2 % where the control's moved by 0.4. One row has eight samples,
+  the window of its ninth not having opened.
 
 `BenchmarkPresent` through the server's copy on Xvfb, the test binaries of v0.28.0
 and v0.29.0 in turn nine times, a second copy of v0.28.0 as the control:
