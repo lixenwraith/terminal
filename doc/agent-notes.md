@@ -482,6 +482,9 @@ techniques, a bullet each. Delete a note the code has since made impossible.
 - A test that polls a Terminal's state under its `mu` while other goroutines
   loop on its calls reads it tens of milliseconds late: a backend's own method
   signaling from inside the call (its `Fini`, its `suspend`) is the cue.
+- What a terminal repeats is asked from inside it: a rune, `CSI 8 b` and a cursor
+  report. xterm 390, kitty 0.32, Alacritty 0.13, VTE 0.76, st 0.9, mlterm 3.9 and
+  tmux 3.5a repeat any rune, tmux 3.3a and 3.4 ASCII alone, screen and urxvt none.
 - A test that finds a frame by its rune in what was written draws runes no
   sequence holds (`α`, `β`): `Init`'s REP probe writes `b` and `c` to a
   terminal that can be asked.
