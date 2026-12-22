@@ -13,6 +13,10 @@ EXPORTS
 	lxt_clear
 	lxt_show_cursor
 	lxt_move_cursor
+	lxt_set_cursor_shape
+	lxt_set_title
+	lxt_copy
+	lxt_bell
 	lxt_blocked_ns
 	lxt_poll
 	lxt_wake

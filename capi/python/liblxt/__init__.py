@@ -70,8 +70,12 @@ def cell_dtype():
     return numpy.dtype([("rune", "<u4"), ("fg", "u1", 3), ("bg", "u1", 3), ("attrs", "<u2")])
 
 
+def _bytes(s):
+    return s if isinstance(s, bytes) else s.encode()
+
+
 def _text(r, x, y, s, fg, bg, attrs):
-    b = s if isinstance(s, bytes) else s.encode()
+    b = _bytes(s)
     if bg is None:
         bg, attrs = 0, attrs | _abi.KEEP_BG
     return _check(lib.lxt_text(r, x, y, b, len(b), fg, bg, attrs))
@@ -241,10 +245,29 @@ class Terminal:
         _check(lib.lxt_clear(self._h, rgb), self._h)
 
     def show_cursor(self, visible):
+        """Shows or hides the cursor; a shown one's frame ends at it: place it ahead of flush."""
         _check(lib.lxt_show_cursor(self._h, visible), self._h)
 
     def move_cursor(self, x, y):
         _check(lib.lxt_move_cursor(self._h, x, y), self._h)
+
+    def set_cursor_shape(self, shape):
+        """Has the cursor drawn in a CURSOR_ shape; fini gives the terminal its own back."""
+        _check(lib.lxt_set_cursor_shape(self._h, shape), self._h)
+
+    def set_title(self, title):
+        """Names the terminal's window, less control characters and cut at 1024 bytes."""
+        b = _bytes(title)
+        _check(lib.lxt_set_title(self._h, b, len(b)), self._h)
+
+    def copy(self, selection, text):
+        """Hands text to a SELECTION_ by OSC 52, which the terminal may be set to
+        refuse and never answers; nothing is sent of a text past 512 KiB."""
+        b = _bytes(text)
+        _check(lib.lxt_copy(self._h, selection, b, len(b)), self._h)
+
+    def bell(self):
+        _check(lib.lxt_bell(self._h), self._h)
 
     def blocked_ns(self):
         return _check(lib.lxt_blocked_ns(self._h), self._h)

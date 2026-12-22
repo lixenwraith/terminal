@@ -83,6 +83,14 @@ int main(void) {
 - Frames: a cell is 12 bytes, as `lxt_cell` lays them out, `cells[y*cols + x]`.
   `lxt_flush` never waits on the terminal and keeps nothing of the cells once it
   returns; a frame of another size than the terminal's is dropped.
+- The cursor: `lxt_show_cursor`, `lxt_move_cursor` and `lxt_set_cursor_shape` hold
+  from frame to frame, and a shown cursor's frame ends at it, inside its own
+  update. A program places it ahead of `lxt_flush`.
+- Title, clipboard and bell: `lxt_set_title`, `lxt_copy` and `lxt_bell` are the Go
+  package's, as the [README](../README.md#title-clipboard-and-bell) has them: a
+  title is text alone, cut at 1024 bytes, and `lxt_fini` gives the terminal's own
+  back; a copy goes whole, or past 512 KiB not at all, and no call says whether the
+  terminal took it.
 - Text and fill: `lxt_text` and `lxt_fill` draw in an `lxt_region` of the
   caller's cells as the Go package's `tui.Region` does, a rune a cell, cut to the
   region; a wide rune draws as a cell draws one alone. They need no terminal and

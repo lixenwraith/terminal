@@ -151,8 +151,25 @@ export function api(load) {
 
         sync() { check(lib().sync(this.#h), this.#h); }
         clear(rgb) { check(lib().clear(this.#h, rgb), this.#h); }
+
+        // The cursor's three calls hold from frame to frame: a shown cursor's frame
+        // ends at it, so place it ahead of flush
         showCursor(visible) { check(lib().showCursor(this.#h, visible ? 1 : 0), this.#h); }
         moveCursor(x, y) { check(lib().moveCursor(this.#h, x, y), this.#h); }
+
+        // setCursorShape has the cursor drawn in a CURSOR_ shape; fini gives the
+        // terminal its own back
+        setCursorShape(shape) { check(lib().setCursorShape(this.#h, shape), this.#h); }
+
+        // setTitle names the terminal's window, less control characters and cut at
+        // 1024 bytes
+        setTitle(title) { check(lib().setTitle(this.#h, title), this.#h); }
+
+        // copy hands text to a SELECTION_ by OSC 52, which the terminal may be set to
+        // refuse and never answers; nothing is sent of a text past 512 KiB
+        copy(selection, text) { check(lib().copy(this.#h, selection, text), this.#h); }
+
+        bell() { check(lib().bell(this.#h), this.#h); }
         blockedNs() { return check(lib().blockedNs(this.#h), this.#h); }
 
         // poll resolves with the events waiting, as soon as there are any, and

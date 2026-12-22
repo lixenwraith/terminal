@@ -3,8 +3,8 @@
 and plays the terminal. The session appends a line a step to the file LXT_REPORT
 names: at "drawn" this types q, at "key" Ctrl+C, at "ctrl-c" it makes the size 100
 by 30, at "resized" it types R, at "kill" it sends SIGTERM, and after "done" it
-wants status 0, the screen entered, drawn with an X and left, and the tty as
-found. See also bench."""
+wants status 0, the screen entered, drawn with an X and left, what SENT lists
+between them, and the tty as found. See also bench."""
 
 import fcntl
 import os
@@ -18,6 +18,9 @@ import time
 
 ENTER, LEAVE, ASK, ANSWER = b"\x1b[?1049h", b"\x1b[?1049l", b"\x1b[5n", b"\x1b[0n"
 STEPS = [b"drawn", b"key", b"ctrl-c", b"resized", b"kill", b"done"]
+# In order: a session's title, its copy and bell and its cursor's bar, each at least
+# once, and the terminal's own title and shape back
+SENT = [ENTER, b"\x1b[22;0t\x1b]0;a t\xc3\xaftle\x1b\\", b"\x1b]52;c;Y29waWVkIMOp\x1b\\\a", b"\x1b[6 q", b"\x1b[23;0t", b"\x1b[0 q", LEAVE]
 
 
 def mode(fds):
@@ -131,8 +134,13 @@ def main():
     for _ in range(20):  # what it wrote last
         if not take(0.05):
             break
-    if ENTER not in screen or b"X" not in screen or LEAVE not in screen:
-        fail("the screen was not entered, drawn and left")
+    if b"X" not in screen:
+        fail("no frame was drawn")
+    at = 0
+    for sent in SENT:
+        at = screen.find(sent, at)
+        if at < 0:
+            fail(f"{sent!r} was not sent in its place")
     if mode((master, slave)) != found:
         fail(f"the tty was left {mode((master, slave))}, found {found}")
     print("ok")

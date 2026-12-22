@@ -39,6 +39,13 @@ int main(void) {
 	EXPECT(lxt_flush(t, NULL, 1, 1) == LXT_EINVAL && lxt_flush(t, &cell, -1, 1) == LXT_EINVAL);
 	EXPECT(lxt_flush(t, &cell, 1 << 16, 1 << 16) == LXT_EINVAL);
 
+	EXPECT(lxt_set_cursor_shape(t, LXT_CURSOR_BAR) == LXT_OK && lxt_bell(t) == LXT_OK); // dropped as well
+	EXPECT(lxt_set_cursor_shape(t, LXT_CURSOR_BAR + 1) == LXT_EINVAL && lxt_set_cursor_shape(t, -1) == LXT_EINVAL);
+	EXPECT(lxt_set_title(t, "t", 1) == LXT_OK && lxt_set_title(t, NULL, 0) == LXT_OK);
+	EXPECT(lxt_set_title(t, NULL, 1) == LXT_EINVAL && lxt_set_title(t, "t", -1) == LXT_EINVAL);
+	EXPECT(lxt_copy(t, LXT_SELECTION_PRIMARY, "t", 1) == LXT_OK && lxt_copy(t, LXT_SELECTION_PRIMARY + 1, "t", 1) == LXT_EINVAL);
+	EXPECT(lxt_copy(t, LXT_SELECTION_CLIPBOARD, NULL, 1) == LXT_EINVAL);
+
 	lxt_event ev[4];
 	EXPECT(lxt_poll(t, ev, 4, 0) == 0);
 	EXPECT(lxt_poll(t, ev, 4, 1000000) == 0); // a millisecond passes with nothing

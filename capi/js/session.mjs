@@ -1,6 +1,7 @@
 // A session on the terminal capi/testdata/host.py plays, under Node, Bun or Deno:
-// a frame drawn, then from the loop a key, Ctrl+C as a key, a resize, a key in
-// full and a kill as the event to close by, the loop left with nothing to hold it
+// a title, a copy, a bell and a frame drawn, then from the loop a key, Ctrl+C as a
+// key, a resize, a key in full and a kill as the event to close by, the loop left
+// with nothing to hold it
 import fs from 'node:fs';
 import process from 'node:process';
 import * as lxt from '@lixenwraith/lxt';
@@ -26,6 +27,11 @@ want(cols === 80 && rows === 24, `size ${cols}x${rows}`);
 const f = t.frame();
 f.fill(0x101418);
 f.text(0, 0, 'X', 0xffb000);
+t.setTitle('a t\u00eftle\x1b');
+t.copy(lxt.SELECTION_CLIPBOARD, 'copied \u00e9');
+t.bell();
+t.setCursorShape(lxt.CURSOR_BAR);
+t.showCursor(true);
 t.flush(f);
 say('drawn');
 let ev = await first(lxt.EVENT_KEY);

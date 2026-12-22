@@ -1,6 +1,7 @@
 """A session on the terminal capi/testdata/host.py plays: a forked child refused
-with nothing to finish, a frame drawn, then on asyncio a key, Ctrl+C as a key, a
-resize, a key in full and a kill as the event to close by."""
+with nothing to finish, a title, a copy, a bell and a frame drawn, then on asyncio
+a key, Ctrl+C as a key, a resize, a key in full and a kill as the event to close
+by."""
 
 import asyncio
 import os
@@ -32,6 +33,11 @@ async def session(t):
     f = t.frame()
     f.fill(bg=0x101418)
     f.text(0, 0, "X", 0xFFB000)
+    t.set_title("a t\u00eftle\x1b")
+    t.copy(lxt.SELECTION_CLIPBOARD, "copied \u00e9")
+    t.bell()
+    t.set_cursor_shape(lxt.CURSOR_BAR)
+    t.show_cursor(True)
     t.flush(f)
     say("drawn")
     ev = await first(t, lxt.EVENT_KEY)

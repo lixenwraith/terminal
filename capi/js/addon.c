@@ -210,6 +210,8 @@ CALL(sync, 1, lxt_sync(h->t))
 CALL(clear, 2, lxt_clear(h->t, u32(env, argv[1])))
 CALL(showCursor, 2, lxt_show_cursor(h->t, I(1)))
 CALL(moveCursor, 3, lxt_move_cursor(h->t, I(1), I(2)))
+CALL(setCursorShape, 2, lxt_set_cursor_shape(h->t, I(1)))
+CALL(bell, 1, lxt_bell(h->t))
 CALL(blockedNs, 1, lxt_blocked_ns(h->t))
 CALL(wake, 1, lxt_wake(h->t))
 CALL(setMouse, 2, lxt_set_mouse(h->t, I(1)))
@@ -325,6 +327,53 @@ static napi_value js_unwatch(napi_env env, napi_callback_info info) {
 	return NULL;
 }
 
+// string is v's UTF-8 and its length: in small, of size bytes, or where that has no
+// room in memory of its own, which let frees; NULL once it threw
+static char *string(napi_env env, napi_value v, char *small, size_t size, size_t *len) {
+	char *s = small;
+	if (napi_get_value_string_utf8(env, v, NULL, 0, len) != napi_ok || *len > INT32_MAX) {
+		napi_throw_type_error(env, NULL, "lxt: the call wants a string");
+		return NULL;
+	}
+	if (*len >= size && !(s = malloc(*len + 1))) {
+		napi_throw_error(env, NULL, "lxt: out of memory");
+		return NULL;
+	}
+	napi_get_value_string_utf8(env, v, s, *len + 1, len);
+	return s;
+}
+
+static void let(char *s, char *small) {
+	if (s != small)
+		free(s);
+}
+
+// setTitle(h, title)
+static napi_value js_setTitle(napi_env env, napi_callback_info info) {
+	napi_value argv[MOST_ARGS];
+	term *h;
+	char small[256], *s;
+	size_t len = 0;
+	if (!args(env, info, 2, argv) || !(h = handle(env, argv[0])) || !(s = string(env, argv[1], small, sizeof small, &len)))
+		return NULL;
+	int rc = lxt_set_title(h->t, s, (int)len);
+	let(s, small);
+	return number(env, rc);
+}
+
+// copy(h, selection, text)
+static napi_value js_copy(napi_env env, napi_callback_info info) {
+	napi_value argv[MOST_ARGS];
+	term *h;
+	char small[256], *s;
+	size_t len = 0;
+	if (!args(env, info, 3, argv) || !(h = handle(env, argv[0])) || !(s = string(env, argv[2], small, sizeof small, &len)))
+		return NULL;
+	int rc = lxt_copy(h->t, I(1), s, (int)len);
+	let(s, small);
+	return number(env, rc);
+}
+
 // region reads the frame and the rectangle a drawing call's first seven
 // arguments name: a Uint8Array of cells, cols, rows, x, y, w, h
 static int region(napi_env env, napi_value *argv, lxt_region *r) {
@@ -337,22 +386,12 @@ static int region(napi_env env, napi_value *argv, lxt_region *r) {
 static napi_value js_text(napi_env env, napi_callback_info info) {
 	napi_value argv[MOST_ARGS];
 	lxt_region r;
-	char small[256], *s = small;
+	char small[256], *s;
 	size_t len = 0;
-	if (!args(env, info, 13, argv) || !region(env, argv, &r))
+	if (!args(env, info, 13, argv) || !region(env, argv, &r) || !(s = string(env, argv[9], small, sizeof small, &len)))
 		return NULL;
-	if (napi_get_value_string_utf8(env, argv[9], NULL, 0, &len) != napi_ok || len > INT32_MAX) {
-		napi_throw_type_error(env, NULL, "lxt: text wants a string");
-		return NULL;
-	}
-	if (len >= sizeof small && !(s = malloc(len + 1))) {
-		napi_throw_error(env, NULL, "lxt: out of memory");
-		return NULL;
-	}
-	napi_get_value_string_utf8(env, argv[9], s, len + 1, &len);
 	int rc = lxt_text(&r, I(7), I(8), s, (int)len, u32(env, argv[10]), u32(env, argv[11]), u32(env, argv[12]));
-	if (s != small)
-		free(s);
+	let(s, small);
 	return number(env, rc);
 }
 
@@ -386,7 +425,8 @@ NAPI_MODULE_INIT() {
 	static const napi_property_descriptor calls[] = {
 		EXPORT(abi), EXPORT(open), EXPORT(init), EXPORT(fini), EXPORT(free), EXPORT(error), EXPORT(size),
 		EXPORT(colorMode), EXPORT(flush), EXPORT(sync), EXPORT(clear), EXPORT(showCursor), EXPORT(moveCursor),
-		EXPORT(blockedNs), EXPORT(take), EXPORT(watch), EXPORT(unwatch), EXPORT(wake), EXPORT(setMouse),
+		EXPORT(setCursorShape), EXPORT(setTitle), EXPORT(copy), EXPORT(bell), EXPORT(blockedNs), EXPORT(take),
+		EXPORT(watch), EXPORT(unwatch), EXPORT(wake), EXPORT(setMouse),
 		EXPORT(setPaste), EXPORT(setFocus), EXPORT(setSignals), EXPORT(setKeyReport), EXPORT(suspend),
 		EXPORT(cellRune), EXPORT(emergencyReset), EXPORT(text), EXPORT(fill),
 	};

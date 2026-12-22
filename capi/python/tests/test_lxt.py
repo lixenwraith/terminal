@@ -63,6 +63,9 @@ class Package(unittest.TestCase):
         t.wake()
         self.assertEqual(t.poll(), [])
         t.flush(lxt.Frame(1, 1))  # dropped, as before init
+        t.copy(lxt.SELECTION_PRIMARY, b"")  # and so is this
+        for refused in (lambda: t.copy(lxt.SELECTION_PRIMARY + 1, ""), lambda: t.set_cursor_shape(lxt.CURSOR_BAR + 1)):
+            self.assertRaises(ValueError, refused)
         t.close()
         with self.assertRaises(ValueError):
             t.size()

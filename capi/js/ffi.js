@@ -11,6 +11,12 @@ export function adapter(lib, of) {
     const events = room(), encoder = new TextEncoder();
     let scratch = new Uint8Array(1024);
 
+    // utf8 is s in scratch and its bytes there, the two arguments a C text is
+    function utf8(s) {
+        if (s.length * 3 > scratch.length) scratch = new Uint8Array(s.length * 3);
+        return [scratch, encoder.encodeInto(s, scratch).written];
+    }
+
     // decoded is the n events a poll left in buf, each text copied out of the
     // library's memory, which the next poll reuses; none for a poll that failed
     function decoded(buf, n) {
@@ -49,6 +55,10 @@ export function adapter(lib, of) {
         clear: (h, rgb) => lib.lxt_clear(h, rgb),
         showCursor: (h, visible) => lib.lxt_show_cursor(h, visible),
         moveCursor: (h, x, y) => lib.lxt_move_cursor(h, x, y),
+        setCursorShape: (h, shape) => lib.lxt_set_cursor_shape(h, shape),
+        setTitle: (h, title) => lib.lxt_set_title(h, ...utf8(title)),
+        copy: (h, selection, text) => lib.lxt_copy(h, selection, ...utf8(text)),
+        bell: h => lib.lxt_bell(h),
         blockedNs: h => Number(lib.lxt_blocked_ns(h)),
         take(h) {
             const n = lib.lxt_poll(h, events, MOST, 0n);
@@ -65,10 +75,7 @@ export function adapter(lib, of) {
         suspend: h => lib.lxt_suspend(h),
         cellRune: r => lib.lxt_cell_rune(r),
         emergencyReset: () => lib.lxt_emergency_reset(),
-        text(region, x, y, s, fg, bg, attrs) {
-            if (s.length * 3 > scratch.length) scratch = new Uint8Array(s.length * 3);
-            return lib.lxt_text(native(region), x, y, scratch, encoder.encodeInto(s, scratch).written, fg, bg, attrs);
-        },
+        text: (region, x, y, s, fg, bg, attrs) => lib.lxt_text(native(region), x, y, ...utf8(s), fg, bg, attrs),
         fill: (region, fg, bg, attrs) => lib.lxt_fill(native(region), fg, bg, attrs),
     };
 }

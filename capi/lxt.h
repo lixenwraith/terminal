@@ -11,7 +11,7 @@ extern "C" {
 
 /* The ABI this header describes; lxt_abi() returns the library's */
 #define LXT_ABI_MAJOR 1
-#define LXT_ABI_MINOR 1
+#define LXT_ABI_MINOR 2
 
 #if defined(_WIN32) && defined(LXT_BUILD)
 #define LXT_API __declspec(dllexport)
@@ -298,6 +298,19 @@ typedef void (*lxt_resize_fn)(void *ctx, int cols, int rows);
 #define LXT_COLOR_MODE16 2
 #define LXT_COLOR_MODE_NONE 3
 
+/* CursorShape */
+#define LXT_CURSOR_DEFAULT 0
+#define LXT_CURSOR_BLOCK_BLINK 1
+#define LXT_CURSOR_BLOCK 2
+#define LXT_CURSOR_UNDERLINE_BLINK 3
+#define LXT_CURSOR_UNDERLINE 4
+#define LXT_CURSOR_BAR_BLINK 5
+#define LXT_CURSOR_BAR 6
+
+/* Selection */
+#define LXT_SELECTION_CLIPBOARD 0
+#define LXT_SELECTION_PRIMARY 1
+
 /* Attr */
 #define LXT_ATTR_NONE 0x0
 #define LXT_ATTR_BOLD 0x1
@@ -363,8 +376,23 @@ LXT_API int lxt_sync(lxt_terminal *t);
 /* Fills the screen with rgb, 0xRRGGBB */
 LXT_API int lxt_clear(lxt_terminal *t, uint32_t rgb);
 
+/* The cursor's three calls hold from frame to frame: while it is shown a frame ends
+ * at it, inside its own update, so place it ahead of lxt_flush. shape is an
+ * LXT_CURSOR_*, and lxt_fini gives the terminal its own back. */
 LXT_API int lxt_show_cursor(lxt_terminal *t, int visible);
 LXT_API int lxt_move_cursor(lxt_terminal *t, int x, int y);
+LXT_API int lxt_set_cursor_shape(lxt_terminal *t, int shape);
+
+/* Names the terminal's window by the len bytes of UTF-8 at title, less their control
+ * characters and cut at 1024; lxt_fini gives a terminal that keeps titles back the
+ * one it had */
+LXT_API int lxt_set_title(lxt_terminal *t, const char *title, int len);
+
+/* Hands the len bytes at text to selection, an LXT_SELECTION_*, by OSC 52, which the
+ * terminal may be set to refuse and never answers; nothing is sent past 512 KiB */
+LXT_API int lxt_copy(lxt_terminal *t, int selection, const char *text, int len);
+
+LXT_API int lxt_bell(lxt_terminal *t);
 
 /* How long the write in flight has waited on the terminal, in nanoseconds */
 LXT_API int64_t lxt_blocked_ns(lxt_terminal *t);

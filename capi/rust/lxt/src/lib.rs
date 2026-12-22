@@ -69,6 +69,10 @@ newtype! {
     MouseMode(u8);
     /// What a terminal's colors are
     ColorMode(u8);
+    /// The cursor's shape and whether it blinks, `DEFAULT` the terminal's own
+    CursorShape(u8);
+    /// What a copy goes to: the clipboard, or the text last selected
+    Selection(u8);
     /// A cell's style, and how to read its colors, as bits
     Attr(u16);
 }
@@ -231,6 +235,10 @@ fn invalid(message: &str) -> Error {
     }
 }
 
+fn length(text: &str) -> Result<c_int> {
+    c_int::try_from(text.len()).map_err(|_| invalid("lxt: the text is too long"))
+}
+
 type Hook = Box<dyn FnMut(i32, i32) + Send>;
 
 /// The terminal: made with `new`, entered with `init`, restored by `fini` or as it
@@ -335,12 +343,37 @@ impl Terminal {
         self.check(unsafe { sys::lxt_clear(self.raw(), rgb) })
     }
 
+    /// Shows or hides the cursor. Its three calls hold from frame to frame: a shown
+    /// cursor's frame ends at it, so place it ahead of `flush`
     pub fn show_cursor(&self, visible: bool) -> Result<()> {
         self.check(unsafe { sys::lxt_show_cursor(self.raw(), visible.into()) })
     }
 
     pub fn move_cursor(&self, x: i32, y: i32) -> Result<()> {
         self.check(unsafe { sys::lxt_move_cursor(self.raw(), x, y) })
+    }
+
+    /// Has the cursor drawn in `shape`; `fini` gives the terminal its own back
+    pub fn set_cursor_shape(&self, shape: CursorShape) -> Result<()> {
+        self.check(unsafe { sys::lxt_set_cursor_shape(self.raw(), shape.0.into()) })
+    }
+
+    /// Names the terminal's window, less control characters and cut at 1024 bytes;
+    /// `fini` gives a terminal that keeps titles back the one it had
+    pub fn set_title(&self, title: &str) -> Result<()> {
+        let n = length(title)?;
+        self.check(unsafe { sys::lxt_set_title(self.raw(), title.as_ptr().cast(), n) })
+    }
+
+    /// Hands `text` to `sel` by OSC 52, which the terminal may be set to refuse and
+    /// never answers; nothing is sent of a text past 512 KiB
+    pub fn copy(&self, sel: Selection, text: &str) -> Result<()> {
+        let n = length(text)?;
+        self.check(unsafe { sys::lxt_copy(self.raw(), sel.0.into(), text.as_ptr().cast(), n) })
+    }
+
+    pub fn bell(&self) -> Result<()> {
+        self.check(unsafe { sys::lxt_bell(self.raw()) })
     }
 
     /// How long the write in flight has waited on the terminal

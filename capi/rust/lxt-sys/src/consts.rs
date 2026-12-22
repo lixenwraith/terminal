@@ -215,6 +215,19 @@ pub const LXT_COLOR_MODE_TRUE_COLOR: u8 = 1;
 pub const LXT_COLOR_MODE16: u8 = 2;
 pub const LXT_COLOR_MODE_NONE: u8 = 3;
 
+// CursorShape
+pub const LXT_CURSOR_DEFAULT: u8 = 0;
+pub const LXT_CURSOR_BLOCK_BLINK: u8 = 1;
+pub const LXT_CURSOR_BLOCK: u8 = 2;
+pub const LXT_CURSOR_UNDERLINE_BLINK: u8 = 3;
+pub const LXT_CURSOR_UNDERLINE: u8 = 4;
+pub const LXT_CURSOR_BAR_BLINK: u8 = 5;
+pub const LXT_CURSOR_BAR: u8 = 6;
+
+// Selection
+pub const LXT_SELECTION_CLIPBOARD: u8 = 0;
+pub const LXT_SELECTION_PRIMARY: u8 = 1;
+
 // Attr
 pub const LXT_ATTR_NONE: u16 = 0x0;
 pub const LXT_ATTR_BOLD: u16 = 0x1;

@@ -1,8 +1,8 @@
 // The library on a pseudo-terminal, the parent playing the terminal: the child
-// draws a frame, reads a key, follows a resize through the hook and the queue,
-// watches the ready descriptor, takes a kill itself or as an event, restores the
-// screen, and makes its calls from three threads at once. The child runs this
-// program again rather than going on after the fork, which the library refuses.
+// draws a frame, names the window, copies and rings, reads a key, follows a resize
+// through the hook and the queue, watches the ready descriptor, takes a kill itself
+// or as an event, restores the screen, and makes its calls from three threads at
+// once. It runs this program again, as the library refuses a forked child.
 #define _DEFAULT_SOURCE
 #define _DARWIN_C_SOURCE
 #include <errno.h>
@@ -103,7 +103,11 @@ static void *drawing(void *t) {
 		lxt_flush(t, frame, 80, 24);
 		lxt_show_cursor(t, i % 2);
 		lxt_move_cursor(t, i, 0);
+		lxt_set_cursor_shape(t, i % 7);
 	}
+	lxt_set_title(t, "drawn", 5);
+	lxt_copy(t, LXT_SELECTION_CLIPBOARD, "drawn", 5);
+	lxt_bell(t);
 	return NULL;
 }
 
@@ -149,6 +153,9 @@ static int child(void) {
 	for (int i = 0; i < cols * rows; i++)
 		cells[i] = (lxt_cell){' ', {200, 200, 200}, {0, 0, 0}, 0};
 	cells[0].rune = 'X';
+	REQUIRE(lxt_set_title(t, "a\x1b title", 8) == LXT_OK && lxt_copy(t, LXT_SELECTION_PRIMARY, "hi", 2) == LXT_OK &&
+	            lxt_bell(t) == LXT_OK && lxt_set_cursor_shape(t, LXT_CURSOR_BAR) == LXT_OK && lxt_show_cursor(t, 1) == LXT_OK,
+	        "title, copy, bell and cursor\n");
 	REQUIRE(lxt_flush(t, cells, cols, rows) == LXT_OK, "flush\n");
 	say("drawn\n");
 
@@ -330,8 +337,13 @@ static int parent(const char *self) {
 	}
 	if (waitpid(pid, &status, 0) != pid || !WIFEXITED(status) || WEXITSTATUS(status) != 0)
 		return fprintf(stderr, "child status %d\n", status), 1;
-	if (!strstr(screen, "\x1b[?1049h") || !strchr(screen, 'X') || !strstr(screen, "\x1b[?1049l"))
-		return fprintf(stderr, "the screen was not entered, drawn and left: %zu bytes\n", got), 1;
+	// In order: the screen entered, each call's own, and what is given back as it is left
+	static const char *sent[] = {"\x1b[?1049h", "\x1b[22;0t\x1b]0;a title\x1b\\", "\x1b]52;p;aGk=\x1b\\\a", "\x1b[6 q",
+	                             "\x1b[?25h", "\x1b[23;0t", "\x1b[0 q", "\x1b[?1049l"};
+	const char *at = screen;
+	for (size_t i = 0; i < sizeof sent / sizeof *sent; i++)
+		if (!(at = strstr(at, sent[i])))
+			return fprintf(stderr, "^%s was not sent in its place, in %zu bytes\n", sent[i] + 1, got), 1;
 	puts("ok");
 	return 0;
 }
