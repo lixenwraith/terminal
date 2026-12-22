@@ -17,7 +17,8 @@ type presenter interface {
 	// cell has the raster draw for a window cell of cw by ch pixels, the strike's
 	// being tw by th
 	cell(r *glyph.Raster, cw, ch, tw, th int)
-	// show brings the window to the raster's last frame, from the rows it changed
+	// show brings the window to the raster's last frame, from the rows it moved and
+	// those it drew: once a frame, as a move done twice is another
 	show(r *glyph.Raster, winW, winH int)
 	// draw shows the frame whole in the window as it now is
 	draw(r *glyph.Raster, winW, winH int)
@@ -68,8 +69,9 @@ func software(renderer string) bool {
 }
 
 // ximage shows frames without GL: the raster draws the window's own cell in the
-// visual's channel order, and XPutImage copies the rows a frame changed, each copy
-// waited on, so a slow link holds one frame and never a queue of them
+// visual's channel order, the server moves the rows a frame moved and XPutImage
+// copies each run it drew, a frame waited on, so a slow link holds one of them and
+// never a queue
 type ximage struct {
 	dpy, win, gc uintptr
 	visual       *xVisual
@@ -135,18 +137,29 @@ func (x *ximage) cell(r *glyph.Raster, cw, ch, _, _ int) {
 	r.SetBGRA(x.bgra)
 }
 
-// show copies the pixel rows of the cells the raster's last frame changed, or the
-// frame whole where its pixels are new
+// show has the server move the rows the raster's last frame moved and copies the
+// runs it drew, or the frame whole where its pixels are new. Rows moved from where
+// another window covers this one come as a GraphicsExpose, before the next frame.
 func (x *ximage) show(r *glyph.Raster, winW, winH int) {
 	if x.image(r) {
 		x.draw(r, winW, winH)
 		return
 	}
-	if first, last := r.Changed(); first < last && x.img != nil {
-		_, rh := r.Cell()
-		x.put(r, winW, winH, first*rh, last*rh)
-		xSync(x.dpy, 0)
+	moved, drawn := r.Changed()
+	if moved.By == 0 && len(drawn) == 0 {
+		return
 	}
+	_, rh := r.Cell()
+	if moved.By != 0 {
+		pw, ph := r.Bounds()
+		fx, fy := (winW-pw)/2, (winH-ph)/2
+		xCopyArea(x.dpy, x.win, x.win, x.gc, int32(fx), int32(fy+(moved.First+moved.By)*rh),
+			uint32(pw), uint32((moved.Last-moved.First)*rh), int32(fx), int32(fy+moved.First*rh))
+	}
+	for _, run := range drawn {
+		x.put(r, winW, winH, run.First*rh, run.Last*rh)
+	}
+	xSync(x.dpy, 0)
 }
 
 // draw clears what the frame, centered, leaves of the window and copies it whole

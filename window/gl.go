@@ -77,6 +77,7 @@ var (
 	xCreateImage            func(dpy uintptr, visual *xVisual, depth uint32, format, offset int32, data *byte,
 		width, height uint32, pad, bytesPerLine int32) *xImage
 	xPutImage          func(dpy, win, gc uintptr, img *xImage, sx, sy, dx, dy int32, width, height uint32) int32
+	xCopyArea          func(dpy, src, dst, gc uintptr, sx, sy int32, width, height uint32, dx, dy int32) int32
 	xClearArea         func(dpy, win uintptr, x, y int32, width, height uint32, exposures int32) int32
 	xGetWindowProperty func(dpy, win, property uintptr, offset, length int64, delete int32, reqType uintptr,
 		actualType *uintptr, actualFormat *int32, items, after *uint64, data **byte) int32
@@ -231,7 +232,8 @@ var xSyms = []symbol{
 	{"XSetErrorHandler", &xSetErrorHandler},
 	{"XFree", &xFree}, {"XSync", &xSync},
 	{"XDefaultVisual", &xDefaultVisual}, {"XDefaultDepth", &xDefaultDepth}, {"XDefaultGC", &xDefaultGC},
-	{"XCreateImage", &xCreateImage}, {"XPutImage", &xPutImage}, {"XClearArea", &xClearArea},
+	{"XCreateImage", &xCreateImage}, {"XPutImage", &xPutImage}, {"XCopyArea", &xCopyArea},
+	{"XClearArea", &xClearArea},
 }
 
 // bindGL binds EGL and the first GL library that loads; its error is why neither
@@ -436,11 +438,13 @@ func compile(kind uint32, src string) (uint32, error) {
 	return 0, fmt.Errorf("window: shader: %s", log)
 }
 
-// upload brings the texture to an RGBA frame whose pixel rows from up to to
-// changed, the whole frame where the size changed, which allocates it; false
-// when it took nothing
-func (g *gpu) upload(pix []byte, width, height, from, to int) bool {
-	if width == 0 || height == 0 || len(pix) < width*height*4 {
+// upload takes the rows the raster's last frame moved into the texture, which GL
+// cannot move in place, and each run it drew, or the whole frame where the size
+// changed, which allocates it; false when it took nothing
+func (g *gpu) upload(r *glyph.Raster) bool {
+	pix := r.Pix()
+	width, height := r.Bounds()
+	if len(pix) == 0 {
 		return false
 	}
 	if width != g.texW || height != g.texH {
@@ -448,12 +452,21 @@ func (g *gpu) upload(pix []byte, width, height, from, to int) bool {
 		glTexImage2D(glTexture2D, 0, glRGBA, int32(width), int32(height), 0, glRGBA, glUnsignedByte, unsafe.Pointer(&pix[0]))
 		return true
 	}
-	if from >= to {
-		return false
+	_, rh := r.Cell()
+	take := func(rows glyph.Rows) {
+		glTexSubImage2D(glTexture2D, 0, 0, int32(rows.First*rh), int32(width), int32((rows.Last-rows.First)*rh),
+			glRGBA, glUnsignedByte, unsafe.Pointer(&pix[rows.First*rh*width*4]))
 	}
-	glTexSubImage2D(glTexture2D, 0, 0, int32(from), int32(width), int32(to-from), glRGBA, glUnsignedByte,
-		unsafe.Pointer(&pix[from*width*4]))
-	return true
+	moved, drawn := r.Changed()
+	if moved.By != 0 {
+		take(moved.Rows)
+	}
+	for _, run := range drawn {
+		if run.First < moved.First || run.Last > moved.Last { // any other went with the rows moved
+			take(run)
+		}
+	}
+	return moved.By != 0 || len(drawn) > 0
 }
 
 // cell has the raster draw RGBA at the strike's own cell, tw by th texels, and
@@ -471,13 +484,10 @@ func (g *gpu) cell(r *glyph.Raster, cw, ch, tw, th int) {
 	glTexParameteri(glTexture2D, glTextureMag, filter)
 }
 
-// show takes the pixel rows of the cells the raster's last frame changed into the
-// texture, and draws it where that took any or the cell changed
+// show takes what the raster's last frame changed into the texture, and draws it
+// where that took any or the cell changed
 func (g *gpu) show(r *glyph.Raster, winW, winH int) {
-	pw, ph := r.Bounds()
-	first, last := r.Changed()
-	_, rh := r.Cell()
-	if g.upload(r.Pix(), pw, ph, first*rh, last*rh) || g.stale {
+	if g.upload(r) || g.stale {
 		g.draw(r, winW, winH)
 	}
 }

@@ -203,7 +203,7 @@ func TestAZoomAcrossAStrikeHandsTheDrawerItsTextureWithTheZoomedGrid(t *testing.
 	for i := range cells {
 		cells[i].Rune = rune('▖' + i) // quadrants: a glyph before them is blank in one strike alone
 	}
-	if a, b := glyph.NewTexture(small), glyph.NewTexture(face); a.Slot('▖') == b.Slot('▖') {
+	if a, b := glyph.NewTexture(small), glyph.NewTexture(face); a.Slot('▖', 0) == b.Slot('▖', 0) {
 		t.Fatal("the strikes name the cells' glyphs by the same slots, which tells no frame of one from the other's")
 	}
 	for _, raster := range []bool{false, true} {

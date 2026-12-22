@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Bake Hack into what package atlas embeds. `bake` renders the TrueType at each
-strike's cell size into the packed font file package glyph parses, and subsets it
-to a woff2 of the same code points; `dump` prints a font file as rows of `.` and
-`#`, the form a reviewer diffs. Needs Pillow, fontTools and brotli."""
+"""Bake Hack into what package atlas embeds. `bake` renders each of its TrueTypes
+at each strike's cell size into a packed font file package glyph parses, and subsets
+the regular to a woff2 of the same code points; `dump` prints a font file as rows of
+`.` and `#`, the form a reviewer diffs. Needs Pillow, fontTools and brotli."""
 
 from __future__ import annotations
 
@@ -21,8 +21,7 @@ from fontTools import subset
 from fontTools.ttLib import TTFont
 from PIL import Image, ImageDraw, ImageFont
 
-URL = "https://raw.githubusercontent.com/source-foundry/Hack/v3.003/build/ttf/Hack-Regular.ttf"
-SHA256 = "15f55cc0c85a2988d2b4b3a8cdb5d77fdfbaf319e1bb5309d725db9818fb7125"
+URL = "https://raw.githubusercontent.com/source-foundry/Hack/v3.003/build/ttf/"
 REPO = Path(__file__).resolve().parents[2]
 MAGIC = b"TGF1"
 
@@ -46,44 +45,66 @@ class Draw(NamedTuple):
 class Strike(NamedTuple):
     width: int
     height: int
-    text: Draw
+    text: float  # pixels an em, as Draw's size; a face says its threshold
     lines: Draw
     shift: tuple[int, int]  # how far BOX moves right and up, in the font's units
 
 
 # Smallest first, as the file orders them. Text takes the largest size at which no
-# glyph that fits its advance loses a pixel off the cell, and the threshold that
-# keeps the most strokes and counters. LINES take the size, threshold and shift
-# at which an arm meets its edge on the same rows in every glyph, a corner grows
-# no pixel, a double line keeps its gap and halves and quadrants tile.
+# glyph that fits its advance loses a pixel off the cell. LINES take the size,
+# threshold and shift at which an arm meets its edge on the same rows in every
+# glyph, a corner grows no pixel, a double line keeps its gap and halves and
+# quadrants tile.
 STRIKES = (
-    Strike(6, 12, Draw(10.4375, 80), Draw(10.75, 128), (16, -8)),
-    Strike(8, 16, Draw(13.75, 80), Draw(13.75, 138), (28, -34)),
-    Strike(12, 24, Draw(20, 96), Draw(20, 96), (26, 12)),
+    Strike(6, 12, 10.4375, Draw(10.75, 128), (16, -8)),
+    Strike(8, 16, 13.75, Draw(13.75, 138), (28, -34)),
+    Strike(12, 24, 20, Draw(20, 96), (26, 12)),
 )
 
 
-def verified(data: bytes, where: str) -> bytes:
-    """data when it is Hack 3.003's TTF; anything else stops the tool"""
+class Face(NamedTuple):
+    file: str  # what package atlas embeds
+    ttf: str  # its name in Hack 3.003
+    sha256: str
+    thresholds: tuple[int, int, int]  # text's, by strike
+
+
+# The regular first, whose thresholds keep the most strokes and counters. A bold's
+# keep them too, and at least a sixth more ink than the regular, or it reads as one
+FACES = (
+    Face("hack.bin", "Hack-Regular.ttf",
+         "15f55cc0c85a2988d2b4b3a8cdb5d77fdfbaf319e1bb5309d725db9818fb7125", (80, 80, 96)),
+    Face("hack-bold.bin", "Hack-Bold.ttf",
+         "5bbf531eff7f8a0c2559c9a0656718e2828a012a9b1f60b5f54006d59a4de8d4", (104, 120, 96)),
+    Face("hack-italic.bin", "Hack-Italic.ttf",
+         "096fb67a2b85f3c866e9cb3e965b27c2c10b977315f4d3d7f095674be35091c1", (96, 88, 96)),
+    Face("hack-bolditalic.bin", "Hack-BoldItalic.ttf",
+         "64f74a079700b7dfe128551a1e28875d5ba980971e55f5e0f0596e37bdc6a6bc", (96, 120, 104)),
+)
+
+
+def verified(data: bytes, face: Face, where: str) -> bytes:
+    """data when it is the face's TTF of Hack 3.003; anything else stops the tool"""
     got = hashlib.sha256(data).hexdigest()
-    if got != SHA256:
-        sys.exit(f"{where}: SHA-256 {got}, not {SHA256}")
+    if got != face.sha256:
+        sys.exit(f"{where}: SHA-256 {got}, not {face.sha256}")
     return data
 
 
-def source(font: str | None, cache: Path) -> bytes:
-    """The TTF: the file named, else the one the cache holds, downloaded once"""
-    if font:
-        return verified(Path(font).read_bytes(), font)
-    path = cache / "Hack-Regular.ttf"
+def source(face: Face, fonts: str | None, cache: Path) -> bytes:
+    """A face's TTF: from the directory named, else the cache, downloaded once"""
+    if fonts:
+        path = Path(fonts) / face.ttf
+        return verified(path.read_bytes(), face, str(path))
+    path = cache / face.ttf
     if REPO in path.resolve().parents:
-        sys.exit(f"{cache}: the TTF is not kept inside the repository")
+        sys.exit(f"{cache}: a TTF is not kept inside the repository")
     if not path.exists():
-        with urllib.request.urlopen(URL) as response:
-            data = verified(response.read(), URL)
+        with urllib.request.urlopen(URL + face.ttf) as response:
+            data = verified(response.read(), face, URL + face.ttf)
         cache.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
-    return verified(path.read_bytes(), str(path))
+    return verified(path.read_bytes(), face, str(path))
 
 
 def code_points(ttf: bytes) -> list[int]:
@@ -222,21 +243,48 @@ OWN = {
 }
 
 
-def pack(ttf: bytes, runes: list[int]) -> bytes:
+Glyphs = dict[int, list[bytes]]  # a code point's rows, a strike each
+
+
+def regular(ttf: bytes, runes: list[int], thresholds: tuple[int, int, int]) -> Glyphs:
+    """Every rune of the regular face, the tool's own among them"""
+    glyphs: Glyphs = {c: [] for c in runes}
+    for strike, threshold in zip(STRIKES, thresholds):
+        text, lines = face(ttf, strike.text), face(unhinted(ttf, strike.shift), strike.lines.size)
+        for c in runes:
+            if c in OWN:
+                rows = OWN[c](ttf, strike.width, strike.height)
+            elif c in LINES:
+                rows = render(lines, chr(c), strike.width, strike.height, strike.lines.threshold)
+            else:
+                rows = render(text, chr(c), strike.width, strike.height, threshold)
+            glyphs[c].append(rows)
+    return glyphs
+
+
+def styled(ttf: bytes, base: Glyphs, thresholds: tuple[int, int, int]) -> Glyphs:
+    """The runes a styled face has an outline of its own for, which by the regular's
+    thresholds comes out otherwise than base: a cell draws any other as the regular
+    has it, so a box, a braille pattern, an arrow and an icon are one in every style"""
+    fonts = [face(ttf, strike.text) for strike in STRIKES]
+
+    def rows(c: int, thresholds: tuple[int, int, int]) -> list[bytes]:
+        return [render(f, chr(c), s.width, s.height, t) for f, s, t in zip(fonts, STRIKES, thresholds)]
+
+    runes = [c for c in code_points(ttf) if c in base and c not in LINES and c not in OWN]
+    glyphs = {c: rows(c, thresholds) for c in runes if rows(c, FACES[0].thresholds) != base[c]}
+    return {c: drawn for c, drawn in glyphs.items() if drawn != base[c]}
+
+
+def pack(ttf: bytes, glyphs: Glyphs) -> bytes:
     """The font file of glyph's README: the face's name, the runes, then each strike"""
-    name = " ".join(filter(None, face(ttf, 20).getname())).encode()
+    name, runes = " ".join(filter(None, face(ttf, 20).getname())).encode(), sorted(glyphs)
     out = bytearray(MAGIC + struct.pack("<HHI", len(STRIKES), len(name), len(runes)))
     out += name + bytes(-len(name) % 4)
     out += struct.pack(f"<{len(runes)}I", *runes)
-    for strike in STRIKES:
-        text, lines = face(ttf, strike.text.size), face(unhinted(ttf, strike.shift), strike.lines.size)
+    for i, strike in enumerate(STRIKES):
         out += struct.pack("<HH", strike.width, strike.height)
-        for c in runes:
-            if c in OWN:
-                out += OWN[c](ttf, strike.width, strike.height)
-                continue
-            font, draw = (lines, strike.lines) if c in LINES else (text, strike.text)
-            out += render(font, chr(c), strike.width, strike.height, draw.threshold)
+        out += b"".join(glyphs[c][i] for c in runes)
     return bytes(out)
 
 
@@ -256,14 +304,22 @@ def web(ttf: bytes, runes: list[int]) -> bytes:
 
 
 def bake(args: argparse.Namespace) -> None:
-    ttf = source(args.font, Path(args.cache))
-    runes = code_points(ttf)
     out = Path(args.out)
-    drawn = sorted({*runes, *OWN})
-    for name, data in (("hack.bin", pack(ttf, drawn)), ("hack.woff2", web(ttf, runes))):
+
+    def write(name: str, data: bytes, glyphs: int) -> None:
         (out / name).write_bytes(data)
-        print(f"{out / name}: {len(data)} bytes")
-    print(f"{len(drawn)} glyphs at " + " ".join(f"{s.width}x{s.height}" for s in STRIKES))
+        print(f"{out / name}: {glyphs} glyphs, {len(data)} bytes")
+
+    first, *others = FACES
+    ttf = source(first, args.fonts, Path(args.cache))
+    runes = code_points(ttf)
+    base = regular(ttf, sorted({*runes, *OWN}), first.thresholds)
+    write(first.file, pack(ttf, base), len(base))
+    write("hack.woff2", web(ttf, runes), len(runes))
+    for f in others:
+        ttf = source(f, args.fonts, Path(args.cache))
+        glyphs = styled(ttf, base, f.thresholds)
+        write(f.file, pack(ttf, glyphs), len(glyphs))
 
 
 def dump(args: argparse.Namespace) -> None:
@@ -302,9 +358,9 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     commands = ap.add_subparsers(required=True)
     cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "font-atlas"
-    b = commands.add_parser("bake", help="write hack.bin and hack.woff2")
-    b.add_argument("--font", help=f"Hack-Regular.ttf of 3.003; without it, fetched to the cache from {URL}")
-    b.add_argument("--cache", default=cache, help="where a fetched TTF is kept (default %(default)s)")
+    b = commands.add_parser("bake", help="write hack.woff2 and a .bin a face")
+    b.add_argument("--fonts", help=f"the directory of Hack 3.003's TTFs; without it, fetched to the cache from {URL}")
+    b.add_argument("--cache", default=cache, help="where fetched TTFs are kept (default %(default)s)")
     b.add_argument("--out", default=REPO / "atlas", help="the directory written to (default %(default)s)")
     b.set_defaults(run=bake)
     d = commands.add_parser("dump", help="print a font file, a glyph at each strike side by side")

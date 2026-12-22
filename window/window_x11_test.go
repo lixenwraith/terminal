@@ -6,8 +6,8 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/binary"
+	"image"
 	"math/bits"
-	"math/rand/v2"
 	"os"
 	"os/exec"
 	"runtime"
@@ -19,7 +19,6 @@ import (
 	"unsafe"
 
 	"github.com/ebitengine/purego"
-	"github.com/lixenwraith/color"
 	"github.com/lixenwraith/terminal"
 	"github.com/lixenwraith/terminal/atlas"
 	"github.com/lixenwraith/terminal/glyph"
@@ -596,13 +595,94 @@ func TestTheServerCopiesTheFramesWhereGLRunsOnTheCPUOrNotAtAll(t *testing.T) {
 	}
 }
 
-// TestTheWindowShowsTheRastersPixels: whatever rows a frame changed, none, one,
-// some or all, the window shows the frame glyph.Raster draws, pixel for pixel, by
-// GL or by the X server's copy, having taken the rows that changed alone; the copy
+// TestTheWindowShowsTheRastersPixels: whatever a frame changed, no row, one, some,
+// all, or rows that moved, the window shows the frame glyph.Raster draws, pixel for
+// pixel, by GL or by the X server's copy, having taken what changed alone; the copy
 // leaves black what a frame a zoom shrank leaves of the window, and follows a new
 // raster
 func TestTheWindowShowsTheRastersPixels(t *testing.T) {
 	xvfb(t)
+	for _, with := range presenters {
+		t.Run(with, func(t *testing.T) {
+			runtime.LockOSThread() // a subtest's goroutine is its own, and so is GL's thread
+			defer runtime.UnlockOSThread()
+			cfg := Config{Title: "test", Font: atlas.Hack(), Cols: 8, Rows: 9, Zoom: glyph.Zoom{Least: 4, Most: 40, Step: 0.5}}
+			w, err := openWith(cfg, with)
+			if err != nil {
+				t.Skip(err)
+			}
+			defer w.release()
+			p, scrolled := newPlayer(cfg), 0
+			show := func(k int) {
+				t.Helper()
+				w.Flush(p.cells, cfg.Cols, cfg.Rows)
+				w.present()
+				holds(t, w, p.cells, cfg.Cols, cfg.Rows, k, image.Rectangle{})
+			}
+			for k := range 24 {
+				p.step(k)
+				show(k)
+				if moved, _ := w.raster.Changed(); moved.By != 0 {
+					scrolled++
+				}
+			}
+			if scrolled != 8 {
+				t.Errorf("%d frames moved rows, want the 8 that a step moved them in", scrolled)
+			}
+			if with == "gl" { // which filters a zoomed cell the raster draws at the strike's
+				return
+			}
+			w.zoom(1 / zoomStep)
+			holds(t, w, p.cells, cfg.Cols, cfg.Rows, 24, image.Rectangle{})
+			p.step(1)
+			show(25)
+			w.raster = glyph.NewRaster(w.atlas) // as a zoom to another strike at the same cell
+			w.recell()
+			p.step(1)
+			show(26)
+		})
+	}
+}
+
+// TestRowsMovedFromUnderAnotherWindowAreDrawn: rows the X server moves from where
+// another window covers this one have no pixels to bring: the window hears of them
+// before its next frame and draws them
+func TestRowsMovedFromUnderAnotherWindowAreDrawn(t *testing.T) {
+	xvfb(t)
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	cfg := Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 12}
+	w, err := openWith(cfg, "ximage")
+	if err != nil {
+		t.Skip(err)
+	}
+	defer w.release()
+	p := newPlayer(cfg)
+	w.Flush(p.cells, cfg.Cols, cfg.Rows)
+	w.present()
+	over := image.Rect(10*w.cw, 6*w.ch, 20*w.cw, 9*w.ch)
+	cover := xCreateSimpleWindow(w.dpy, xRootWindow(w.dpy, xDefaultScreen(w.dpy)), int32(over.Min.X), int32(over.Min.Y),
+		uint32(over.Dx()), uint32(over.Dy()), 0, 0, 0xffffff)
+	defer xDestroyWindow(w.dpy, cover)
+	xMapWindow(w.dpy, cover)
+	xSync(w.dpy, 0)
+	w.pump()
+	for k := range 4 {
+		p.step(4)
+		w.Flush(p.cells, cfg.Cols, cfg.Rows)
+		w.present()
+		if moved, _ := w.raster.Changed(); moved.By != 1 {
+			t.Fatalf("frame %d moved %v, want its rows up by one", k, moved)
+		}
+		w.pump()
+		holds(t, w, p.cells, cfg.Cols, cfg.Rows, k, over)
+	}
+}
+
+// shown is the window's pixels as the server holds them, R, G and B, a swap of
+// GL's waited on
+func shown(t *testing.T, w *Window) (rgb []byte) {
+	t.Helper()
 	lib, err := purego.Dlopen(libX11, purego.RTLD_NOW|purego.RTLD_GLOBAL)
 	if err != nil {
 		t.Skip(err)
@@ -611,107 +691,51 @@ func TestTheWindowShowsTheRastersPixels(t *testing.T) {
 	var xDestroyImage func(img *xImage) int32
 	purego.RegisterLibFunc(&xGetImage, lib, "XGetImage")
 	purego.RegisterLibFunc(&xDestroyImage, lib, "XDestroyImage")
-	// shown is the window's pixels as the server holds them, R, G and B, a swap of
-	// GL's waited on
-	shown := func(t *testing.T, w *Window) (rgb []byte) {
-		if _, ok := w.presenter.(*gpu); ok {
-			glFinish()
-			xSync(w.dpy, 0)
-		}
-		img := xGetImage(w.dpy, w.win, 0, 0, uint32(w.winW), uint32(w.winH), ^uint64(0), zPixmap)
-		if img == nil {
-			t.Fatal("the window's pixels cannot be read")
-		}
-		defer xDestroyImage(img)
-		v := xDefaultVisual(w.dpy, xDefaultScreen(w.dpy))
-		got := unsafe.Slice(img.data, int(img.bytesPerLine)*w.winH)
-		for y := range w.winH {
-			for x := range w.winW {
-				p := binary.LittleEndian.Uint32(got[y*int(img.bytesPerLine)+x*4:])
-				if img.byteOrder != lsbFirst {
-					p = bits.ReverseBytes32(p)
-				}
-				for _, m := range []uint64{v.red, v.green, v.blue} {
-					rgb = append(rgb, byte(uint64(p)&m>>bits.TrailingZeros64(m)))
-				}
-			}
-		}
-		return rgb
+	if _, ok := w.presenter.(*gpu); ok {
+		glFinish()
+		xSync(w.dpy, 0)
 	}
-	// holds compares what the window shows with what an RGBA raster draws of frame
-	// at the window's cell, centered, and black around it
-	holds := func(t *testing.T, w *Window, frame []terminal.Cell, cols, rows, k int) {
-		t.Helper()
-		ref := glyph.NewRaster(w.atlas)
-		ref.SetCell(w.cw, w.ch)
-		ref.Flush(frame, cols, rows)
-		pw, ph := ref.Bounds()
-		fx, fy := (w.winW-pw)/2, (w.winH-ph)/2
-		got := shown(t, w)
-		for y := range w.winH {
-			for x := range w.winW {
-				want := []byte{0, 0, 0}
-				if x >= fx && x < fx+pw && y >= fy && y < fy+ph {
-					want = ref.Pix()[((y-fy)*pw+x-fx)*4:][:3]
-				}
-				if at := (y*w.winW + x) * 3; !bytes.Equal(got[at:at+3], want) {
-					t.Fatalf("frame %d: pixel %d,%d is %v, want %v", k, x, y, got[at:at+3], want)
-				}
+	img := xGetImage(w.dpy, w.win, 0, 0, uint32(w.winW), uint32(w.winH), ^uint64(0), zPixmap)
+	if img == nil {
+		t.Fatal("the window's pixels cannot be read")
+	}
+	defer xDestroyImage(img)
+	v := xDefaultVisual(w.dpy, xDefaultScreen(w.dpy))
+	got := unsafe.Slice(img.data, int(img.bytesPerLine)*w.winH)
+	for y := range w.winH {
+		for x := range w.winW {
+			p := binary.LittleEndian.Uint32(got[y*int(img.bytesPerLine)+x*4:])
+			if img.byteOrder != lsbFirst {
+				p = bits.ReverseBytes32(p)
+			}
+			for _, m := range []uint64{v.red, v.green, v.blue} {
+				rgb = append(rgb, byte(uint64(p)&m>>bits.TrailingZeros64(m)))
 			}
 		}
 	}
-	for _, with := range presenters {
-		t.Run(with, func(t *testing.T) {
-			runtime.LockOSThread() // a subtest's goroutine is its own, and so is GL's thread
-			defer runtime.UnlockOSThread()
-			cfg := Config{Title: "test", Font: atlas.Hack(), Cols: 8, Rows: 6, Zoom: glyph.Zoom{Least: 4, Most: 40, Step: 0.5}}
-			w, err := openWith(cfg, with)
-			if err != nil {
-				t.Skip(err)
+	return rgb
+}
+
+// holds compares what the window shows, but for what over covers, with what an RGBA
+// raster draws of frame at the window's cell, centered, and black around it
+func holds(t *testing.T, w *Window, frame []terminal.Cell, cols, rows, k int, over image.Rectangle) {
+	t.Helper()
+	ref := glyph.NewRaster(w.atlas)
+	ref.SetCell(w.cw, w.ch)
+	ref.Flush(frame, cols, rows)
+	pw, ph := ref.Bounds()
+	fx, fy := (w.winW-pw)/2, (w.winH-ph)/2
+	got := shown(t, w)
+	for y := range w.winH {
+		for x := range w.winW {
+			want := []byte{0, 0, 0}
+			if x >= fx && x < fx+pw && y >= fy && y < fy+ph {
+				want = ref.Pix()[((y-fy)*pw+x-fx)*4:][:3]
 			}
-			defer w.release()
-			rng := rand.New(rand.NewPCG(1, 2))
-			frame := make([]terminal.Cell, cfg.Cols*cfg.Rows)
-			paint := func(i int) {
-				frame[i] = terminal.Cell{Rune: 'a' + rng.Int32N(26), Fg: color.RGB{R: uint8(rng.Uint32()), G: 200},
-					Bg: color.RGB{B: uint8(rng.Uint32())}}
+			if at := (y*w.winW + x) * 3; !bytes.Equal(got[at:at+3], want) && !image.Pt(x, y).In(over) {
+				t.Fatalf("frame %d: pixel %d,%d is %v, want %v", k, x, y, got[at:at+3], want)
 			}
-			for i := range frame {
-				paint(i)
-			}
-			for k := range 24 {
-				switch k % 4 {
-				case 1:
-					paint(rng.IntN(len(frame)))
-				case 2:
-					for range 3 {
-						paint(rng.IntN(len(frame)))
-					}
-				case 3:
-					for i := range frame {
-						paint(i)
-					}
-				}
-				w.Flush(frame, cfg.Cols, cfg.Rows)
-				w.present()
-				holds(t, w, frame, cfg.Cols, cfg.Rows, k)
-			}
-			if with == "gl" { // which filters a zoomed cell the raster draws at the strike's
-				return
-			}
-			w.zoom(1 / zoomStep)
-			holds(t, w, frame, cfg.Cols, cfg.Rows, 24)
-			paint(len(frame) / 2)
-			w.Flush(frame, cfg.Cols, cfg.Rows)
-			w.present()
-			holds(t, w, frame, cfg.Cols, cfg.Rows, 25)
-			w.raster = glyph.NewRaster(w.atlas) // as a zoom to another strike at the same cell
-			w.recell()
-			paint(0)
-			w.Flush(frame, cfg.Cols, cfg.Rows)
-			w.present()
-			holds(t, w, frame, cfg.Cols, cfg.Rows, 26)
-		})
+		}
 	}
 }
 

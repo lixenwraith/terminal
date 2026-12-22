@@ -6,7 +6,8 @@
     'use strict';
 
     // A word ends at a space, a bracket, a quote or punctuation, and at a line or
-    // block glyph (U+2500 to U+259F), which a TUI borders its panes with
+    // block glyph (U+2500 to U+259F), which a TUI borders its panes with; a wide
+    // rune's second cell, which has no text, ends none
     const SEPARATORS = ' ()[]{}<>\'"`,;:|';
     const MODIFIER = /^(Shift|Control|Alt|AltGraph|Meta|OS|CapsLock|NumLock|ScrollLock|Fn)$/;
     const CLICK_MS = 500;   // the most from one click to the next of a double or triple
@@ -14,7 +15,7 @@
 
     function separates(ch) {
         const c = ch.codePointAt(0);
-        return SEPARATORS.includes(ch) || c >= 0x2500 && c <= 0x259f;
+        return ch !== '' && SEPARATORS.includes(ch) || c >= 0x2500 && c <= 0x259f;
     }
 
     // TerminalExtra is the add-on for open's extend; options.select sets the selection

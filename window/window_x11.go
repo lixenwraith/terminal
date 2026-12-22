@@ -56,6 +56,7 @@ const (
 	xFocusIn          = 9
 	xFocusOut         = 10
 	xExpose           = 12
+	xGraphicsExpose   = 13
 	xMapNotify        = 19
 	xConfigureNotify  = 22
 	xPropertyNotify   = 28
@@ -257,8 +258,8 @@ func (w *Window) watch(fd int, wake chan<- struct{}) {
 	}
 }
 
-// present draws the newest frame posted: the pixel rows of the cells it changed
-// are shown, and a frame that changed none, at the cell drawn last, is not drawn
+// present draws the newest frame posted: the rows it moved are moved and those it
+// drew shown, and a frame that changed none, at the cell drawn last, is not drawn
 // again
 func (w *Window) present() {
 	w.rasterize()
@@ -354,7 +355,7 @@ func (w *Window) handle(ev *xEvent) bool {
 		if m, ok := w.mouseEvent(ev); ok {
 			return w.post(m)
 		}
-	case xExpose:
+	case xExpose, xGraphicsExpose: // uncovered, or moved from where it was covered
 		if ev.int32At(56) == 0 { // the last of a run
 			w.draw()
 		}

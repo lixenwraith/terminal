@@ -3,7 +3,7 @@
 // Package window is a desktop window as a terminal.Host, drawn by glyph.Raster. On
 // X11, under Linux and FreeBSD, Xlib opens it and EGL shows each frame as a texture
 // through GLES 2 or desktop OpenGL, or the server copies the rows a frame changed
-// where GL draws on the CPU or loads not at all; on Windows GDI shows it. Neither
+// where GL draws on the CPU or loads not at all; on Windows GDI copies them. Neither
 // needs cgo. Ctrl with =, - or the wheel zooms in Config.Zoom; Ctrl with 0 undoes it.
 package window
 

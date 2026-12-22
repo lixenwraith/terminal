@@ -40,11 +40,11 @@
     }
 
     // === The screen ===
-    /* One WebGL quad over the frame. A fragment finds its cell in two data textures,
-       the cell's colors and glyph slot, and mixes the colors by the glyph's mask,
-       rasterized at the cell's device size, so every glyph is drawn pixel for pixel
-       at any zoom. A frame arrives as the cells changed since the last one
-       (terminal.RuneFrame): index, rune, foreground, background. */
+    /* One WebGL quad over the frame. A fragment finds its cell in three data textures,
+       the cell's colors, glyph slot and lines, and mixes the colors by their masks,
+       rasterized at the cell's device size, so each is drawn pixel for pixel at any
+       zoom. A frame is the cells changed since the last (terminal.RuneFrame): index,
+       rune, foreground and background, each color under a byte of the attributes. */
     const VERTEX = `
 attribute vec2 a_pos;
 uniform vec4 u_quad;
@@ -61,11 +61,15 @@ precision mediump float;
 #endif
 uniform sampler2D u_fg;
 uniform sampler2D u_bg;
+uniform sampler2D u_lines;
 uniform sampler2D u_mask;
 uniform vec2 u_grid;
 uniform vec4 u_src;
 uniform vec2 u_slots;
 varying vec2 v_uv;
+float mask(float slot, vec2 at) {
+    return texture2D(u_mask, (vec2(mod(slot, u_slots.x), floor(slot / u_slots.x)) + at) / u_slots).a;
+}
 void main() {
     vec2 pos = u_src.xy + v_uv * u_src.zw;
     vec2 cuv = (floor(pos) + 0.5) / u_grid;
@@ -75,38 +79,55 @@ void main() {
     float m = 0.0;
     if (slot >= 0.0) {
         if (slot >= u_slots.x * u_slots.y) slot = 0.0;
-        vec2 at = vec2(mod(slot, u_slots.x), floor(slot / u_slots.x));
-        m = texture2D(u_mask, (at + fract(pos)) / u_slots).a;
+        m = mask(slot, fract(pos));
     }
+    float lines = floor(texture2D(u_lines, cuv).a * 255.0 + 0.5);
+    if (lines >= 8.0) m = max(m, mask(5.0, fract(pos)));
+    if (mod(lines, 8.0) > 0.0) m = max(m, mask(mod(lines, 8.0), fract(pos)));
     gl_FragColor = vec4(mix(bg.rgb, fg.rgb, m), 1.0);
 }`;
 
     /* The glyphs are the page's: a rune takes the next slot in the first frame that
-       brings it, and both drawers read its mask from one canvas of slots. Slot 0 is
-       U+FFFD, which a rune the mask has no room for draws as; a blank has no slot.
-       A cell keeps its slot and 1 in two bytes, hence SLOTS_MOST. */
+       brings it in a style, and both drawers read its mask from one canvas of slots.
+       Slot 0 is U+FFFD, which a rune the mask has no room for draws as; a blank has
+       none. A cell keeps its slot and 1 in two bytes, hence SLOTS_MOST. */
     const SLOTS_MOST = 0xfffe;
+    // Slots 1 to LINES are an underline single, double, curly and dotted, and a
+    // strikethrough. A cell keeps its underline's in a byte, and STRUCK
+    const LINES = 5, STRUCK = 8;
+    // A record's attributes, as Go's Attr has them
+    const BOLD = 1, ITALIC = 4, UNDERLINE = 8, STRIKETHROUGH = 0x400, SHAPE = 11, WIDE = 0x2000, SPACER = 0x4000;
+    // A glyph's key is its code point and STYLE times what it is drawn in: 1 bold,
+    // 2 italic, and of a wide rune's two cells 4 the left and 8 the right
+    const STYLE = 0x200000;
     const MASK_MOST = 4096;   // px a side of the mask: what every browser's 2D canvas holds
     const glyphs = {
-        slots: new Map([[0xfffd, 0]]),   // code point to slot
-        runes: ['\ufffd'],              // by slot
+        slots: new Map([[0xfffd, 0]]),   // key to slot
+        keys: [0xfffd, 0, 0, 0, 0, 0],   // by slot, none for a line
         canvas: document.createElement('canvas'),
         cols: 1, rows: 0,                // the mask's slots a row, and its rows
-        drawn: 0,                        // the runes it holds
+        drawn: 0,                        // the slots it holds
         limit: MASK_MOST,                // px a side: a GPU's texture limit, where lower
     };
 
-    // slotOf is a rune's slot, taken the first time it is asked for; -1 for a blank
-    function slotOf(rune) {
+    // slotOf is a glyph's slot, taken the first time it is asked for; -1 for a blank
+    function slotOf(rune, attrs) {
         if (rune === 0 || rune === 32) return -1;
-        let slot = glyphs.slots.get(rune);
+        const key = rune + STYLE * (attrs & BOLD | (attrs & ITALIC) >> 1 | (attrs & (WIDE | SPACER)) >> 11);
+        let slot = glyphs.slots.get(key);
         if (slot === undefined) {
-            if (glyphs.runes.length >= SLOTS_MOST || rune > 0x10ffff) return 0;
-            slot = glyphs.runes.length;
-            glyphs.slots.set(rune, slot);
-            glyphs.runes.push(String.fromCodePoint(rune));
+            if (glyphs.keys.length >= SLOTS_MOST || rune > 0x10ffff) return 0;
+            slot = glyphs.keys.length;
+            glyphs.slots.set(key, slot);
+            glyphs.keys.push(key);
         }
         return slot;
+    }
+
+    // textOf is the character a slot draws, a wide rune's in its left cell alone
+    function textOf(slot) {
+        const key = glyphs.keys[slot];
+        return key >= 8 * STYLE ? '' : String.fromCodePoint(key % STYLE);
     }
 
     /* rasterizeMask draws the glyphs the mask lacks, white on transparent, at the
@@ -115,7 +136,7 @@ void main() {
        that fit the limit, a power of two, which a shader divides by exactly; the
        rows grow to that limit too, and a slot past them draws as slot 0. */
     function rasterizeMask(cw, ch, all) {
-        const n = glyphs.runes.length, c = glyphs.canvas;
+        const n = glyphs.keys.length, c = glyphs.canvas;
         let slotCols = 1;
         while (slotCols * 2 * cw <= glyphs.limit) slotCols *= 2;
         const slotRows = Math.min(Math.max(1, Math.floor(glyphs.limit / ch)), Math.ceil(n / slotCols));
@@ -137,10 +158,11 @@ void main() {
 
     /* drawGlyphs draws slots from to to: the font sized so its advance is the cell's
        width, then stretched to the cell's height, so box-drawing glyphs meet their
-       neighbors both ways; a glyph wider than its cell is clipped to it. Slot i is
-       at column i % glyphs.cols. */
+       neighbors both ways; a glyph is centered in its cell, or its two, and clipped to
+       the slot's. A font with no bold or italic has the browser make them. Slot i is at
+       column i % glyphs.cols. */
     function drawGlyphs(ctx, cw, ch, from, to) {
-        const runes = glyphs.runes, slotCols = glyphs.cols;
+        const slotCols = glyphs.cols;
         ctx.font = ch + 'px ' + font;
         let m = ctx.measureText('M');
         const size = Math.max(1, ch * cw / (m.width || ch));
@@ -151,16 +173,73 @@ void main() {
         const sy = ch / (asc + desc);
         ctx.fillStyle = '#fff';
         ctx.textBaseline = 'alphabetic';
+        let set = 0;   // the style the font is set to
         for (let i = from; i < to; i++) {
             const x = (i % slotCols) * cw, y = Math.floor(i / slotCols) * ch;
+            if (i > 0 && i <= LINES) {
+                for (const [bx, by, w, h] of lineBars(i - 1, cw, ch)) ctx.fillRect(x + bx, y + by, w, h);
+                continue;
+            }
+            const style = Math.floor(glyphs.keys[i] / STYLE), text = String.fromCodePoint(glyphs.keys[i] % STYLE);
+            if ((style & 3) !== set) {
+                set = style & 3;
+                ctx.font = (set & 2 ? 'italic ' : '') + (set & 1 ? 'bold ' : '') + size + 'px ' + font;
+            }
+            const box = style >= 4 ? 2 * cw : cw;
             ctx.save();
             ctx.beginPath();
             ctx.rect(x, y, cw, ch);
             ctx.clip();
             ctx.setTransform(1, 0, 0, sy, 0, 0);
-            ctx.fillText(runes[i], x + (cw - ctx.measureText(runes[i]).width) / 2, y / sy + asc);
+            ctx.fillText(text, x - (style >= 8 ? cw : 0) + (box - ctx.measureText(text).width) / 2, y / sy + asc);
             ctx.restore();
+            if (EMOJI.test(text)) shade(ctx, x, y, cw, ch);
         }
+    }
+
+    /* shade makes a mask of the colors an emoji is drawn in, a pixel covered as far as
+       it is bright: a cell has one color, and by its outline a face is a disc. */
+    const EMOJI = /\p{Emoji_Presentation}/u;
+    function shade(ctx, x, y, cw, ch) {
+        const image = ctx.getImageData(x, y, cw, ch), px = image.data;
+        for (let i = 0; i < px.length; i += 4) {
+            px[i + 3] = px[i + 3] * (px[i] * 77 + px[i + 1] * 151 + px[i + 2] * 28) / 65280;
+            px[i] = px[i + 1] = px[i + 2] = 255;
+        }
+        ctx.putImageData(image, x, y);
+    }
+
+    /* lineBars is a line in a cell of cw by ch pixels as [x, y, w, h] each, on the
+       pixels glyph's raster has it on (glyph/README.md): an underline single, double,
+       curly or dotted, or a strikethrough. */
+    function lineBars(kind, cw, ch) {
+        const thick = Math.max(1, ch + 8 >> 4), under = Math.max(2, Math.floor(ch / 5));
+        const thin = Math.max(1, Math.floor(under / 3)), y = ch - under + (under - thick + 1 >> 1);
+        const bars = [];
+        const add = function(x, y, w, h) {
+            const top = Math.max(y, 0), foot = Math.min(y + h, ch);
+            if (top < foot) bars.push([x, top, w, foot - top]);
+        };
+        if (kind === 0) {
+            add(0, y, cw, thick);
+        } else if (kind === 1) {
+            const top = ch - Math.max(under, 3 * thin);
+            add(0, top, cw, thin);
+            add(0, top + 2 * thin, cw, thin);
+        } else if (kind === 2) {
+            const rise = Math.max(Math.min(under - thin, cw * thin >> 2), 1), whole = cw * cw;
+            for (let x = 0; x < cw; x++) {
+                const off = Math.abs(2 * x + 1 - cw);
+                const fall = 2 * off > cw ? 2 * (cw - off) * (cw - off) : whole - 2 * off * off;
+                add(x, ch - under + Math.floor((2 * rise * fall + whole) / (2 * whole)), 1, thin);
+            }
+        } else if (kind === 3) {
+            const n = Math.max(1, Math.floor(cw / (2 * thick)));
+            for (let i = 0; i < n; i++) add(Math.floor(i * cw / n), y, Math.min(thick, cw), thick);
+        } else {
+            add(0, Math.floor(ch * 11 / 10) - thick >> 1, cw, thick);
+        }
+        return bars;
     }
 
     // applyFrame takes a frame into a drawer's cell arrays: the cells changed since
@@ -173,11 +252,14 @@ void main() {
             d.rows = rows;
             d.fg = new Uint8Array(cols * rows * 4);
             d.bg = new Uint8Array(cols * rows * 4);
+            d.lines = new Uint8Array(cols * rows);
             d.resized();
         }
         const fg = d.fg, bg = d.bg, changed = new Uint32Array(n);
         for (let i = 0, at = 3; i < n; i++, at += 4) {
-            const idx = w[at], o = idx * 4, slot = slotOf(w[at + 1]) + 1, f = w[at + 2], b = w[at + 3];
+            const idx = w[at], o = idx * 4, f = w[at + 2], b = w[at + 3], attrs = f >>> 24 | b >>> 24 << 8;
+            const slot = slotOf(w[at + 1], attrs) + 1;
+            d.lines[idx] = (attrs & UNDERLINE ? 1 + (attrs >> SHAPE & 3) : 0) | (attrs & STRIKETHROUGH ? STRUCK : 0);
             fg[o] = f >>> 16 & 255; fg[o + 1] = f >>> 8 & 255; fg[o + 2] = f & 255; fg[o + 3] = slot & 255;
             bg[o] = b >>> 16 & 255; bg[o + 1] = b >>> 8 & 255; bg[o + 2] = b & 255; bg[o + 3] = slot >>> 8 & 255;
             changed[i] = idx;
@@ -225,6 +307,7 @@ void main() {
         this.cw = 0; this.ch = 0;       // a cell in device pixels
         this.cols = 0; this.rows = 0;   // the frame held
         this.fg = null; this.bg = null; // its cells: RGB and a byte of the slot each
+        this.lines = null;              // and the lines over them
         this.dirty = false;
         this.lost = false;
         canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); this.lost = true; });
@@ -262,11 +345,12 @@ void main() {
         gl.enableVertexAttribArray(pos);
         gl.vertexAttribPointer(pos, 2, gl.FLOAT, false, 0, 0);
         this.u = {};
-        for (const name of ['u_quad', 'u_grid', 'u_src', 'u_slots', 'u_fg', 'u_bg', 'u_mask']) {
+        for (const name of ['u_quad', 'u_grid', 'u_src', 'u_slots', 'u_fg', 'u_bg', 'u_mask', 'u_lines']) {
             this.u[name] = gl.getUniformLocation(program, name);
         }
         this.tex = {};
-        [['u_fg', 0], ['u_bg', 1], ['u_mask', 2]].forEach(([name, unit]) => {
+        gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);   // a row of lines is as many bytes as cells
+        [['u_fg', 0], ['u_bg', 1], ['u_mask', 2], ['u_lines', 3]].forEach(([name, unit]) => {
             const t = gl.createTexture();
             gl.activeTexture(gl.TEXTURE0 + unit);
             gl.bindTexture(gl.TEXTURE_2D, t);
@@ -319,6 +403,9 @@ void main() {
             gl.activeTexture(gl.TEXTURE1);
             gl.bindTexture(gl.TEXTURE_2D, this.tex.u_bg);
             gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, this.cols, this.rows, 0, gl.RGBA, gl.UNSIGNED_BYTE, this.bg);
+            gl.activeTexture(gl.TEXTURE3);
+            gl.bindTexture(gl.TEXTURE_2D, this.tex.u_lines);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.ALPHA, this.cols, this.rows, 0, gl.ALPHA, gl.UNSIGNED_BYTE, this.lines);
             gl.uniform2f(this.u.u_grid, this.cols, this.rows);
             this.dirty = false;
         }
@@ -335,15 +422,15 @@ void main() {
     };
 
     /* Painter is the screen without WebGL: each changed cell's background and then
-       its glyph, cut from the mask and tinted through a scratch cell, painted into a
-       picture the frame's size that is then drawn on the canvas. Slower on a large
-       grid, which the page says once at the start. */
+       its glyph and its lines, cut from the mask and tinted through a scratch cell,
+       painted into a picture the frame's size that is then drawn on the canvas. Slower
+       on a large grid, which the page says once at the start. */
     function Painter(canvas) {
         this.ctx = canvas.getContext('2d', { alpha: false });
         if (!this.ctx) throw new Error('Canvas 2D is unavailable');
         this.cw = 0; this.ch = 0;
         this.cols = 0; this.rows = 0;
-        this.fg = null; this.bg = null;
+        this.fg = null; this.bg = null; this.lines = null;
         this.masked = false;
         this.lost = false;
         this.picture = document.createElement('canvas');
@@ -381,21 +468,27 @@ void main() {
     };
 
     Painter.prototype.paint = function(i) {
-        const fg = this.fg, bg = this.bg, o = i * 4, cw = this.cw, ch = this.ch;
+        const fg = this.fg, bg = this.bg, o = i * 4, cw = this.cw, ch = this.ch, lines = this.lines[i];
         const x = (i % this.cols) * cw, y = Math.floor(i / this.cols) * ch;
         const pic = this.pic;
         pic.fillStyle = 'rgb(' + bg[o] + ',' + bg[o + 1] + ',' + bg[o + 2] + ')';
         pic.fillRect(x, y, cw, ch);
-        let slot = fg[o + 3] + bg[o + 3] * 256 - 1;
-        if (slot < 0) return;
+        const slot = fg[o + 3] + bg[o + 3] * 256 - 1;
+        if (slot >= 0) this.tint(slot, o, x, y);
+        if (lines & STRUCK) this.tint(LINES, o, x, y);
+        if (lines & STRUCK - 1) this.tint(lines & STRUCK - 1, o, x, y);
+    };
+
+    // tint paints a slot of the mask at x, y in the foreground of the cell at o
+    Painter.prototype.tint = function(slot, o, x, y) {
         if (slot >= glyphs.cols * glyphs.rows) slot = 0;
-        const sc = this.sc;
+        const sc = this.sc, fg = this.fg, cw = this.cw, ch = this.ch;
         sc.globalCompositeOperation = 'copy';
         sc.drawImage(glyphs.canvas, (slot % glyphs.cols) * cw, Math.floor(slot / glyphs.cols) * ch, cw, ch, 0, 0, cw, ch);
         sc.globalCompositeOperation = 'source-in';
         sc.fillStyle = 'rgb(' + fg[o] + ',' + fg[o + 1] + ',' + fg[o + 2] + ')';
         sc.fillRect(0, 0, cw, ch);
-        pic.drawImage(this.scratch, x, y);
+        this.pic.drawImage(this.scratch, x, y);
     };
 
     Painter.prototype.frame = function() { return frameOf(this); };
@@ -1108,10 +1201,10 @@ void main() {
                 const dpr = window.devicePixelRatio || 1, [ox, oy] = drawer.origin();
                 return { cols: drawer.cols, rows: drawer.rows, x: ox / dpr, y: oy / dpr, w: drawer.cw / dpr, h: drawer.ch / dpr };
             },
-            // the character cell i draws, a space for a blank
+            // the character cell i draws, a space for a blank, none for a wide one's second
             text: function(i) {
                 const slot = drawer.fg[i * 4 + 3] + drawer.bg[i * 4 + 3] * 256 - 1;
-                return slot < 0 ? ' ' : glyphs.runes[slot];
+                return slot < 0 ? ' ' : textOf(slot);
             },
         };
     }

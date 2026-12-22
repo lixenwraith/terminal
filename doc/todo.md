@@ -15,7 +15,8 @@ Each host that draws was run without its real hardware:
 
 - The page: headless Chromium, and Firefox on Xvfb, its WebGL Mesa's software
   GL, a context lost and restored (`WEBGL_lose_context`); `extra.js` headless in
-  both. Not run: Safari, iOS (the 4096 px a canvas holds, which `MASK_MOST`
+  both; its styles and wide runes in Chromium. Not run: Safari and Firefox making a
+  bold and an italic of one face, iOS (the 4096 px a canvas holds, which `MASK_MOST`
   rests on, is from memory), a real soft keyboard, a real pinch, an input
   method's composition, a GPU that holds textures under 4096 px or has no
   `highp` in a fragment shader, and the menu `extra.js` opens as a browser shows
@@ -26,8 +27,9 @@ Each host that draws was run without its real hardware:
   the server's copy under openbox and over `ssh -X` on one machine. Not run: a
   GPU, a vendor's `libOpenGL.so.0`, FreeBSD, `ssh -X` over a real link, a server
   of the other byte order, a visual with red in the low byte.
-- The Android view: its tests. A strike swap under a drawer's own thread needs an
-  app on a device.
+- The Android view: its tests, and a Go drawer over its texture. A strike swap
+  under a drawer's own thread, and the styles as a Java one paints them, need an app
+  on a device.
 - The page run by its own script (`program`, `web/frame.js`): under Node alone,
   against a canvas that records its calls. Not run: a browser.
 
@@ -134,13 +136,15 @@ finds becomes its own item.
 ## The Windows window's copy is not measured on Windows
 
 - Priority: P3
-- Affected files: `window/window_windows.go` (`draw`, `recell`)
+- Affected files: `window/window_windows.go` (`present`, `blit`, `recell`)
 
 On Windows 11 (`go test -run '^$' -bench Present -benchtime 100x .`) a present
 took 16.4 to 18.7 ms at 1920x1080 and 33.6 to 40.9 ms at 3840x2160, the copy
 about 15 ms of a 1080p frame, while `StretchDIBits` converted each pixel of an
-RGBA frame named by color masks, which under Wine was most of the copy. Closes
-with that benchmark on Windows 10 and 11, the frame now in GDI's own order;
+RGBA frame named by color masks, which under Wine was most of the copy. Rows a
+frame moved (`ScrollDC`) and its internal paint ran under Wine alone. Closes
+with that benchmark and `TestTheWindowShowsTheRastersPixels` on Windows 10 and
+11, the rows a frame changed now copied alone and in GDI's own order;
 should the copy still take most of a frame, a GPU present measured by it:
 Direct3D 11, which has WARP where there is no GPU, before WGL, which has only
 Microsoft's GL 1.1 there.
@@ -240,17 +244,6 @@ again, up to 4096 px a side. Closes with the upload timed on a frame of new
 runes at the largest mask; if it shows, `texSubImage2D` of the rows that gained
 slots.
 
-## An unchanged frame is copied whole on Windows
-
-- Priority: P2
-- Affected files: `window/window_windows.go` (`relay`, `present`, `draw`)
-
-On X11 a frame takes the rows of cells it changed to the texture, and one that
-changed none is not drawn; on Windows every frame posted invalidates the whole
-window and `StretchDIBits` copies the whole raster, 0.8 ms at 1080p and 3.2 at
-4K under Wine. Closes with `InvalidateRect` given `Raster.Changed`'s rows and
-the paint copying its update rectangle alone, measured under Wine and on Windows.
-
 ## Frames to a Windows console are not paced
 
 - Priority: P3
@@ -334,23 +327,17 @@ which xkb's ru and gr layouts use) type nothing, so the window posts none of
 their keys but their Ctrl chords, which Xlib names by a Latin first group.
 Closes with keysymdef.h's legacy keysyms read as their Unicode characters.
 
-## A host draws two styles, one range of rows and no scroll
+## A wide rune has no glyph in a window or a view
 
-- Priority: P1
-- Affected files: `frames.go` (`CellColors`, `CellFrame`), `glyph/raster.go`,
-  `window/ximage.go`, `window/window_windows.go`, `web/page.js`, `android/`
+- Priority: P2
+- Affected files: `glyph/atlas.go` (`Font`, `Texture`), `glyph/raster.go`
+  (`mask`), `window/`, `android/`
 
-Of the seven styles a host draws dim and reverse, of an underline's shapes none,
-and of a wide rune's pair U+FFFD and a space; the frame record a page and a view
-read has no attributes. The raster names the rows a frame changed as one
-range, copied full width, and a scrolled screen is drawn and copied whole:
-through the X server's copy a frame that changes every cell took 6.1 ms at
-1920x1080 and 26.8 ms at 3840x2160.
-
-Closes with underlines in each shape and strikethrough drawn in code, strikes
-for bold and italic, a pair drawn in two columns, an attribute word in the frame
-record, the changed rows as a set, and a scroll that the raster and the server's
-copy carry out.
+Hack holds no wide rune, so a pair draws U+FFFD across its two cells, where a page
+draws the rune from the system's fonts. Closes with fallback faces from fonts read
+at run time, the files a program names or its system's, not a set baked here: a
+rune the face lacks drawn from an outline at the strike's size as a frame first
+brings it, and its slots in a texture made so too.
 
 ## A cell holds one rune, no underline color and no link
 

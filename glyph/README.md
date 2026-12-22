@@ -1,9 +1,9 @@
 # glyph
 
-A bitmap font at several cell sizes, its strikes; the software raster that draws a
-cell grid with one; and what a drawer in another runtime (a Java view, a shader)
-paints from: a strike as one texture, and frames encoded for it. Every number below
-is little-endian.
+A bitmap font at several cell sizes, its strikes, with a bold and italics or
+without; the software raster that draws a cell grid with one; and what a drawer in
+another runtime (a Java view, a shader) paints from: a strike as one texture, and
+frames encoded for it. Every number below is little-endian.
 
 ## The font file
 
@@ -27,6 +27,11 @@ then for each strike, strictly ascending by height:
 
 Every strike holds every rune; a glyph a strike does not draw is blank there.
 
+A bold, an italic and a bold italic are each a file of its own, which a program
+sets as the regular's `Font.Bold`, `Italic` and `BoldItalic`. Its strikes are at
+the regular's sizes, and it holds the runes it draws otherwise alone: a cell draws
+any other, or one in a face its font has not, as the regular has it.
+
 ## The texture
 
 `NewTexture(strike).Bytes()`, a strike as a cell drawer uploads it:
@@ -37,12 +42,13 @@ offset     size   field
 4          4      h, its height
 8          4      s, the count of slots
 12         s*w*h  the mask, a slot below the last: a slot's rows top first, a byte
-                  a pixel, 255 where the glyph is set and 0 elsewhere
-12+s*w*h   4*s    each slot's rune
+                  a pixel, 255 where it is set and 0 elsewhere
 ```
 
-A glyph with a set bit takes the next slot, in rune order; a blank one has none
-and is painted as background. Each strike so has slots of its own.
+Slots 0 to 4 are [lines](#lines): an underline single, double, curly and dotted,
+and a strikethrough. Past them each glyph with a set bit takes the next slot, in
+rune order, the regular's and then those of each other face the font has; a blank
+one has none and is painted as background. Each strike so has slots of its own.
 
 ## Frames
 
@@ -57,10 +63,31 @@ offset  size  field
 4       4     rows
 8       4     c, the count of records
 12      16*c  a record a cell, four words: its index, row-major; the slot of
-              the glyph a terminal's cell draws (`terminal.CellRune`),
+              the glyph a terminal's cell draws (`terminal.CellGlyph`),
               0xffffffff for background only; its foreground and its
-              background as 0xffRRGGBB
+              background as 0xRRGGBB, the top byte of each its attributes
 ```
+
+The attributes are `terminal.Attr`'s own bits, its low byte over the foreground
+and its high one over the background, so the top byte is no alpha: a drawer that
+takes a color as ARGB makes it 0xff. Reverse and dim are in the colors, so their
+bits are clear, as every bit not named here is:
+
+```
+over the foreground        over the background
+0x01  bold                 0x04  strikethrough
+0x04  italic               0x18  the shape, with an underline: 0x00 single,
+0x08  underline                  0x08 double, 0x10 curly, 0x18 dotted
+0x10  blink                0x20  the left half of a wide rune
+                           0x40  its right half
+```
+
+A drawer paints the background, then the slot in the foreground, which is the
+glyph in its face already, then the lines over it: the slot of the underline's
+shape, 0 to 3, and slot 4. A wide rune is two records, a change to either half
+sending both, in the slot of U+FFFD, as no face holds one: the left half takes the
+slot's left half and the right one its right, each column twice as wide. A blink
+is drawn steady here, its bit there for a drawer that would blink.
 
 `Raster.Frame`, the picture itself, for a drawer that cannot paint cells:
 
@@ -74,8 +101,26 @@ offset  size             field
 ```
 
 A cell drawer is checked with `NewProbe(tex, cols)`: `Probe.Frame`, every glyph
-with the color rules taken in turn, painted at the strike's size is
-`Probe.Pixels`, the raster's picture of it.
+of every face and a pair with the color rules and the lines taken in turn, painted
+at the strike's size is `Probe.Pixels`, the raster's picture of it.
+
+## Lines
+
+An underline and a strikethrough are drawn in code, on whole pixels, and join from
+cell to cell. In a cell `w` by `h`, every division whole, a line is
+`thick = max(1, (h+8)/16)` rows and lies in the `under = max(2, h/5)` rows at the
+cell's foot, `thin = max(1, under/3)`:
+
+- single: from row `y = h - under + (under-thick+1)/2`
+- double: two of `thin` rows with as many between, from `h - max(under, 3*thin)`
+- curly: `thin` rows a column, from `h - under` at the cell's edges to
+  `max(1, min(under-thin, w*thin/4))` rows lower in its middle, by two parabolas a
+  side
+- dotted: `n = max(1, w/(2*thick))` dots `thick` wide and tall on the single's
+  rows, dot `i` from column `i*w/n`
+- a strikethrough: from row `(h*11/10 - thick)/2`
+
+`web/page.js` draws them by the same rule, which a test holds to these pixels.
 
 ## Picking a strike
 
@@ -98,5 +143,11 @@ Each glyph is scaled once to its coverage of the cell, the share of each pixel
 its set pixels lie over, in 64 shades, and a changed cell is its two colors
 mixed by it: the strike's own size is its pixels, a whole multiple of it exact
 blocks, and a stem keeps one weight wherever it falls. The raster holds one such
-mask a glyph drawn, for the one size it draws. `Raster.Changed` is the rows of
-cells the last `Flush` drew, so a host takes those rows of its pixels alone.
+mask a glyph drawn, for the one size it draws.
+
+`Raster.Changed` is what the last `Flush` changed, as a host's copy of the picture
+follows it: the rows of cells that moved, then each run of rows drawn. A frame
+that scrolled is found by comparing it with the one before, whatever its distance
+up or down, so no program names one: the raster moves those pixels and draws the
+rows that came in, and a host does the same with what it shows, or takes the rows
+that moved from the raster too.

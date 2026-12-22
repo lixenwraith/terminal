@@ -9,6 +9,7 @@ import (
 
 	"github.com/lixenwraith/terminal"
 	"github.com/lixenwraith/terminal/atlas"
+	"github.com/lixenwraith/terminal/glyph"
 	"golang.org/x/sys/windows"
 )
 
@@ -16,6 +17,11 @@ var (
 	procGdiFlush         = gdi32.NewProc("GdiFlush")
 	procDisableGhosting  = user32.NewProc("DisableProcessWindowsGhosting")
 	procSetKeyboardState = user32.NewProc("SetKeyboardState")
+	procInvalidateRect   = user32.NewProc("InvalidateRect")
+	procCreateCompatDC   = gdi32.NewProc("CreateCompatibleDC")
+	procCreateDIBSection = gdi32.NewProc("CreateDIBSection")
+	procSelectObject     = gdi32.NewProc("SelectObject")
+	procBitBlt           = gdi32.NewProc("BitBlt")
 )
 
 // TestAKeyMessageReportsWhatATerminalReports: a key going down posts, with the
@@ -279,6 +285,121 @@ func TestOnlyAWholeMultipleOfTheStrikeIsStretched(t *testing.T) {
 			t.Errorf("%g dp at scale %d: a %dx%d cell drawn at %dx%d, want %dx%d drawn at %dx%d",
 				c.dp, c.scale, w.cw, w.ch, rw, rh, c.cw, c.ch, c.rw, c.rh)
 		}
+	}
+}
+
+// TestTheWindowShowsTheRastersPixels: a frame posted is one paint, and whatever it
+// changed, no row, one, some, all, or rows that moved, the window then shows the
+// frame glyph.Raster draws, pixel for pixel, at its own cell and stretched by 2; a
+// part of it the system lost is drawn again with no frame posted
+func TestTheWindowShowsTheRastersPixels(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if err := load(); err != nil {
+		t.Skip(err)
+	}
+	for _, scale := range []int{1, 2} {
+		cfg := Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 9, Scale: scale}
+		w := newWindow(cfg)
+		if err := w.open(cfg); err != nil {
+			t.Skip(err)
+		}
+		relayed := make(chan struct{})
+		go func() { w.relay(); close(relayed) }()
+		// painted handles messages until one is a paint, a second at most, and any behind it
+		painted := func() (paints int) {
+			for until := time.Now().Add(time.Second); time.Now().Before(until); {
+				var m msg
+				if r, _, _ := procPeekMessageW.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0, 1); r != 0 {
+					if m.message == wmPaint {
+						paints, until = paints+1, time.Now().Add(20*time.Millisecond)
+					}
+					procDispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
+				} else {
+					time.Sleep(time.Millisecond)
+				}
+			}
+			return paints
+		}
+		painted() // what showing the window owes
+		info := bitmapInfo{width: int32(w.winW), height: -int32(w.winH), planes: 1, bits: 32}
+		info.size = uint32(unsafe.Sizeof(info))
+		var bits uintptr
+		mem, _, _ := procCreateCompatDC.Call(w.dc)
+		bitmap, _, _ := procCreateDIBSection.Call(w.dc, uintptr(unsafe.Pointer(&info)), 0, uintptr(unsafe.Pointer(&bits)), 0, 0)
+		procSelectObject.Call(mem, bitmap)
+		p, scrolled := newPlayer(cfg), 0
+		for k := range 13 {
+			if k < 12 {
+				p.step(k)
+				w.Flush(p.cells, cfg.Cols, cfg.Rows)
+			} else {
+				procPatBlt.Call(w.dc, 5, 5, 90, 90, blackness)
+				procInvalidateRect.Call(w.hwnd, uintptr(unsafe.Pointer(&windows.Rect{Left: 5, Top: 5, Right: 95, Bottom: 95})), 0)
+			}
+			if n := painted(); n != 1 {
+				t.Errorf("scale %d, frame %d: painted %d times, want once", scale, k, n)
+			}
+			if moved, _ := w.raster.Changed(); moved.By != 0 {
+				scrolled++
+			}
+			procGdiFlush.Call()
+			procBitBlt.Call(mem, 0, 0, uintptr(w.winW), uintptr(w.winH), w.dc, 0, 0, srcCopy)
+			procGdiFlush.Call()
+			ref := glyph.NewRaster(w.atlas)
+			ref.SetCell(w.cw, w.ch) // at scale 2 the strike's pixels as blocks, as GDI stretches them
+			ref.SetBGRA(true)
+			ref.Flush(p.cells, cfg.Cols, cfg.Rows)
+			got, wrong := unsafe.Slice(at[byte](bits), len(ref.Pix())), 0
+			for i := 0; i < len(got); i += 4 {
+				if string(got[i:i+3]) != string(ref.Pix()[i:i+3]) {
+					wrong++
+				}
+			}
+			if wrong > 0 {
+				t.Errorf("scale %d, frame %d: %d of %d pixels are not the raster's", scale, k, wrong, len(got)/4)
+			}
+		}
+		if scrolled != 4 {
+			t.Errorf("scale %d: %d frames moved rows, want the 4 that a step moved them in", scale, scrolled)
+		}
+		w.once.Do(func() { close(w.stop) })
+		<-relayed
+		w.release()
+	}
+}
+
+// TestAMinimizedWindowHoldsItsFrame: a frame posted while the window is minimized
+// waits, as Blocked tells its program, which may then draw none, and is taken as
+// the window is restored
+func TestAMinimizedWindowHoldsItsFrame(t *testing.T) {
+	cfg := Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 9}
+	w, err := Open(cfg)
+	if err != nil {
+		t.Skip(err)
+	}
+	defer w.Close()
+	p := newPlayer(cfg)
+	taken := func() bool { // within a second, a paint coming after any other message
+		for until := time.Now().Add(time.Second); w.Blocked() > 0; time.Sleep(time.Millisecond) {
+			if time.Now().After(until) {
+				return false
+			}
+		}
+		return true
+	}
+	w.Flush(p.cells, cfg.Cols, cfg.Rows)
+	if !taken() {
+		t.Fatal("a window shown took no frame")
+	}
+	procShowWindow.Call(w.hwnd, windows.SW_MINIMIZE)
+	w.Flush(p.cells, cfg.Cols, cfg.Rows)
+	if taken() {
+		t.Error("a window minimized took the frame")
+	}
+	procShowWindow.Call(w.hwnd, windows.SW_RESTORE)
+	if !taken() {
+		t.Error("restored, the window left the frame waiting")
 	}
 }
 

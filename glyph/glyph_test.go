@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"maps"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"testing"
@@ -76,6 +77,36 @@ var twoFile = pack("two",
 		'"': {"###...#..", "###......", "........."},
 		'.': {".........", ".........", "...#....."},
 	}})
+
+// family is a face of two strikes, U+FFFD among its runes, with a bold and an italic
+// that hold some of them, the italic in the larger strike alone; its glyphs are
+// noise, no two alike and none that a mirrored one would pass for
+func family(t testing.TB) *Font {
+	rng := rand.New(rand.NewPCG(5, 6))
+	face := func(runes string, sizes ...[2]int) *Font {
+		var strikes []strike
+		for _, size := range sizes {
+			s := strike{size[0], size[1], map[rune][]string{}}
+			for _, r := range runes {
+				for range s.h {
+					row := []byte(strings.Repeat(".", s.w))
+					for x := range row {
+						if r != '.' && rng.IntN(3) == 0 {
+							row[x] = '#'
+						}
+					}
+					s.glyphs[r] = append(s.glyphs[r], string(row))
+				}
+			}
+			strikes = append(strikes, s)
+		}
+		return parse(t, pack("noise", strikes...))
+	}
+	small, large := [2]int{6, 12}, [2]int{9, 18}
+	f := face("x\".y\ufffd", small, large)
+	f.Bold, f.Italic = face("xy", small, large), face("x\"", [2]int{7, 12}, large)
+	return f
+}
 
 func parse(t testing.TB, file []byte) *Font {
 	t.Helper()
@@ -262,33 +293,145 @@ func TestAScaledFrameDrawsTheCellsThatChangedAlone(t *testing.T) {
 	}
 }
 
-// TestARasterReportsTheRowsItDrew: Changed is every row after a frame drawn whole,
-// the rows from the first cell a frame changed to the last one's, and none after a
-// frame that changed nothing; the next frame is diffed against all it drew
-func TestARasterReportsTheRowsItDrew(t *testing.T) {
-	r := NewRaster(parse(t, twoFile).Strike(2))
-	const cols, rows = 3, 4
-	cells := make([]terminal.Cell, cols*rows)
-	for i := range cells {
-		cells[i] = terminal.Cell{Rune: 'x', Fg: color.RGB{R: uint8(i)}}
+// TestACopyThatFollowsChangedIsThePicture: over random frames, cells that change
+// alone and rows that move besides, new ones coming in, a raster of any cell before
+// draws what a new one does, and a copy that moves the rows Changed names and takes
+// the runs it drew is that picture too; a move saves drawing half its rows, the runs
+// are the rows it left to draw, and a frame of a shape drawn before allocates nothing.
+func TestACopyThatFollowsChangedIsThePicture(t *testing.T) {
+	a := family(t).Strike(12)
+	rng := rand.New(rand.NewPCG(3, 4))
+	pair := [...]terminal.Attr{0, 0, 0, terminal.AttrWide, terminal.AttrSpacer, terminal.AttrWide | terminal.AttrSpacer}
+	draw := func() terminal.Cell { // a glyph, a blank, or either half of a pair, in any style
+		c := terminal.Cell{Rune: []rune(`x". 一`)[rng.IntN(5)], Fg: color.RGB{R: 60 * uint8(1+rng.IntN(4))},
+			Attrs: terminal.Attr(rng.Uint32())&terminal.AttrStyle | pair[rng.IntN(len(pair))]}
+		if c.Attrs&terminal.AttrSpacer != 0 {
+			c.Rune = 0
+		}
+		return c
 	}
-	for _, step := range []struct {
-		change      []int // the cells turned to '"' or back
-		first, last int
-	}{{nil, 0, rows}, {[]int{4, 8}, 1, 3}, {nil, 0, 0}, {[]int{4}, 1, 2}, {[]int{0, 11}, 0, rows}} {
-		for _, i := range step.change {
-			cells[i].Rune ^= 'x' ^ '"'
+	scrolls, r := 0, NewRaster(a)
+	for round := range 300 {
+		cols, rows, kinds := 1+rng.IntN(9), 1+rng.IntN(24), 1+rng.IntN(20)
+		row := func(cells []terminal.Cell) { // blank half the time where kinds are few, so that rows come alike
+			blank := rng.IntN(kinds) < 2
+			for i := range cells {
+				if cells[i] = draw(); blank {
+					cells[i] = terminal.Cell{Rune: ' '}
+				}
+			}
 		}
+		cells, shown := make([]terminal.Cell, cols*rows), make([]terminal.Cell, cols*rows)
+		for y := range rows {
+			row(cells[y*cols:][:cols])
+		}
+		ref := NewRaster(a)
+		if r.SetCell(1+rng.IntN(5), 1+rng.IntN(5)); rng.IntN(3) == 0 {
+			r.SetCell(a.Width, a.Height) // no pixel mixed
+		}
+		ref.SetCell(r.Cell())
+		r.Sync()
 		r.Flush(cells, cols, rows)
-		if first, last := r.Changed(); first != step.first || last != step.last {
-			t.Fatalf("after changing %v, Changed is %d, %d, want %d, %d", step.change, first, last, step.first, step.last)
+		picture := bytes.Clone(r.Pix())
+		if moved, drawn := r.Changed(); moved.By != 0 || !slices.Equal(drawn, []Rows{{0, rows}}) {
+			t.Fatalf("a first frame of %d rows moved %v and drew %v", rows, moved, drawn)
 		}
+		line := len(picture) / rows
+		for step := range 30 {
+			copy(shown, cells)
+			if by := rng.IntN(rows); rng.IntN(3) > 0 { // rows first to last move by as many, up or down
+				first := rng.IntN(rows - by)
+				last := first + by + rng.IntN(rows-by-first+1)
+				if part := cells[first*cols : last*cols]; rng.IntN(2) == 0 {
+					copy(part, part[by*cols:])
+					first = last - by
+				} else {
+					copy(part[by*cols:], part)
+				}
+				for y := range by {
+					row(cells[(first+y)*cols:][:cols])
+				}
+			}
+			for range rng.IntN(4) {
+				cells[rng.IntN(len(cells))] = draw()
+			}
+			r.Flush(cells, cols, rows)
+			ref.Sync()
+			ref.Flush(cells, cols, rows)
+			moved, drawn := r.Changed()
+			if moved.By != 0 {
+				scrolls++
+				saved := 0
+				for y := moved.First; y < moved.Last; y++ {
+					now := cells[y*cols:][:cols]
+					if !slices.Equal(now, shown[y*cols:][:cols]) && slices.Equal(now, shown[(y+moved.By)*cols:][:cols]) {
+						saved++
+					}
+				}
+				if saved < scrollRows || 2*saved < moved.Last-moved.First {
+					t.Fatalf("round %d, step %d: moved %v and saved drawing %d rows", round, step, moved, saved)
+				}
+				copy(picture[moved.First*line:moved.Last*line], picture[(moved.First+moved.By)*line:])
+				copy(shown[moved.First*cols:moved.Last*cols], shown[(moved.First+moved.By)*cols:])
+			}
+			var differ []Rows
+			for y := range rows {
+				if slices.Equal(shown[y*cols:][:cols], cells[y*cols:][:cols]) {
+					continue
+				}
+				if k := len(differ) - 1; k >= 0 && differ[k].Last == y {
+					differ[k].Last++
+				} else {
+					differ = append(differ, Rows{y, y + 1})
+				}
+			}
+			for _, b := range drawn {
+				copy(picture[b.First*line:b.Last*line], r.Pix()[b.First*line:])
+			}
+			switch where := fmt.Sprintf("round %d, step %d, %dx%d cells, moved %v, drew %v", round, step, cols, rows, moved, drawn); {
+			case !bytes.Equal(r.Pix(), ref.Pix()):
+				t.Fatalf("%s: the picture is not the frame's", where)
+			case !bytes.Equal(picture, r.Pix()):
+				t.Fatalf("%s: a copy that followed is not the picture", where)
+			case !slices.Equal(drawn, differ):
+				t.Fatalf("%s, where rows %v differed", where, differ)
+			}
+		}
+	}
+	if scrolls < 500 {
+		t.Errorf("%d frames of 9000 moved rows, too few to have tried it", scrolls)
+	}
+
+	const cols, rows = 9, 24
+	first := make([]terminal.Cell, cols*rows)
+	for i := range first {
+		first[i] = draw()
+	}
+	up := slices.Concat(first[cols:], first[:cols]) // a row up, another coming in at the foot
+	apart := slices.Clone(first)
+	for i := 0; i < len(apart); i += 2 * cols { // every other row changed, the most runs a frame has
+		apart[i].Fg.G++
+	}
+	r = NewRaster(a)
+	if r.Flush(first, cols, rows); cap(r.drawn) < rows/2 {
+		t.Errorf("a first frame leaves room for %d runs of the %d a later one may have", cap(r.drawn), rows/2)
+	}
+	cycle := func() {
+		for _, cells := range [][]terminal.Cell{apart, first, up} {
+			r.Flush(cells, cols, rows)
+		}
+	}
+	if cycle(); r.moved != (Scroll{Rows{0, rows - 1}, 1}) || !slices.Equal(r.drawn, []Rows{{rows - 1, rows}}) {
+		t.Errorf("a frame a row up moved %v and drew %v", r.moved, r.drawn)
+	}
+	if n := testing.AllocsPerRun(20, cycle); n != 0 {
+		t.Errorf("frames of a shape drawn before allocate %v times", n)
 	}
 }
 
-// BenchmarkRasterFlush draws a 120x40 frame of a 12x24 strike of 300 glyphs, of
-// which 15 % of the cells changed, at the strike's own size and scaled to a cell
-// half as large again
+// BenchmarkRasterFlush draws a 120x40 frame of a 12x24 strike of 300 glyphs, at
+// the strike's own size and scaled to a cell half as large again, after one that
+// differs in none of its cells, in a seventh of them, in all, or by a row
 func BenchmarkRasterFlush(b *testing.B) {
 	glyphs := map[rune][]string{}
 	for r := range rune(300) { // a box each: strokes, as a face's glyphs are, and no two alike
@@ -303,53 +446,60 @@ func BenchmarkRasterFlush(b *testing.B) {
 	}
 	a := parse(b, pack("bench", strike{12, 24, glyphs})).Strike(24)
 	const w, h = 120, 40
-	frames := [2][]terminal.Cell{make([]terminal.Cell, w*h), make([]terminal.Cell, w*h)}
-	for i := range frames[0] {
-		frames[0][i] = terminal.Cell{Rune: 'x', Fg: color.RGB{R: uint8(i)}, Bg: color.RGB{B: 20}}
-		frames[1][i] = frames[0][i]
-		if i%7 == 0 {
-			frames[1][i].Rune = '"'
+	long := make([]terminal.Cell, w*(h+1)) // a row more than a frame
+	for i := range long {
+		long[i] = terminal.Cell{Rune: 'x', Fg: color.RGB{R: uint8(i), G: uint8(i >> 8)}, Bg: color.RGB{B: 20}}
+	}
+	other := func(every int) []terminal.Cell { // the frame with one cell of every another glyph
+		cells := slices.Clone(long[:w*h])
+		for i := 0; i < len(cells); i += every {
+			cells[i].Rune = '"'
 		}
+		return cells
 	}
 	for _, cell := range [][2]int{{12, 24}, {18, 36}} {
-		b.Run(fmt.Sprintf("cell=%dx%d", cell[0], cell[1]), func(b *testing.B) {
-			r := NewRaster(a)
-			r.SetCell(cell[0], cell[1])
-			r.Flush(frames[0], w, h)
-			r.Flush(frames[1], w, h) // both frames' glyphs are scaled before the clock runs
-			b.ReportAllocs()
-			b.ResetTimer()
-			for i := range b.N {
-				r.Flush(frames[i%2], w, h)
-			}
-		})
+		for _, load := range []struct {
+			name string
+			next []terminal.Cell
+		}{{"changed=0%", long[:w*h]}, {"changed=14%", other(7)}, {"changed=100%", other(1)}, {"scrolled=1", long[w:]}} {
+			b.Run(fmt.Sprintf("cell=%dx%d/%s", cell[0], cell[1], load.name), func(b *testing.B) {
+				frames := [2][]terminal.Cell{long[:w*h], load.next}
+				r := NewRaster(a)
+				r.SetCell(cell[0], cell[1])
+				r.Flush(frames[0], w, h)
+				r.Flush(frames[1], w, h) // both frames' glyphs are scaled before the clock runs
+				b.ReportAllocs()
+				b.ResetTimer()
+				for i := range b.N {
+					r.Flush(frames[i%2], w, h)
+				}
+			})
+		}
 	}
 }
 
 // TestACellFramePaintedFromTheTextureIsTheRastersPixels: painting each record's
-// background and then its glyph from the texture in its foreground, as a cell
-// drawer does, gives the raster's pixels for the probe and for a live frame; the
-// texture names each slot's rune after the masks, and a strike has slots of its
-// own, for the glyphs it sets a bit of.
+// background, its slot in its foreground and the lines its attributes ask for, as a
+// cell drawer does, gives the raster's pixels for the probe and for a live frame; a
+// texture holds the lines, then a slot for each glyph a face of the strike's size
+// sets a bit of, and no more for a font of one face
 func TestACellFramePaintedFromTheTextureIsTheRastersPixels(t *testing.T) {
-	f := parse(t, twoFile)
-	for i, want := range []struct{ slots, dot, x int32 }{{2, -1, 1}, {3, 1, 2}} {
-		a := f.Strikes()[i]
-		tex := NewTexture(a)
+	f, alone := family(t), family(t)
+	alone.Bold, alone.Italic = nil, nil
+	for _, c := range []struct {
+		a     *Atlas
+		slots int
+	}{{alone.Strike(12), 5 + 4}, {f.Strike(12), 5 + 4 + 2}, {f.Strike(18), 5 + 4 + 2 + 2}} {
+		tex, size := NewTexture(c.a), c.a.Width*c.a.Height
 		mask := tex.Bytes()
-		n := int32(binary.LittleEndian.Uint32(mask[8:]))
-		if n != want.slots || len(mask) != 12+int(n)*(a.Width*a.Height+4) || mask[12] != 0xff {
-			t.Fatalf("texture of %d bytes holds %d slots, want %d, the first set pixel %d", len(mask), n, want.slots, mask[12])
+		if n := int(binary.LittleEndian.Uint32(mask[8:])); n != c.slots || len(mask) != 12+n*size {
+			t.Errorf("a texture of %d bytes holds %d slots of %d, want %d", len(mask), n, size, c.slots)
 		}
-		if r := rune(binary.LittleEndian.Uint32(mask[len(mask)-4*int(want.slots):])); r != '"' || tex.Slot(r) != 0 ||
-			tex.Slot('.') != want.dot || tex.Slot('x') != want.x || tex.Slot('y') != -1 {
-			t.Fatalf("slot 0 is %q; the slots of the dot, x and y are %d, %d and %d", r, tex.Slot('.'), tex.Slot('x'), tex.Slot('y'))
+		p := NewProbe(tex, 7)
+		if !bytes.Equal(paint(t, mask, p.Frame()), p.Pixels()) {
+			t.Fatalf("%dx%d: the probe painted from the texture differs from the raster", c.a.Width, c.a.Height)
 		}
-		p := NewProbe(tex, 3)
-		if got, want := paint(t, mask, p.Frame()), p.Pixels(); !bytes.Equal(got, want) {
-			t.Fatal("the probe painted from the texture differs from the raster")
-		}
-		cell, raster := terminal.NewFrames(tex.Frame), terminal.NewFrames(NewRaster(a).Frame)
+		cell, raster := terminal.NewFrames(tex.Frame), terminal.NewFrames(NewRaster(c.a).Frame)
 		for _, f := range []*terminal.Frames{cell, raster} {
 			f.Flush(p.Cells())
 		}
@@ -371,19 +521,99 @@ func paint(t *testing.T, mask, frame []byte) []byte {
 	}
 	pix := make([]byte, cols*w*rows*h*4)
 	for r := range n {
-		idx, slot, fg, bg := int(word(frame, 3+4*r)), int32(word(frame, 4+4*r)), word(frame, 5+4*r), word(frame, 6+4*r)
-		for y := range h {
-			for x := range w {
-				c := bg
-				if slot >= 0 && mask[12+(int(slot)*h+y)*w+x] != 0 {
-					c = fg
+		idx, slot, fg, bg := int(word(frame, 3+4*r)), int(int32(word(frame, 4+4*r))), word(frame, 5+4*r), word(frame, 6+4*r)
+		attrs := terminal.Attr(fg>>24 | bg>>24<<8)
+		// slotted paints what the slot sets of the cell, or all of it for none
+		slotted := func(slot int, c uint32, from func(x int) int) {
+			for i := range w * h {
+				x, y := i%w, i/w
+				if slot < 0 || mask[12+(slot*h+y)*w+from(x)] != 0 {
+					at := (((idx/cols)*h+y)*cols*w + (idx%cols)*w + x) * 4
+					pix[at], pix[at+1], pix[at+2], pix[at+3] = byte(c>>16), byte(c>>8), byte(c), 0xff
 				}
-				at := (((idx/cols)*h+y)*cols*w + (idx%cols)*w + x) * 4
-				pix[at], pix[at+1], pix[at+2], pix[at+3] = byte(c>>16), byte(c>>8), byte(c), byte(c>>24)
 			}
+		}
+		own := func(x int) int { return x }
+		slotted(-1, bg, own)
+		if slot >= 0 {
+			from := own // a pair's halves are the glyph's, each column twice as wide
+			switch {
+			case attrs&terminal.AttrWide != 0:
+				from = func(x int) int { return x / 2 }
+			case attrs&terminal.AttrSpacer != 0:
+				from = func(x int) int { return (w + x) / 2 }
+			}
+			slotted(slot, fg, from)
+		}
+		if attrs&terminal.AttrUnderline != 0 {
+			slotted(int(attrs&terminal.AttrUnderlineShape>>11), fg, own)
+		}
+		if attrs&terminal.AttrStrikethrough != 0 {
+			slotted(4, fg, own)
 		}
 	}
 	return pix
+}
+
+// TestAStyledCellIsDrawnInItsFace: a bold cell takes the bold's glyph and an italic
+// one the italic's, a rune that face lacks or a size it has not being drawn regular,
+// as both styles are where the font has no face of the two; dim and blink draw none
+func TestAStyledCellIsDrawnInItsFace(t *testing.T) {
+	f := family(t)
+	const bold, italic = terminal.AttrBold, terminal.AttrItalic
+	for _, c := range []struct {
+		height int
+		r      rune
+		attrs  terminal.Attr
+		face   *Font
+	}{
+		{12, 'x', 0, f}, {12, 'x', bold, f.Bold}, {12, '"', bold, f}, {12, 'x', italic, f}, {12, 'x', bold | italic, f},
+		{18, 'x', italic, f.Italic}, {18, 'y', italic, f}, {18, 'x', bold | terminal.AttrBlink, f.Bold},
+	} {
+		pixels := func(a *Atlas, attrs terminal.Attr) []byte {
+			r := NewRaster(a)
+			r.Flush([]terminal.Cell{{Rune: c.r, Fg: color.RGB{R: 255}, Attrs: attrs}}, 1, 1)
+			return r.Pix()
+		}
+		if !bytes.Equal(pixels(f.Strike(c.height), c.attrs), pixels(c.face.Strike(c.height), 0)) {
+			t.Errorf("%q under %#x at %d pixels is not drawn as it is in the face it asks for, or in the regular", c.r, c.attrs, c.height)
+		}
+	}
+}
+
+// TestALineLiesInItsCellAndJoinsTheNext: at any size a line's bars lie in the cell; a
+// single and a double underline and a strikethrough reach both its edges, a wave has
+// a bar in each column, no more than its thickness from the next one's, the next
+// cell's first among them, and dots keep a gap to the next cell's
+func TestALineLiesInItsCellAndJoinsTheNext(t *testing.T) {
+	for w := 1; w <= 40; w++ {
+		for _, h := range []int{1, 2, w, 2 * w, 2*w + 1, 3 * w} {
+			for kind := range lineKinds {
+				bars := lineBars(kind, w, h)
+				if len(bars) == 0 {
+					t.Fatalf("%dx%d: line %d draws nothing", w, h, kind)
+				}
+				for i, b := range bars {
+					if b.x < 0 || b.y < 0 || b.w < 1 || b.h < 1 || b.x+b.w > w || b.y+b.h > h {
+						t.Fatalf("%dx%d: line %d has a bar at %+v", w, h, kind, b)
+					}
+					next := bars[(i+1)%len(bars)]
+					switch {
+					case kind == lineCurly && h >= 6:
+						if b.x != i || len(bars) != w || max(next.y-b.y, b.y-next.y) > b.h {
+							t.Fatalf("%dx%d: the wave breaks between %+v and %+v", w, h, b, next)
+						}
+					case kind == lineDotted && w >= 2*b.w:
+						if gap := (next.x - b.x - b.w + w) % w; gap < 1 {
+							t.Fatalf("%dx%d: dots %+v and %+v touch", w, h, b, next)
+						}
+					case kind != lineCurly && kind != lineDotted && (b.x != 0 || b.w != w):
+						t.Fatalf("%dx%d: line %d stops short of an edge: %+v", w, h, kind, b)
+					}
+				}
+			}
+		}
+	}
 }
 
 // broken is twoFile off its layout in each way Parse refuses
