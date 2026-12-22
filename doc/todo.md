@@ -25,9 +25,12 @@ Each host that draws was run without its real hardware:
   desktop OpenGL (glvnd's `libOpenGL.so.0`, a Steam Linux Runtime 4 tree), under
   openbox: `Maximized`, `Fullscreen`, `Scale` 2 and a zoom across the strikes;
   the server's copy under openbox and over `ssh -X` on one machine; its tests, by
-  GL too, on FreeBSD 15.1 in qemu. Not run: a GPU, a vendor's `libOpenGL.so.0`,
-  FreeBSD on a desktop, `ssh -X` over a real link, a server of the other byte
-  order, a visual with red in the low byte.
+  GL too, on FreeBSD 15.1 in qemu; and on a desktop, a GeForce GTX 1060 by
+  NVIDIA's driver under GNOME's XWayland at 1920x1080, through its GLES 2 and
+  its desktop OpenGL: the tests that draw, vif zoomed across the strikes, and
+  alterm's styles and cursors. Not run: a GPU Mesa drives, an X server with no
+  compositor, a 4K display, FreeBSD on a desktop, `ssh -X` over a real link, a
+  server of the other byte order, a visual with red in the low byte.
 - The Android view: its tests, and a Go drawer over its texture. A strike swap
   under a drawer's own thread, and the styles as a Java one paints them, need an app
   on a device.
@@ -36,9 +39,9 @@ Each host that draws was run without its real hardware:
 
 Closes with one run of `cmd/example-tui`'s page in Safari and on a phone, its
 `extra.js` menu and copy tried on Windows and macOS, a page drawing `frame.js`'s
-frames in a browser, and of a program in the
-window on a desktop with a GPU and on FreeBSD, zoomed across the strikes, and
-over `ssh -X` from a machine with no GPU; what a run finds becomes its own item.
+frames in a browser, and of a program in the window on a desktop whose GPU Mesa
+drives and on FreeBSD, zoomed across the strikes, and over `ssh -X` from a
+machine with no GPU; what a run finds becomes its own item.
 
 ## liblxt has no key names, and Rust's paste is lossy
 
@@ -274,8 +277,10 @@ keeps such a link full at no cost in latency.
 `glyph` cannot import `atlas`, which imports it. A glyph is found by binary
 search, which over Hack's 1,799 runes takes 45 to 75 ns for a rune out of order
 where the map it replaced took 7; a whole cell frame on a phone is not
-measured. Closes with a benchmark of a whole `Texture.Frame` on `atlas.Hack()`
-in `atlas`'s tests, and a map in `Texture` if the search shows there.
+measured. In the window's cell drawer the search is half of what a frame of 4K
+cells, all changed, takes to encode, 0.8 of 1.5 ms. Closes with a benchmark of a
+whole `Texture.Frame` on `atlas.Hack()` in `atlas`'s tests, and a map in
+`Texture` if the search shows there.
 
 ## Nerd Fonts icon sets
 
@@ -480,6 +485,18 @@ encoding for each a program is found to ask for.
 miss the vector kernel: at 240x66 with a fifth of the cells changed the rows
 took 11.1 µs and one call over the frame 7.9. Closes with one call a frame and
 each row's bits read at its offset.
+
+## A window opened as another closes may lose its drawable
+
+- Priority: P3
+- Affected files: `window/gl.go` (`xError`), `window/window_x11.go`
+
+Under GNOME's XWayland one window of some 4,000 that `BenchmarkPresent` opened,
+each as the one before it closed and under its id, was gone in its first frames:
+`X_PutImage` to it failed with `BadDrawable`, which Xlib answers by ending the
+process. Who destroyed it is not found; the manager's frame for the window before
+is suspected. Closes with the requests of both read as it happens (`xtrace`),
+and the window made again or the error posted as `EventClosed`.
 
 ## The X window wakes ten times a second and ends with its server
 
