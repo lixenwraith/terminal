@@ -15,6 +15,18 @@ import (
 	"github.com/lixenwraith/terminal/glyph"
 )
 
+// What a Terminal over the window finds on it by assertion, where a method that is
+// not as it asks would be passed over without a word
+var _ interface {
+	terminal.Host
+	SetCursor(terminal.Cursor)
+	SetTitle(string)
+	Copy(terminal.Selection, string)
+	Bell()
+	Suspend() error
+	Close()
+} = (*Window)(nil)
+
 // TestAPixelMapsToTheCellDrawnUnderIt: at scale 2 a cell covers twice the pixels of
 // the font's largest strike each way, Hack's 12 by 24, the frame drawn centered,
 // and a pixel in the margin takes the nearest edge cell
@@ -32,8 +44,8 @@ func TestAPixelMapsToTheCellDrawnUnderIt(t *testing.T) {
 	}
 }
 
-// TestTheCursorIsDrawnInTheNextFrame: a cursor set asks for a frame, which draws
-// the cursor's cell with its colors swapped
+// TestTheCursorIsDrawnInTheNextFrame: a cursor set asks for a frame, which draws it
+// over its cell, a block as the cell's colors swapped and a bar down its left edge
 func TestTheCursorIsDrawnInTheNextFrame(t *testing.T) {
 	w := newWindow(Config{Font: atlas.Hack(), Cols: 2, Rows: 1, Scale: 1})
 	blank := terminal.Cell{Rune: ' ', Fg: color.RGB{R: 0xff}, Bg: color.RGB{B: 0xff}}
@@ -46,11 +58,19 @@ func TestTheCursorIsDrawnInTheNextFrame(t *testing.T) {
 	default:
 		t.Fatal("a cursor set asked for no frame")
 	}
-	w.rasterize()
 	cw, _ := w.raster.Cell()
-	if pix := w.raster.Pix(); string(pix[:4]) != "\x00\x00\xff\xff" || string(pix[4*cw:][:4]) != "\xff\x00\x00\xff" {
-		t.Errorf("the cells' first pixels are %v and %v, want blue and then the cursor's red", pix[:4], pix[4*cw:][:4])
+	const red, blue = "\xff\x00\x00\xff", "\x00\x00\xff\xff"
+	drawn := func(what, second, last string) {
+		t.Helper()
+		w.rasterize()
+		at := func(x int) string { return string(w.raster.Pix()[4*x:][:4]) }
+		if at(0) != blue || at(cw) != second || at(2*cw-1) != last {
+			t.Errorf("under %s the cells' first pixels are %x and %x, the last %x", what, at(0), at(cw), at(2*cw-1))
+		}
 	}
+	drawn("a block", red, red)
+	w.SetCursor(terminal.Cursor{X: 1, Visible: true, Shape: terminal.CursorBar})
+	drawn("a bar", red, blue)
 }
 
 // TestAZoomStepScalesTheWindowsCell: a zoom step scales the cell within the range

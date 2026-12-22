@@ -84,6 +84,58 @@ link             frames         p50     p99     p50     p99     p50     p99
 - `Waits` reads in 13 ns, and while paced a clock read more, 58 ns: 3.5 µs a
   second at 60 frames.
 
+## A lone ESC
+
+An ESC with nothing behind it is Escape, or the start of a sequence whose rest is
+late. What a link cuts follows up to a round trip behind, held until the part
+before it is acknowledged or sent again, so past a round trip of 20 ms the reader
+waits as long as it and 10 ms more, up to 100, and otherwise 10. An ask that wakes
+the reader ends no wait, and an answer of the terminal's behind the ESC, which
+nothing it sent before can be late to, ends it at once.
+
+The pace's least answer cannot carry that wait: a terminal at hand answers as late
+as one behind a link while it starts (kitty's first came after 18 to 206 ms, VTE's
+after 26 to 29), over a heavy frame, and while it draws the last. So the round trip
+is the least of the last eight answers of a terminal that had been quiet for 100 ms,
+each to a request with 16 KB at most to take and none ahead of it; until eight have
+come an ESC waits 10 ms. The most each measure came to, the pace's once eight answers
+had, in four terminals at once, each 1920x1080 drawn by software GL on a shared
+4-vCPU VM, in milliseconds:
+
+```
+                     the pace's least                    the least of eight
+                     small frames   a game's,   every    small frames
+                     now and then   60 a second  cell    now and then
+xterm 390                 0.5           0.5       5.9         0.5
+VTE 0.76 (Xfce)           0.6           1.8      32           0.6
+Alacritty 0.13.2          0.6           7.3      16           0.6
+kitty 0.32.2              3.8          19        98           3.9
+```
+
+A program that draws without a pause never finds the terminal quiet, so its Escape
+waits 10 ms as before, behind a link too. 20 ms is past a frame of a 60 Hz display,
+by whose clock VTE answers: 17.6 ms at the most.
+
+On a pseudo-terminal that answers a round trip late, a program drawing every 0.4 s:
+how long an Escape waited, the median of eleven, and of eight arrows whose rest came
+as long as the trip after their ESC, from 12 to 80 ms, those read as Up. Then, of 24
+Escapes typed while a program drew 60 frames a second, those that arrived:
+
+```
+              v0.29.0                         v0.30.0
+round trip    Escape after   Up   arrived     Escape after   Up   arrived
+0.5 ms             10.8 ms    0        12          10.6 ms    0        24
+4 ms               10.7       0         5          10.5       0        24
+17 ms              10.7       0        10          10.7       0        24
+40 ms              10.9       0        13          51.7       8        24
+80 ms              11.0       0         8          91.6       8        24
+250 ms             10.7       0         9         100.9       8        24
+```
+
+v0.29.0 took an ESC and an answer behind it as Alt with a key it did not know, and
+dropped both, so a program that drew lost the Escapes a frame's answer came within
+10 ms of: in xterm, 11 of 24 pressed.
+
 ## Reading the answers
 
 Each answer is input, so a paced program's reader wakes once a frame, as it does

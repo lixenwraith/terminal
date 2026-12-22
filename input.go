@@ -60,6 +60,11 @@ type inputReader struct {
 	// Persistent buffer for stream assembly, not fixed size zero-alloc to avoid corrupting partial UTF-8 at boundary
 	buf []byte
 
+	// When the ESC, or two, that buf holds alone came, and the round trip the wait
+	// for the rest of a sequence goes by, zero while none is known
+	escAt time.Time
+	trip  func() time.Duration
+
 	// Bracketed paste: whether SetPasteMode turned it on, and a paste in
 	// progress, what has arrived of it and when its last bytes did
 	pasteMode atomic.Bool
@@ -216,9 +221,9 @@ func (r *inputReader) readLoop() {
 		}
 
 		if len(data) == 0 {
-			// The wait passed: a pending ESC, or two, was pressed alone;
-			// inside a paste it is text
-			if ev, ok := loneEscape[string(r.buf)]; ok && !r.pasting {
+			// The wait passed, or Wake ended it: a pending ESC, or two, was
+			// pressed alone once its own passed; inside a paste it is text
+			if ev, ok := loneEscape[string(r.buf)]; ok && !r.pasting && r.escapeLeft() == 0 {
 				r.sendKey(0, ev)
 				r.buf = r.buf[:0]
 			}
@@ -240,13 +245,38 @@ func (r *inputReader) readLoop() {
 				r.buf = r.buf[:len(r.buf)-consumed]
 			}
 		}
+		if _, esc := loneEscape[string(r.buf)]; esc {
+			r.escAt = time.Now()
+		}
 	}
 }
 
-// escapeWait is how long input may pause after an ESC before it was Escape
-// alone, and how often a console with keys held is asked whether it still has
-// the keyboard
-const escapeWait = 10 * time.Millisecond
+// The wait for the rest of a sequence after an ESC, past which it was Escape
+// alone: escapeWait where the terminal answers at once, and behind a link the
+// round trip, as late as what TCP or a relay cut may follow, and escapeWait more,
+// escapeMost at most. A trip under escapeNear is a terminal's at hand, which may
+// answer by its display's clock.
+const (
+	escapeWait = 10 * time.Millisecond // also how often a console with keys held is asked whether it still has the keyboard
+	escapeMost = 100 * time.Millisecond
+	escapeNear = 20 * time.Millisecond
+)
+
+// escapeLeft is what is left of the wait for what may follow the ESC pending,
+// negative for no limit: a terminal reporting by the key protocol sends no lone
+// ESC for a key
+func (r *inputReader) escapeLeft() time.Duration {
+	if r.source == KeySourceProtocol {
+		return -1
+	}
+	wait := escapeWait
+	if r.trip != nil {
+		if trip := r.trip(); trip > escapeNear {
+			wait = min(trip+escapeWait, escapeMost)
+		}
+	}
+	return max(wait-time.Since(r.escAt), 0)
+}
 
 // wait is how long the next read may wait for input, negative for no limit, so
 // an idle reader takes no wakeups: a lone ESC, a paste, an exchange with the
@@ -261,7 +291,7 @@ func (r *inputReader) wait() time.Duration {
 	case r.pasting:
 		w = max(pasteIdle-time.Since(r.pasteSeen), 0)
 	case esc:
-		w = escapeWait
+		w = r.escapeLeft()
 	}
 	if r.exchange != exchangeNone {
 		if d := max(time.Until(r.deadline), 0); w < 0 || d < w {
@@ -433,13 +463,14 @@ func (r *inputReader) parseEscape(data []byte) (int, Event) {
 		return 0, Event{} // Incomplete, wait for more
 	}
 
-	// ESC ESC: Escape before a paste, Alt and the sequence that follows (rxvt's
-	// Alt+arrows), else Alt+Escape; alone it waits for the timeout
+	// ESC ESC: Escape before a paste or a report, which no key begins, Alt and the
+	// sequence that follows (rxvt's Alt+arrows), else Alt+Escape; alone it waits
+	// for the timeout
 	if rest := data[1:]; rest[0] == 0x1b {
 		switch {
 		case len(rest) == 1:
 			return 0, Event{}
-		case bytes.HasPrefix(rest, pasteStart):
+		case bytes.HasPrefix(rest, pasteStart), rest[1] == '[' && r.reported(rest, csiLen(rest)) != reportNone:
 			return 1, Event{Type: EventKey, Key: KeyEscape}
 		case rest[1] == 'O', rest[1] == '[' && csiLen(rest) != csiTyped:
 			n, ev := r.parseEscape(rest)
@@ -523,22 +554,60 @@ func csiLen(data []byte) int {
 	return csiPartial
 }
 
+// csiReport is what a CSI sequence that no key sends reports
+type csiReport uint8
+
+const (
+	reportNone    csiReport = iota
+	reportPointer           // SGR mouse
+	reportFocus             // while anyone asked for it
+	reportStatus            // the terminal took the frame that asked for it
+	reportFlags             // the key protocol's flags in force
+	reportCursor            // the REP probe's, read outside it as F3 with modifiers
+	reportDevice            // device attributes, which close the probe or an exchange
+)
+
+// reported is what the CSI sequence data starts with reports, n its csiLen
+func (r *inputReader) reported(data []byte, n int) csiReport {
+	if n < 3 {
+		return reportNone
+	}
+	switch first, final := data[2], data[n-1]; {
+	case first == '<' && (final == 'M' || final == 'm'):
+		return reportPointer
+	case n == 3 && (first == 'I' || first == 'O') && (r.focus || r.focusMode.Load()):
+		return reportFocus
+	case n == 4 && final == 'n' && (first == '0' || first == '3'):
+		return reportStatus
+	case first == '?' && final == 'u':
+		return reportFlags
+	case final == 'R' && r.repProbe():
+		return reportCursor
+	case first == '?' && final == 'c':
+		return reportDevice
+	}
+	return reportNone
+}
+
 // parseCSI parses CSI sequence without allocation
 func (r *inputReader) parseCSI(data []byte) (int, Event) {
 	n := csiLen(data)
-	switch {
-	case n == csiPartial:
+	switch n {
+	case csiPartial:
 		return 0, Event{}
-	case n == csiTyped:
+	case csiTyped:
 		return 2, Event{Type: EventKey, Key: KeyRune, Rune: '[', Modifiers: ModAlt}
-	case n == csiOverlong:
+	case csiOverlong:
 		r.dropCSI = true
 		return csiMaxLen, Event{Type: EventKey, Key: KeyNone}
-	case data[2] == '<' && (data[n-1] == 'M' || data[n-1] == 'm'):
+	}
+	switch r.reported(data, n) {
+	case reportNone:
+	case reportPointer:
 		ev := parseSGRMouse(data[3:n-1], data[n-1])
 		r.pointer(ev)
 		return n, ev
-	case (r.focus || r.focusMode.Load()) && n == 3 && (data[2] == 'I' || data[2] == 'O'):
+	case reportFocus:
 		// Holds end as focus leaves, since their releases go elsewhere
 		if data[2] == 'O' {
 			r.holds.ReleaseAll(r.sendEvent)
@@ -547,34 +616,31 @@ func (r *inputReader) parseCSI(data []byte) (int, Event) {
 			return n, Event{Type: EventKey, Key: KeyNone}
 		}
 		return n, Event{Type: EventFocus, Focused: data[2] == 'I'}
-	case data[2] == '?' && data[n-1] == 'u':
-		// The protocol's flags in force, answering a query
-		if v, ok := parseKeyParams(data[3 : n-1]); ok {
-			r.protoReply(int(max(v[0][0], 0)))
-		}
-		return n, Event{Type: EventKey, Key: KeyNone}
-	case n == 4 && data[3] == 'n' && (data[2] == '0' || data[2] == '3'):
-		// A status report: the terminal took the frame that asked for it
+	case reportStatus:
 		if r.status != nil {
 			r.status()
 		}
 		return n, Event{Type: EventKey, Key: KeyNone}
-	case data[n-1] == 'R' && r.repProbe():
-		// The probe's cursor report, read outside it as F3 with modifiers
+	case reportFlags:
+		if v, ok := parseKeyParams(data[3 : n-1]); ok {
+			r.protoReply(int(max(v[0][0], 0)))
+		}
+		return n, Event{Type: EventKey, Key: KeyNone}
+	case reportCursor:
 		if v, ok := parseKeyParams(data[2 : n-1]); ok && v[0][0] == 1 && v[1][0] == 3 {
 			r.rep()
 		}
 		return n, Event{Type: EventKey, Key: KeyNone}
-	case data[2] == '?' && data[n-1] == 'c':
-		// Device attributes, which close the probe or an exchange: the
-		// terminal has answered all asked before them
+	case reportDevice:
+		// The terminal has answered all asked before them
 		if r.repProbe() {
 			r.repAsked = false
 		} else {
 			r.exchangeDone(true)
 		}
 		return n, Event{Type: EventKey, Key: KeyNone}
-	case r.decoding && r.protoKey(data[2:n-1], data[n-1]):
+	}
+	if r.decoding && r.protoKey(data[2:n-1], data[n-1]) {
 		return n, Event{Type: EventKey, Key: KeyNone}
 	}
 

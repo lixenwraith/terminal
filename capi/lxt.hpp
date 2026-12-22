@@ -65,6 +65,10 @@ class Terminal {
 	int clear(std::uint32_t rgb) { return lxt_clear(t_, rgb); }
 	int show_cursor(bool visible) { return lxt_show_cursor(t_, visible); }
 	int move_cursor(int x, int y) { return lxt_move_cursor(t_, x, y); }
+	int set_cursor_shape(int shape) { return lxt_set_cursor_shape(t_, shape); }
+	int set_title(std::string_view title) { return lxt_set_title(t_, title.data(), length(title)); }
+	int copy(int selection, std::string_view text) { return lxt_copy(t_, selection, text.data(), length(text)); }
+	int bell() { return lxt_bell(t_); }
 	std::chrono::nanoseconds blocked() const { return std::chrono::nanoseconds(lxt_blocked_ns(t_)); }
 
 	// poll waits for the first event as long as timeout, forever without one
@@ -102,6 +106,8 @@ class Terminal {
 	lxt_terminal *t_;
 	std::unique_ptr<Resize> hook_;
 
+	// length is -1, which no call takes, for a text past an int
+	static int length(std::string_view s) { return s.size() > INT_MAX ? -1 : static_cast<int>(s.size()); }
 	static int count(std::span<Event> out) { return out.size() > INT_MAX ? INT_MAX : static_cast<int>(out.size()); }
 
 	// resized is the C hook: noexcept, so no exception unwinds into the library

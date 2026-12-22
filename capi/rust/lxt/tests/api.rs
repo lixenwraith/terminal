@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use lxt::{cell_rune, Attr, Cell, ColorMode, Event, Key, Terminal};
+use lxt::{cell_rune, Attr, Cell, ColorMode, CursorShape, Event, Key, Selection, Terminal};
 
 #[test]
 fn a_cell_is_the_c_cell() {
@@ -48,6 +48,19 @@ fn a_frame_short_of_its_size_is_refused() {
     let cells = vec![Cell::new(' ', [0; 3], [0; 3], Attr::NONE); 4];
     assert!(t.flush(&cells, 2, 2).is_ok());
     assert!(t.flush(&cells, 3, 2).is_err());
+}
+
+#[test]
+fn a_shape_or_selection_the_library_lacks_is_refused() {
+    let t = Terminal::new(None).unwrap();
+    t.set_cursor_shape(CursorShape::BAR).unwrap();
+    assert!(t
+        .set_cursor_shape(CursorShape(CursorShape::BAR.0 + 1))
+        .is_err());
+    t.copy(Selection::PRIMARY, "").unwrap();
+    assert!(t.copy(Selection(Selection::PRIMARY.0 + 1), "").is_err());
+    t.set_title("t").unwrap();
+    t.bell().unwrap();
 }
 
 #[test]

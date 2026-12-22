@@ -190,10 +190,11 @@ built for other targets too opens the window in a file under that constraint.
   step, as `glyph.Zoom{Least: 4, Most: 40, Step: 0.5}` does, and Ctrl with `0`
   goes back to the font's own size. Ctrl-Shift-V and Shift-Insert post the
   clipboard's text as one `EventPaste`.
-- `Copy` hands text to the clipboard, or on X11 to the primary selection, the
-  text last selected, which a middle click pastes; `Paste` posts either's text
-  as that `EventPaste`, and `SetTitle` names the window. Windows keeps no
-  primary selection: a copy to it is kept nowhere.
+- The Terminal's `SetTitle`, `Copy` and `Bell` are the window's: `Copy` hands
+  text to the clipboard, or on X11 to the primary selection, the text last
+  selected, which a middle click pastes. The window's own `Paste` posts either's
+  text as that `EventPaste`. Windows keeps no primary selection: a copy to it is
+  kept nowhere.
 
 ### On Android
 
@@ -256,12 +257,25 @@ A `Host` is such a screen with its user's input: it also reports its grid
 resizes as `Event`s on a channel, and takes a pointer mode and a key report ask.
 `NewWithHost(h)` makes one a Terminal, so a program written to the interface runs
 on it as it is. `SetMouseMode` becomes the pointer mode and `Clear` a frame of
-blanks; `SetCursorVisible` and `MoveCursor` hand the whole `Cursor` to the host's
-`SetCursor`, a paste is one `EventPaste` whatever the paste mode, a focus event
-of the host's is passed on once `SetFocusMode` asked, `Fini` calls the host's
-`Close` if it has one, and `Suspend` its `Suspend`, which a window answers by
-minimizing. A window, a page and a view draw the cursor as a terminal draws its
-block, the cell under it in reverse video, steady.
+blanks, a paste is one `EventPaste` whatever the paste mode, and a focus event
+of the host's is passed on once `SetFocusMode` asked. What else a host may have
+is found on it: `Fini` calls its `Close` and `Suspend` its `Suspend`, which a
+window answers by minimizing, and `SetTitle`, `Copy` and `Bell` go to its own. A
+window has the three; a page names its document, copies to the browser's
+clipboard, which a browser allows soon after a key or a press, and sounds a short
+tone; a phone's view has those its app adds to `android.View`.
+
+The cursor calls hand the whole `Cursor` to the host's `SetCursor` as it
+changes, in one of three steady shapes: `CursorBlock`, a host's own,
+`CursorUnderline` and `CursorBar`. One that blinks is handed over shown and
+hidden in turn, 530 ms each from its last change on, by a timer's goroutine, and
+rests shown after some 15 seconds: a host with no blinking cursor on show takes
+no wakeups for it. A window, a page and a view draw the block as the cell in
+reverse video and the other two as lines over the cell in its foreground, the
+block and the underline over both cells of a wide rune. The cursor lies beside a
+frame's cells and is never one of them: to the cells a frame changes a host adds
+those it drew the cursor over and those `Cursor.Over` names now, then draws the
+shape over them.
 
 `HostKeys` is the key report every host shares: presses until a program asks for
 releases (`Ask`), then each key's press, repeats and release paired by the host's
@@ -272,8 +286,9 @@ answered with an `EventKeyReport`.
 
 `Frames` is the `Surface` of a host whose drawer runs elsewhere, a view's thread
 or a page: `Flush` keeps the newest frame, and `Take` encodes the cells changed
-since the frame the drawer holds, the cursor's cell reversed (`SetCursor`): nil
-when none did, every cell after a resize, a `Sync` or a `SetEncoder`.
+since the frame the drawer holds, the cursor (`SetCursor`) over them in their
+records, a block as the colors swapped and a line as a bit: nil when none did,
+every cell after a resize, a `Sync` or a `SetEncoder`.
 `CellFrame` writes little-endian 32-bit words: columns, rows and a count, then
 for each cell its index, an id for its glyph, and its colors from `CellColors`
 (reverse, dim and a palette index resolved, the terminal's own as light gray on
@@ -329,8 +344,8 @@ passes it to `Flush`, which diffs it against the frame flushed before:
   and ends and leaves it at the top left (13 to 15 bytes), so a host that shows
   it on its own (a console host repainting, a resize) never shows it where the
   frame's last cell went, and a terminal losing rows cuts the bottom ones rather
-  than scrolling the screen up to keep it in view. A cursor shown with
-  `SetCursorVisible(true)` is left as it is.
+  than scrolling the screen up to keep it in view. While it is shown, a frame ends
+  at it, in its shape, as the last of its update.
 - A frame built at a size the backend no longer has is dropped, against
   resize-race corruption; the next, built at the new size, draws every cell,
   whatever the terminal kept of the old. A size no resize posted, as where no
@@ -344,6 +359,11 @@ passes it to `Flush`, which diffs it against the frame flushed before:
   `CellRune(r)` is the rune a cell draws for `r`, and `OneColumn(r)` whether
   that is `r` itself, for a host that escapes or replaces the others its own way.
 
+`SetCursorVisible`, `MoveCursor` and `SetCursorShape` are kept from frame to
+frame. Made ahead of `Flush` they go in that frame's update, so the cursor is
+never seen anywhere else; one made right behind a frame goes at once after it,
+and one with no frame within a millisecond on its own.
+
 `Sync()` has the next frame clear the screen and draw over it, the clear
 inside that frame's synchronized update, so a terminal with the mode never shows
 the screen blank between the two. Call it after any external process writes to
@@ -355,9 +375,8 @@ away, flow control) holds that goroutine in its write. While it has output to
 write, in a write or not yet taken, `Flush` keeps only the newest frame, drawn
 once that output is out, so a program that draws faster than the goroutine runs
 sends no frame it has replaced; control sequences (mouse, paste, `Clear`) queue
-behind it in call order. A cursor move waits with it and follows the frame drawn
-in its place, so a program that places a shown cursor after each frame queues
-none.
+behind it in call order. The frame drawn in its place ends at the cursor as it is
+then, so a program that places a shown cursor with each frame queues none.
 `Blocked()` reports how long the write in flight has waited, so a caller can
 stop composing frames nobody will see. `Fini` waits up to two seconds for the
 restoring sequences, then restores the termios without them.
@@ -388,6 +407,25 @@ answers come at.
 Auto-wrap and, where the terminal follows ECMA-48 mode 8 (VTE), its own bidi
 reordering are off during the session: the bottom-right cell is writable
 without scroll side effects, and right-to-left text stays in its cells.
+
+### Title, clipboard and bell
+
+`SetTitle`, `Copy` and `Bell` reach what is around the screen: on a terminal as
+OSC 0, OSC 52 and BEL, on a host as [its own](#hosts).
+
+- A title goes as text alone: its control characters are left out, so no title,
+  another program's among them, ends the sequence that carries it or begins one
+  of its own. One past 1024 bytes is cut there, between characters.
+- The first title has the terminal keep the one it had (`CSI 22;0t`), and `Fini`,
+  `Suspend` and `EmergencyReset` give it back (`CSI 23;0t`), as they give back
+  the cursor's shape (`CSI 0 SP q`) where the program set one. A terminal that
+  keeps no titles is left the last, and xterm reads that shape as a blinking
+  block whatever its own is.
+- A text to copy goes whole, or past 512 KiB not at all, since a part of it would
+  paste as if it were all. Many terminals take a copy only once set to
+  (`set-clipboard on` in tmux, `allowWindowOps` in xterm, which takes some 100 KB
+  at most), and none says whether it did. A host bounds a copy as its clipboard
+  does.
 
 ### Changed cells and SIMD
 
@@ -548,9 +586,15 @@ frame rate, is `color`'s too: its README has each.
 
 How input is read:
 
-- A standalone ESC press is told from an escape sequence by input pausing 10 ms
-  after it. ESC ESC is Alt+Escape alone, Escape before a paste, and Alt with
-  the key that follows otherwise (rxvt's Alt+arrows).
+- A standalone ESC press is told from an escape sequence by input pausing after
+  it: 10 ms where the terminal answers at once, and behind a slow link the round
+  trip and 10 ms more, up to 100 ms, so a sequence the link cut after its ESC still
+  reads as its key. The round trip is what a terminal that had been quiet answers
+  its last frames in, so a program that draws without a pause keeps the 10 ms
+  ([doc/pacing.md](doc/pacing.md#a-lone-esc)). The key protocol sends no lone ESC
+  for a key, so under it there is no such wait. ESC ESC is Alt+Escape alone,
+  Escape before a paste, a mouse report or an answer of the terminal's, and Alt
+  with the key that follows otherwise (rxvt's Alt+arrows).
 - Otherwise the reader waits on input with no limit, so an idle terminal takes
   no wakeups, and only a lone ESC, a paste, a key protocol exchange or keys held
   on a console bound the wait. On Linux and FreeBSD the wait is Go's poller's,

@@ -114,6 +114,35 @@ func TestAProgramsOwnMessagesCrossThePagesBridge(t *testing.T) {
 	}
 }
 
+// What a Terminal over the page finds on it by assertion
+var _ interface {
+	Host
+	SetCursor(Cursor)
+	SetTitle(string)
+	Copy(Selection, string)
+	Bell()
+} = (*Page)(nil)
+
+// TestATerminalAsksItsPageForATitleACopyAndABell: each crosses to the page as a
+// message of terminal's own, but a copy to the primary selection, which no browser has
+func TestATerminalAsksItsPageForATitleACopyAndABell(t *testing.T) {
+	_, posted := pageWorker(t)
+	term := New()
+	if err := term.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer term.Fini()
+	opened := posted.Length()
+	term.SetTitle("notes\x07")
+	term.Copy(SelectionPrimary, "no")
+	term.Copy(SelectionClipboard, "yes")
+	term.Bell()
+	const want = `[{"type":"title","text":"notes"},{"type":"copy","text":"yes"},{"type":"bell"}]`
+	if got := js.Global().Get("JSON").Call("stringify", posted.Call("slice", opened)).String(); got != want {
+		t.Fatalf("the page was posted\n%s, want\n%s", got, want)
+	}
+}
+
 // TestNewsInitOpensThePageAndFailsWhereNoneIs: New's Terminal is the page, which
 // Init opens: under Node, where no worker defines the bridge, Init says so and Fini
 // has nothing to end. Until a page opens it is the page's grid, 80x24 with none, in
@@ -220,14 +249,16 @@ func TestThePagesEncoderEncodesAsGoDoes(t *testing.T) {
 // scriptedPage is a page with no browser under it, what page.js touches of one
 // standing still: it opens with a program of its own script that draws "Hi" on a
 // background in row 1 through frame.js, its i bold and struck through, and a wide
-// rune after it in italic, and answers what came of it
+// rune after it in italic, then the H under the cursor's bar and its underline, asks
+// for a title and a copy, and answers what came of it
 const scriptedPage = `(async function() {
-	const noop = function() {}, painted = [], glyphs = [];
+	const noop = function() {}, painted = [], glyphs = [], tinted = [];
 	function context() {
 		return new Proxy({}, {
 			get(t, k) {
 				if (k === 'measureText') return () => ({ width: 8, fontBoundingBoxAscent: 12, fontBoundingBoxDescent: 4 });
 				if (k === 'fillRect') return (x, y, w, h) => painted.push([t.fillStyle, x, y, w, h].join(' '));
+				if (k === 'drawImage') return (...a) => a.length === 9 && tinted.push(a[1] / 8);
 				if (k === 'fillText') return (text, x) => glyphs.push([text, ...t.font.match(/bold|italic/g) || [], x].join(' '));
 				return k in t ? t[k] : noop;
 			},
@@ -239,18 +270,22 @@ const scriptedPage = `(async function() {
 		return { clientWidth: w, clientHeight: h, addEventListener: noop, setAttribute: noop, focus: noop,
 			getBoundingClientRect: () => ({ left: 0, top: 0 }), getContext: kind => kind === '2d' ? ctx ||= context() : null };
 	}
-	const had = ['window', 'matchMedia', 'devicePixelRatio', 'addEventListener', 'ResizeObserver', 'document']
+	const had = ['window', 'matchMedia', 'devicePixelRatio', 'addEventListener', 'ResizeObserver', 'document', 'navigator']
 		.map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)]);
 	Object.assign(globalThis, { window: globalThis, devicePixelRatio: 1, addEventListener: noop,
 		matchMedia: () => ({ matches: false, addEventListener: noop, removeEventListener: noop }),
 		ResizeObserver: function() { this.observe = noop; },
 		document: { createElement: () => element(0, 0), addEventListener: noop, documentElement: element(640, 384) } });
+	const copied = [], notices = [];
+	Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {
+		clipboard: { writeText: async text => { if (copied.push(text) > 1) throw new Error('Refused'); } } } });
 	try {
 		PAGE; FRAME;
 		const events = [];
 		let surface;
 		const page = TerminalPage.open({ container: element(640, 384), canvas: element(640, 384), input: element(0, 0),
-			program: ev => events.push(ev), extend: s => { surface = s; return { frame: noop, fit: noop }; } });
+			program: ev => events.push(ev), extend: s => { surface = s; return { frame: noop, fit: noop }; },
+			on: { notice: text => notices.push(text) } });
 		await null;
 		const { cols, rows } = events[0], cells = new DataView(new ArrayBuffer(cols * rows * 12));
 		for (const [i, [rune, attrs]] of [[0x48, 0], [0x69, 0x401], [0x4e00, 0x2004], [0, 0x4004]].entries()) {
@@ -260,9 +295,19 @@ const scriptedPage = `(async function() {
 		}
 		const encoder = TerminalFrame.encoder();
 		page.post({ type: 'frame', data: encoder.encode(cells.buffer, cols, rows) });
-		return JSON.stringify({ events: events, running: page.running, text: [2, 3, 4, 5].map(i => surface.text(cols + i)),
+		const answer = { events: events.slice(), running: page.running, text: [2, 3, 4, 5].map(i => surface.text(cols + i)),
 			again: encoder.encode(cells.buffer, cols, rows), painted: painted.filter(p => p.startsWith('rgb(16,0,0)')),
-			glyphs: glyphs });
+			glyphs: glyphs, cursor: [] };
+		for (const line of [0x80, 0x40]) {
+			tinted.length = 0;
+			page.post({ type: 'frame', data: new Uint8Array(Uint32Array.of(cols, rows, 1, cols + 2, 0x48, line << 24, 0).buffer) });
+			answer.cursor.push(tinted.join(' '));
+		}
+		page.post({ type: 'title', text: 'notes' });
+		for (const text of ['taken', 'refused']) page.post({ type: 'copy', text: text });
+		page.post({ type: 'bell' }); // no sound to be had here, and no harm
+		await new Promise(resolve => setTimeout(resolve));
+		return JSON.stringify(Object.assign(answer, { title: document.title, copied: copied, notices: notices.slice(1) }));
 	} finally {
 		for (const [name, was] of had) was ? Object.defineProperty(globalThis, name, was) : delete globalThis[name];
 		delete globalThis.TerminalPage;
@@ -271,9 +316,10 @@ const scriptedPage = `(async function() {
 })()`
 
 // TestAPageDrawsTheFramesItsOwnScriptEncodes: a page opened with a program of its
-// own script and no Go tells it the grid once open has returned, draws the frame
-// frame.js encoded of its cells, each in its cell, a style's in its font and a wide
-// rune's halves in two slots, a cell apart, and answers it drawn.
+// own script and no Go tells it the grid once open has returned, and draws and answers
+// the frame frame.js encoded: a style in its font, a wide rune's halves in two slots,
+// the cursor's lines over the cell a record marks. It takes a title and a copy, a
+// refused one a notice.
 func TestAPageDrawsTheFramesItsOwnScriptEncodes(t *testing.T) {
 	src := scriptedPage
 	for mark, file := range map[string]string{"PAGE;": "web/page.js", "FRAME;": "web/frame.js"} {
@@ -293,10 +339,11 @@ func TestAPageDrawsTheFramesItsOwnScriptEncodes(t *testing.T) {
 	})
 	defer settle.Release()
 	js.Global().Call("eval", src).Call("then", settle, settle)
-	// The mask's slots are 8 pixels wide: U+FFFD, the five lines, then the glyphs as they came
+	// The mask's slots are 8 pixels wide: U+FFFD, the seven lines, then the glyphs as they came
 	const want = `{"events":[{"type":"resize","cols":80,"rows":24},{"type":"drawn"}],"running":true,"text":["H","i","一",""],` +
 		`"again":null,"painted":["rgb(16,0,0) 16 16 8 16","rgb(16,0,0) 24 16 8 16","rgb(16,0,0) 32 16 8 16","rgb(16,0,0) 40 16 8 16"],` +
-		`"glyphs":["� 0","H 48","i bold 56","一 italic 68","一 italic 68"]}`
+		`"glyphs":["� 0","H 64","i bold 72","一 italic 84","一 italic 84"],"cursor":["8 7","8 6"],` +
+		`"title":"notes","copied":["taken","refused"],"notices":["Not copied: Refused."]}`
 	if got := <-done; got != want {
 		t.Fatalf("the page answered\n%s, want\n%s", got, want)
 	}

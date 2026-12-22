@@ -23,9 +23,11 @@ type outputBuffer struct {
 	cursorX     int
 	cursorY     int
 	cursorValid bool
-	cursorShown bool // the caller shows the cursor; a frame leaves it as it is
-	clearNext   bool // the next frame clears the screen first, inside its synchronized update
-	rep         bool // the terminal repeats the last character (REP), as Init's probe found
+	cursor      Cursor      // the caller's, where a frame ends while it is shown
+	cursorShown bool        // the terminal shows it
+	cursorShape CursorShape // the shape the terminal has it in
+	clearNext   bool        // the next frame clears the screen first, inside its synchronized update
+	rep         bool        // the terminal repeats the last character (REP), as Init's probe found
 
 	diff []uint64 // a row's cells to draw, as ChangedCells marks them
 	wide []bool   // the front's rows that may hold a rune under AttrWide
@@ -196,7 +198,7 @@ func (o *outputBuffer) flush(cells []Cell, width, height int) {
 	b = append(b, csiSyncBegin...)
 	// A host that shows the cursor on its own (a console host repainting, a resize)
 	// would show it where the last cell went: a hidden one is hidden again at each end
-	if !o.cursorShown {
+	if !o.cursor.Visible {
 		b = append(b, csiCursorHide...)
 	}
 	body := len(b)
@@ -242,20 +244,56 @@ func (o *outputBuffer) flush(cells []Cell, width, height int) {
 	}
 	o.unknown = [2]int{}
 
-	// A frame that changed no cell writes nothing, the reset and markers included
+	// A frame that changed no cell writes nothing, the reset and markers included,
+	// but what its cursor changed
 	if len(b) == body {
-		b = b[:start]
+		b = o.appendCursor(b[:start])
 	} else {
 		b = append(b, csiSGR0...)
-		if !o.cursorShown {
+		if o.cursor.Visible {
+			b = o.appendCursor(b)
+		} else {
 			// Home, so a terminal losing rows cuts the bottom ones rather than
 			// scrolling the screen up to keep the cursor in view
-			b = append(o.moveCursorTo(b, 0, 0), csiCursorHide...)
+			b, o.cursorShown = append(o.moveCursorTo(b, 0, 0), csiCursorHide...), false
 		}
 		b = append(b, csiSyncEnd...)
 	}
 	o.buf = b
 	o.lastValid = false
+}
+
+// appendCursor brings the terminal's cursor to the caller's: hidden, or in its
+// shape, at its cell, kept within the screen, and shown
+func (o *outputBuffer) appendCursor(b []byte) []byte {
+	c := &o.cursor
+	if c.Visible {
+		if c.Shape != o.cursorShape {
+			b, o.cursorShape = appendCursorShape(b, c.Shape), c.Shape
+		}
+		b = o.moveCursorTo(b, max(min(c.X, o.width-1), 0), max(min(c.Y, o.height-1), 0))
+	}
+	if c.Visible != o.cursorShown {
+		if o.cursorShown = c.Visible; c.Visible {
+			b = append(b, csiCursorShow...)
+		} else {
+			b = append(b, csiCursorHide...)
+		}
+	}
+	return b
+}
+
+// giveBack appends what leaves the screen to whoever had it before: the cursor
+// shown, in the terminal's own shape where it took another, the main screen,
+// auto-wrap on and no attribute
+func (o *outputBuffer) giveBack() {
+	b := o.buf
+	if o.cursorShape != CursorDefault {
+		b, o.cursorShape = appendCursorShape(b, CursorDefault), CursorDefault
+	}
+	b = append(append(b, csiCursorShow...), csiAltScreenExit...)
+	o.buf = append(append(b, csiAutoWrapOn...), csiSGR0...)
+	o.cursorShown, o.cursorValid = true, false
 }
 
 // rowDiff marks in diff the cells of row y to draw: those that differ from the
@@ -754,12 +792,11 @@ func (o *outputBuffer) appendAttrs(b []byte, fg, bg color.RGB, attr Attr, fgChan
 	return append(b, 'm')
 }
 
-// appendDelta appends the SGR parameters taking the pen's attributes to attr's, and
-// reports whether they are shorter than a reset with both colors, else appends
-// nothing: 22 for bold and dim off, the one kept put back, 23 to 29 for the others
-// turned off, those turned on, an underline in a new shape among them, and the
-// colors that changed. A palette foreground below 8 is restated as bold comes on,
-// since appendColor writes it apart under bold.
+// appendDelta appends the SGR parameters taking the pen's attributes to attr's and
+// the colors that changed, and reports whether they are shorter than a reset with
+// both colors, else appends nothing. 22 ends bold and dim both, so the one kept is
+// put back, and a palette foreground below 8 is restated as bold comes on, since
+// appendColor writes it apart under bold.
 func (o *outputBuffer) appendDelta(b []byte, fg, bg color.RGB, attr Attr, fgChanged, bgChanged bool) ([]byte, bool) {
 	now, last := attr&AttrStyle, o.lastAttr&AttrStyle
 	off, on := last&^now, now&^last

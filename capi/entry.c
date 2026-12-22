@@ -74,6 +74,29 @@ LXT_API int lxt_sync(lxt_terminal *t) { CHECK(t); return lxtgo_sync(H(t)); }
 LXT_API int lxt_clear(lxt_terminal *t, uint32_t rgb) { CHECK(t); return lxtgo_clear(H(t), rgb); }
 LXT_API int lxt_show_cursor(lxt_terminal *t, int visible) { CHECK(t); return lxtgo_show_cursor(H(t), visible != 0); }
 LXT_API int lxt_move_cursor(lxt_terminal *t, int x, int y) { CHECK(t); return lxtgo_move_cursor(H(t), x, y); }
+
+LXT_API int lxt_set_cursor_shape(lxt_terminal *t, int shape) {
+	CHECK(t);
+	if (shape < LXT_CURSOR_DEFAULT || shape > LXT_CURSOR_BAR)
+		return LXT_EINVAL;
+	return lxtgo_set_cursor_shape(H(t), shape);
+}
+
+LXT_API int lxt_set_title(lxt_terminal *t, const char *title, int len) {
+	CHECK(t);
+	if (len < 0 || (!title && len))
+		return LXT_EINVAL;
+	return lxtgo_set_title(H(t), (char *)title, len);
+}
+
+LXT_API int lxt_copy(lxt_terminal *t, int selection, const char *text, int len) {
+	CHECK(t);
+	if (selection < LXT_SELECTION_CLIPBOARD || selection > LXT_SELECTION_PRIMARY || len < 0 || (!text && len))
+		return LXT_EINVAL;
+	return lxtgo_copy(H(t), selection, (char *)text, len);
+}
+
+LXT_API int lxt_bell(lxt_terminal *t) { CHECK(t); return lxtgo_bell(H(t)); }
 LXT_API int64_t lxt_blocked_ns(lxt_terminal *t) { CHECK(t); return lxtgo_blocked_ns(H(t)); }
 
 LXT_API int lxt_poll(lxt_terminal *t, lxt_event *out, int cap, int64_t timeout_ns) {

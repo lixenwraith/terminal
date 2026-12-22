@@ -95,7 +95,8 @@ None runs before `open` has returned.
 - `gesture()`: a key press, or a pointer's press or release, of the player's.
 - `keyboard(up)`: the soft keyboard was asked for or dropped, by `setKeyboard`,
   `toggleKeyboard`, three taps on the bar, or the system dismissing it.
-- `notice(text)`: a sentence that ends nothing: no WebGL, a font that did not load.
+- `notice(text)`: a sentence that ends nothing: no WebGL, a font that did not load,
+  a copy the browser refused.
 - `exit(code, reason)`: the program exited and its worker is ended. `reason` is
   its crash line (`panic: ...`, `fatal error: ...`), else the last line it wrote to
   stderr, which may be empty.
@@ -117,7 +118,8 @@ None runs before `open` has returned.
   `type` terminal does not know goes to what `Page.Handle(type, fn)` registered.
 - `post(msg)`: from a program of the page's own script, what a worker would post:
   `{type: 'frame', data}` with a frame `frame.js` encoded, answered `drawn` before
-  it returns, and `pointer`, `font`, `zoom` and `exit` as Go posts them.
+  it returns, and `pointer`, `font`, `zoom`, `title`, `copy`, `bell` and `exit` as
+  Go posts them.
 - `stop()`: ends the program's worker; no callback follows.
 - `focus()`: focuses the field, so keys reach the program.
 - `lost()`: lets go of every button and finger held, as the page does when its
@@ -159,8 +161,15 @@ None runs before `open` has returned.
   takes a slot a cell, and an emoji is drawn in shades of the cell's color. A rune
   the mask has no room for (the GPU's texture limit, 4096 px a side at most) draws
   as U+FFFD.
-- Lines: an underline in each shape and a strikethrough are drawn in code, on the
-  pixels [`glyph`](../glyph/README.md#lines) has them on. A blink is steady.
+- Lines: an underline in each shape, a strikethrough and the cursor's underline
+  and bar are drawn in code, on the pixels [`glyph`](../glyph/README.md#lines) has
+  them on. A cell's blink is steady; a blinking cursor comes and goes in the
+  program's frames.
+- A title, a copy and a bell the program asks for (`Terminal.SetTitle`, `Copy`,
+  `Bell`): the title is the document's, the copy goes to the browser's clipboard,
+  which it allows a secure page soon after a key or a press, a refusal being a
+  `notice`, and the bell is a short tone, one at a time, muted until the page has
+  had a key or a press. There is no primary selection.
 - A hidden document: the program is told, and every key and button held is let go.
 
 ## extra.js
@@ -244,9 +253,10 @@ A program that draws one red `A`:
 
 Go to page, through `post`: `font` `{data}`, `zoom` `{cell, least, most, step,
 bar}` (the first four each 0 for the page's own, `bar` the bar's rows), `pointer`
-`{enabled, motion}`, `keep` `{name, text}`; any other kind is the program's own
-and reaches `on.message`. The worker itself posts `ready`, `frame`, `exit` and
-`failed`: a program names no kind so.
+`{enabled, motion}`, `keys` `{full}`, `keep` `{name, text}`, `title` `{text}`,
+`copy` `{text}`, `bell` `{}`; any other kind is the program's own and reaches
+`on.message`. The worker itself posts `ready`, `frame`, `exit` and `failed`: a
+program names no kind so.
 
 A frame is `terminal.RuneFrame`: little-endian 32-bit words `cols`, `rows`, `n`,
 then `n` records of four: the cell's index, its rune, foreground and background as
@@ -258,11 +268,14 @@ over the foreground and its high one over the background:
     0x04  italic               0x18  the shape, with an underline: 0x00 single,
     0x08  underline                  0x08 double, 0x10 curly, 0x18 dotted
     0x10  blink                0x20  the left half of a wide rune
-                               0x40  its right half
+    0x40  the cursor's         0x40  its right half
+          underline
+    0x80  the cursor's bar
 
-Reverse and dim are in the colors, and any other bit is clear. A wide rune is two
-records, the rune in both. Each frame is answered with `drawn`; Go sends the next
-after it.
+Reverse, dim and a block cursor are in the colors, and any other bit is clear. A
+wide rune is two records, the rune in both, and a cursor's block or underline is
+over both, its bar over the first. Each frame is answered with `drawn`; Go sends
+the next after it.
 
 Page to Go, through `event` (what `send` posts):
 

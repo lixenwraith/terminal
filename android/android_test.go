@@ -2,8 +2,11 @@ package android
 
 import (
 	"bytes"
+	"encoding/binary"
+	"slices"
 	"testing"
 
+	"github.com/lixenwraith/color"
 	"github.com/lixenwraith/terminal"
 	"github.com/lixenwraith/terminal/atlas"
 	"github.com/lixenwraith/terminal/glyph"
@@ -237,6 +240,37 @@ func TestAZoomAcrossAStrikeHandsTheDrawerItsTextureWithTheZoomedGrid(t *testing.
 		}
 		if v.Zoom(1.25); v.AtlasChanged() != nil || v.Take() != nil {
 			t.Fatalf("raster %v: a zoom within the %d px strike changed the drawer's texture", raster, face.Height)
+		}
+	}
+}
+
+// TestAViewShowsTheCursorAsItsDrawerReadsFrames: a cursor set is in the next take in
+// its shape, over cells and in the raster's pixels alike, and the take after it moves
+// is without it where it was
+func TestAViewShowsTheCursorAsItsDrawerReadsFrames(t *testing.T) {
+	cells := slices.Repeat([]terminal.Cell{{Rune: 'x', Fg: color.RGB{R: 0xff}}}, 4*2)
+	for _, raster := range []bool{false, true} {
+		v := testView(raster, 1)
+		r := glyph.NewRaster(atlas.Hack().Strikes()[0])
+		v.Resize(4*6, 2*12)
+		v.Flush(cells, 4, 2)
+		v.Take()
+		for x, shape := range []terminal.CursorShape{terminal.CursorBar, terminal.CursorUnderline, terminal.CursorBlock} {
+			c := terminal.Cursor{X: x, Y: 1, Visible: true, Shape: shape}
+			v.SetCursor(c)
+			got := v.Take()
+			if raster {
+				r.SetCursor(c)
+				if want := r.Frame(nil, cells, 4, 2, nil); !bytes.Equal(got, want) {
+					t.Errorf("the raster's picture is without %+v", c)
+				}
+				continue
+			}
+			// The cell it left, but for the first, and the one it is over
+			n, last := binary.LittleEndian.Uint32(got[8:]), binary.LittleEndian.Uint32(got[len(got)-16:])
+			if n != min(uint32(x)+1, 2) || last != uint32(4+x) {
+				t.Errorf("under %+v a take has %d records, the last of cell %d", c, n, last)
+			}
 		}
 	}
 }

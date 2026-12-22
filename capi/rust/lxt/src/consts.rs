@@ -214,6 +214,21 @@ impl ColorMode {
     pub const NONE: ColorMode = ColorMode(3);
 }
 
+impl CursorShape {
+    pub const DEFAULT: CursorShape = CursorShape(0);
+    pub const BLOCK_BLINK: CursorShape = CursorShape(1);
+    pub const BLOCK: CursorShape = CursorShape(2);
+    pub const UNDERLINE_BLINK: CursorShape = CursorShape(3);
+    pub const UNDERLINE: CursorShape = CursorShape(4);
+    pub const BAR_BLINK: CursorShape = CursorShape(5);
+    pub const BAR: CursorShape = CursorShape(6);
+}
+
+impl Selection {
+    pub const CLIPBOARD: Selection = Selection(0);
+    pub const PRIMARY: Selection = Selection(1);
+}
+
 impl Attr {
     pub const NONE: Attr = Attr(0x0);
     pub const BOLD: Attr = Attr(0x1);

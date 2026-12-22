@@ -3,6 +3,7 @@ package terminal
 import (
 	"encoding/binary"
 	"slices"
+	"sort"
 	"sync"
 	"time"
 
@@ -11,7 +12,8 @@ import (
 
 // FrameEncoder appends to dst a frame of cols by rows cells as its drawer reads
 // one: the cells changed marks, as ChangedCells does, or every cell for a nil
-// changed
+// changed. Frames draws the cursor over a frame laid out as CellFrame lays one
+// out; in any other the encoder draws it, as a glyph.Raster does.
 type FrameEncoder func(dst []byte, cells []Cell, cols, rows int, changed []uint64) []byte
 
 // Frames hands the frames a Surface receives to a drawer in another runtime, a Java
@@ -30,6 +32,52 @@ type Frames struct {
 	out    []byte    // the encoded frame, reused between takes
 	diff   []uint64  // the cells next changes from shown, as ChangedCells marks them
 	cursor Cursor    // drawn in each frame taken
+	over   overlay   // the cursor in the frame the drawer holds
+}
+
+// overlay is the cursor as a frame has it: over the cells from the first up to the
+// second, none where they are one, in a steady shape
+type overlay struct {
+	from, to int
+	shape    CursorShape
+}
+
+// mark adds the cells to those m marks
+func (o overlay) mark(m []uint64) {
+	for i := o.from; i < o.to; i++ {
+		m[i>>6] |= 1 << (i & 63)
+	}
+}
+
+// The cursor's lines in a CellFrame's record, over its foreground, in bits of the
+// attributes that CellColors leaves clear
+const cursorUnderline, cursorBar = 0x40 << 24, 0x80 << 24
+
+// draw puts the cursor over its cells in frame, where that is a CellFrame's and
+// holds their records: a block swaps a record's colors, a line is a bit of it
+func (o overlay) draw(frame []byte) {
+	const colors = 0xffffff
+	le := binary.LittleEndian
+	n := (len(frame) - 12) / 16
+	if n < 1 || int64(le.Uint32(frame[8:]))*16+12 != int64(len(frame)) {
+		return
+	}
+	record := func(k int) []byte { return frame[12+16*k:][:16] }
+	k := sort.Search(n, func(k int) bool { return int(le.Uint32(record(k))) >= o.from })
+	for ; k < n && int(le.Uint32(record(k))) < o.to; k++ {
+		rec := record(k)
+		fg, bg := le.Uint32(rec[8:]), le.Uint32(rec[12:])
+		switch o.shape {
+		case CursorBlock:
+			fg, bg = fg&^colors|bg&colors, bg&^colors|fg&colors
+		case CursorUnderline:
+			fg |= cursorUnderline
+		case CursorBar:
+			fg |= cursorBar
+		}
+		le.PutUint32(rec[8:], fg)
+		le.PutUint32(rec[12:], bg)
+	}
 }
 
 // NewFrames takes frames for a drawer that reads them as encode writes them, nil
@@ -98,7 +146,7 @@ func (f *Frames) Blocked() time.Duration {
 
 // Take encodes the newest frame for the drawer, valid until the next take: every
 // cell after a resize, a Sync or a SetEncoder, and nil when no cell changed since
-// the frame the drawer holds
+// the frame the drawer holds, nor the cursor over them
 func (f *Frames) Take() []byte {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -107,12 +155,17 @@ func (f *Frames) Take() []byte {
 	}
 	whole := f.whole || len(f.shown) != len(f.next)
 	f.fresh, f.whole, f.since = false, false, time.Time{}
-	// The cursor is drawn in next for the take alone, so shown holds it as drawn
-	f.cursor.Reverse(f.next, f.fw, f.fh)
-	defer f.cursor.Reverse(f.next, f.fw, f.fh)
+	over := overlay{shape: f.cursor.Shape.steady()}
+	if over.from, over.to = f.cursor.Over(f.next, f.fw, f.fh); over.from == over.to {
+		over = overlay{}
+	}
 	var changed []uint64
 	if !whole {
 		f.diff = ChangedCells(f.diff, f.next, f.shown)
+		if over != f.over {
+			f.over.mark(f.diff)
+			over.mark(f.diff)
+		}
 		if !slices.ContainsFunc(f.diff, func(w uint64) bool { return w != 0 }) {
 			return nil
 		}
@@ -123,7 +176,8 @@ func (f *Frames) Take() []byte {
 		encode = RuneFrame
 	}
 	f.out = encode(f.out[:0], f.next, f.fw, f.fh, changed)
-	f.shown = append(f.shown[:0], f.next...)
+	over.draw(f.out)
+	f.shown, f.over = append(f.shown[:0], f.next...), over
 	return f.out
 }
 

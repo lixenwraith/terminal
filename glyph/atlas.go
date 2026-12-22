@@ -223,8 +223,8 @@ func (z Zoom) Scale(f *Font, density, dp, by float64) float64 {
 }
 
 // Texture is a strike as a cell drawer takes it: slots of a mask, one byte a pixel,
-// the kinds of line a cell's attributes ask for and then every glyph with a set bit,
-// in each face the strike's font has. A blank glyph has no slot and is painted as
+// the kinds of line over a cell and then every glyph with a set bit, in each face
+// the strike's font has. A blank glyph has no slot and is painted as
 // background.
 type Texture struct {
 	atlas *Atlas
@@ -236,7 +236,7 @@ type Texture struct {
 // NewTexture encodes a, with the faces of its font at its size, as little-endian
 // words and bytes: cell width, height and slot count, then each slot's rows one
 // below the last with 255 where it is set, an underline single, double, curly and
-// dotted and a strikethrough first
+// dotted, a strikethrough and the cursor's underline and bar first
 func NewTexture(a *Atlas) *Texture {
 	t := &Texture{atlas: a, faces: a.faces()}
 	t.bytes = appendWords(t.bytes, uint32(a.Width), uint32(a.Height), 0)

@@ -34,6 +34,10 @@ int main() {
 	EXPECT(t.flush(cells, 2, 2) == LXT_OK);
 	EXPECT(t.flush(cells, 3, 2) == LXT_EINVAL); // more cells than the span holds
 
+	EXPECT(t.set_cursor_shape(LXT_CURSOR_BAR) == LXT_OK && t.set_cursor_shape(LXT_CURSOR_BAR + 1) == LXT_EINVAL);
+	EXPECT(t.set_title("title") == LXT_OK && t.set_title({}) == LXT_OK && t.bell() == LXT_OK);
+	EXPECT(t.copy(LXT_SELECTION_PRIMARY, "text") == LXT_OK && t.copy(-1, "text") == LXT_EINVAL);
+
 	int calls = 0;
 	EXPECT(t.on_resize([&calls](int, int) { calls++; }) == LXT_OK);
 	EXPECT(t.on_resize(nullptr) == LXT_OK);

@@ -40,6 +40,8 @@ var exposed = []struct {
 	{"MouseAction", "MouseAction", false},
 	{"MouseMode", "MouseMode", true},
 	{"ColorMode", "ColorMode", false},
+	{"CursorShape", "Cursor", false},
+	{"Selection", "Selection", false},
 	{"Attr", "Attr", true},
 }
 

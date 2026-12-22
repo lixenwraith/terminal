@@ -326,6 +326,50 @@ func lxtgo_move_cursor(p C.uintptr_t, x, y C.int) (rc C.int) {
 	return C.LXT_OK
 }
 
+//export lxtgo_set_cursor_shape
+func lxtgo_set_cursor_shape(p C.uintptr_t, shape C.int) (rc C.int) {
+	h := lookup(p)
+	if h == nil {
+		return C.LXT_EINVAL
+	}
+	defer h.rescue(&rc)
+	h.t.SetCursorShape(terminal.CursorShape(shape))
+	return C.LXT_OK
+}
+
+//export lxtgo_set_title
+func lxtgo_set_title(p C.uintptr_t, title *C.char, n C.int) (rc C.int) {
+	h := lookup(p)
+	if h == nil {
+		return C.LXT_EINVAL
+	}
+	defer h.rescue(&rc)
+	h.t.SetTitle(C.GoStringN(title, n))
+	return C.LXT_OK
+}
+
+//export lxtgo_copy
+func lxtgo_copy(p C.uintptr_t, sel C.int, text *C.char, n C.int) (rc C.int) {
+	h := lookup(p)
+	if h == nil {
+		return C.LXT_EINVAL
+	}
+	defer h.rescue(&rc)
+	h.t.Copy(terminal.Selection(sel), C.GoStringN(text, n))
+	return C.LXT_OK
+}
+
+//export lxtgo_bell
+func lxtgo_bell(p C.uintptr_t) (rc C.int) {
+	h := lookup(p)
+	if h == nil {
+		return C.LXT_EINVAL
+	}
+	defer h.rescue(&rc)
+	h.t.Bell()
+	return C.LXT_OK
+}
+
 //export lxtgo_blocked_ns
 func lxtgo_blocked_ns(p C.uintptr_t) (ns C.int64_t) {
 	h := lookup(p)

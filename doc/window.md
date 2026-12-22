@@ -75,6 +75,10 @@ fifteen runs each in turn: microseconds a frame.
   rows differ in their last column alone.
 - A cell drawn gains by four pixels stored at a time, and by two colors mixed for
   it, not 65, where it is a whole multiple of the strike.
+- v0.30.0 draws the cursor over its cells and not as one of them. Measured so
+  against v0.29.0, the least moved by -9 to +5 %, where a second copy of v0.29.0
+  moved by -10 to +21. A frame whose cursor alone moved takes 3.0 µs at 12x24 as a
+  block, as before, and 2.4 as a line.
 
 Why the server copies where GL draws on the CPU: v0.19.0 through GL against the
 release after it through the copy, measured the same way, a second copy of v0.19.0

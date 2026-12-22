@@ -51,8 +51,9 @@ type View struct {
 	events  chan terminal.Event
 	keys    terminal.HostKeys
 	pointer atomic.Bool
-	covered atomic.Int32 // the pixels at the view's foot the keyboard covers, 0 while it is down
-	finger  struct {     // the cell a pressed finger last reported; the UI thread's alone
+	cursor  atomic.Pointer[terminal.Cursor] // for the raster, nil until SetCursor
+	covered atomic.Int32                    // the pixels at the view's foot the keyboard covers, 0 while it is down
+	finger  struct {                        // the cell a pressed finger last reported; the UI thread's alone
 		down bool
 		x, y int
 	}
@@ -87,12 +88,24 @@ func (v *View) setCell() {
 }
 
 // encoder writes frames as the drawer holding tex reads them: cells naming its
-// slots, or the pixels of its strike's raster
+// slots, or the pixels of its strike's raster, which has the cursor in them
 func (v *View) encoder() terminal.FrameEncoder {
-	if v.raster {
-		return glyph.NewRaster(v.tex.Atlas()).Frame
+	if !v.raster {
+		return v.tex.Frame
 	}
-	return v.tex.Frame
+	r := glyph.NewRaster(v.tex.Atlas())
+	return func(dst []byte, cells []terminal.Cell, cols, rows int, changed []uint64) []byte {
+		if c := v.cursor.Load(); c != nil {
+			r.SetCursor(*c)
+		}
+		return r.Frame(dst, cells, cols, rows, changed)
+	}
+}
+
+// SetCursor draws c in the frames taken from the next on, the newest again for it
+func (v *View) SetCursor(c terminal.Cursor) {
+	v.cursor.Store(&c)
+	v.Frames.SetCursor(c)
 }
 
 // Atlas is the texture of the strike frames are encoded for, as glyph.NewTexture

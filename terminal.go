@@ -1,15 +1,19 @@
 package terminal
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/signal"
 	"runtime"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/lixenwraith/color"
 	"golang.org/x/term"
@@ -109,11 +113,32 @@ type Terminal interface {
 	// Clear fills screen with specified background color
 	Clear(bg color.RGB)
 
-	// SetCursorVisible shows/hides cursor
+	// SetCursorVisible shows or hides the cursor. The three cursor calls are kept
+	// from frame to frame: a shown cursor's frame ends at it, inside the frame's
+	// own update, so a program places it ahead of Flush; with no frame to come, a
+	// call goes out on its own
 	SetCursorVisible(visible bool)
 
-	// MoveCursor positions cursor (0-indexed)
+	// MoveCursor places the cursor at cell x, y from the top left, 0, 0, kept
+	// within the screen
 	MoveCursor(x, y int)
+
+	// SetCursorShape has the cursor drawn in shape while it is shown; Fini gives
+	// a terminal its own back
+	SetCursorShape(shape CursorShape)
+
+	// SetTitle names the terminal's window, or the host's, as text alone: control
+	// characters are left out, and a title past 1024 bytes is cut there. Fini gives
+	// a terminal that keeps titles back the one it had
+	SetTitle(title string)
+
+	// Copy hands text to sel, where any program's paste finds it. A terminal is
+	// sent it as OSC 52, which it may be set to refuse and never answers, and
+	// nothing of a text past 512 KiB; a host takes what its own clipboard does
+	Copy(sel Selection, text string)
+
+	// Bell rings the terminal's bell, or the host's
+	Bell()
 
 	// Sync has the next frame clear the screen and draw over it
 	Sync()
@@ -144,12 +169,11 @@ type Terminal interface {
 	// the program as the signal would have. Off, the signals are the program's
 	SetSignalMode(on bool) error
 
-	// SetKeyReport asks for keys at level report and returns at once: releases
-	// and keys in full come through the first source in allow the terminal has,
-	// the console before the protocol, keys in full from its bytes with none,
-	// and KeyReportPresses gives the source up. An EventKeyReport follows with
-	// what the terminal reports now, asks not yet acted on answered together by
-	// the latest; a change of source ends the holds it leaves as Lost
+	// SetKeyReport asks for keys at level report, through the first source in allow
+	// the terminal has, the console before the protocol, keys in full from its bytes
+	// with none; KeyReportPresses gives the source up. It returns at once: an
+	// EventKeyReport follows with what the terminal reports now, one for asks not yet
+	// acted on; a change of source ends the holds it leaves as Lost
 	SetKeyReport(report KeyReport, allow KeySource) error
 }
 
@@ -157,6 +181,16 @@ type ResizeEvent struct {
 	Width  int
 	Height int
 }
+
+// Selection is what the system keeps for a copy and a paste: the clipboard, or
+// the primary selection, the text last selected, which X11 pastes with a middle
+// click. A system that has no primary keeps nothing of a copy to it.
+type Selection uint8
+
+const (
+	SelectionClipboard Selection = iota
+	SelectionPrimary
+)
 
 // Stats is what a Terminal from New or NewWithBackend did with the frames handed
 // to it and what its pace measured, for a debug log. It is read by assertion,
@@ -196,8 +230,6 @@ type termImpl struct {
 	resizeCh    chan ResizeEvent
 	syntheticCh chan Event
 
-	cursorVisible atomic.Bool
-
 	mu          sync.Mutex
 	initialized bool
 	finalized   bool
@@ -210,6 +242,8 @@ type termImpl struct {
 	keyProto    bool // the key protocol's flags are pushed
 	protoFocus  bool // the key protocol reads focus reports, to end its holds
 	consoleRaw  bool // the console's keyboard is raw: mouse reports wait
+	titled      bool // the terminal shows title, over the one it keeps for Fini
+	title       string
 
 	// The signals that close the terminal: whether SetSignalMode has them taken,
 	// the channel they come on while they are, and the event one posts
@@ -228,8 +262,6 @@ type termImpl struct {
 	heldW      int
 	heldH      int
 	holding    bool
-	moveTo     [2]int // a cursor move asked for while a frame was held, to follow it
-	moving     bool
 	writeSince atomic.Int64  // unix nanoseconds the write out began; zero when none is
 	drained    chan struct{} // a drain left nothing queued
 	wake       chan struct{}
@@ -242,6 +274,18 @@ type termImpl struct {
 	pace      pace
 	answered  chan struct{}
 	paceTimer *time.Timer
+
+	// The delays of the last answers that told the round trip, newest over oldest,
+	// and how many have. Guarded by mu.
+	trips [8]time.Duration
+	told  int
+
+	// The cursor's calls no frame has taken go out as cursorTimer fires, which it is
+	// due to; flushed is when the last frame that ended at a shown cursor was
+	// rendered. Guarded by mu.
+	cursorTimer *time.Timer
+	cursorDue   bool
+	flushed     time.Time
 
 	// The size of the last resize posted, width<<32 | height, zero before one, and
 	// the counts Stats reads, guarded by mu
@@ -315,7 +359,7 @@ func (t *termImpl) Init() error {
 	t.input = newInputReader(t.backend)
 	t.input.sources = backendKeySources(t.backend)
 	t.input.write = t.keyWrite
-	t.input.status = t.paceAnswer
+	t.input.status, t.input.trip = t.answer, t.trip
 	if t.input.console = backendConsole(t.backend); t.input.console != nil {
 		t.input.keysRaw, t.input.keysCooked = t.keysRaw, t.keysCooked
 	}
@@ -328,8 +372,6 @@ func (t *termImpl) Init() error {
 	o.buf = append(o.buf, csiAltScreenEnter...)
 	o.buf = append(o.buf, csiCursorHide...)
 	o.buf = append(o.buf, csiAutoWrapOff...)
-
-	t.cursorVisible.Store(false)
 
 	// The probes: REP's ahead of the clear that wipes it, and the pace's, which
 	// paces a terminal that answers it. A console is local, and answers there
@@ -406,11 +448,7 @@ func (t *termImpl) Suspend() error {
 	if t.focus || t.protoFocus {
 		o.buf = append(o.buf, csiFocusOff...)
 	}
-	o.buf = append(o.buf, csiCursorShow...)
-	o.buf = append(o.buf, csiAltScreenExit...)
-	o.buf = append(o.buf, csiAutoWrapOn...)
-	o.buf = append(o.buf, csiSGR0...)
-	t.sendLocked()
+	t.giveBackLocked()
 	t.idleLocked(finiDrainTimeout)
 	t.paceSettleLocked()
 	t.mu.Unlock()
@@ -423,10 +461,11 @@ func (t *termImpl) Suspend() error {
 	close(t.resumed)
 	o.buf = append(o.buf, csiAltScreenEnter...)
 	o.clearNext = true
-	if !t.cursorVisible.Load() {
-		o.buf = append(o.buf, csiCursorHide...)
-	}
 	o.buf = append(o.buf, csiAutoWrapOff...)
+	if t.titled {
+		t.titleLocked()
+	}
+	t.shapedLocked()
 	if t.paste {
 		o.buf = append(o.buf, csiPasteOn...)
 	}
@@ -442,9 +481,20 @@ func (t *termImpl) Suspend() error {
 	}
 	t.mouseBackLocked()
 	t.releaseLocked()
-	t.movedLocked()
-	t.sendLocked()
+	t.cursorLocked()
 	return err
+}
+
+// giveBackLocked sends what leaves the screen to whoever had it before, the
+// title it had first. Caller MUST hold mu.
+func (t *termImpl) giveBackLocked() {
+	if t.titled {
+		t.output.buf = append(t.output.buf, csiTitlePop...)
+	}
+	t.output.giveBack()
+	titlePushed.Store(false)
+	cursorShaped.Store(false)
+	t.sendLocked()
 }
 
 // awaitResumeLocked waits, mu released meanwhile, until no suspend is in
@@ -481,8 +531,10 @@ func (t *termImpl) Fini() {
 	t.finalized = true
 	defer close(t.finiDone)
 	t.holding = false // a frame not yet drawn is not drawn over the restored screen
-	if t.paceTimer != nil {
-		t.paceTimer.Stop()
+	for _, timer := range [...]*time.Timer{t.paceTimer, t.cursorTimer} {
+		if timer != nil {
+			timer.Stop()
+		}
 	}
 	o := t.output
 
@@ -517,13 +569,7 @@ func (t *termImpl) Fini() {
 	}
 	t.mu.Lock()
 
-	// Show the cursor, leave the alternate screen, then turn auto-wrap back on for
-	// the main buffer and reset attributes
-	o.buf = append(o.buf, csiCursorShow...)
-	o.buf = append(o.buf, csiAltScreenExit...)
-	o.buf = append(o.buf, csiAutoWrapOn...)
-	o.buf = append(o.buf, csiSGR0...)
-	t.sendLocked()
+	t.giveBackLocked()
 	t.mu.Unlock()
 
 	// The restoring sequences leave before raw mode does, unless the terminal has
@@ -579,7 +625,6 @@ func (t *termImpl) Flush(cells []Cell, width, height int) {
 	// A frame is a whole screen, so one rendered now supersedes any held
 	t.holding = false
 	t.renderLocked(cells, width, height)
-	t.movedLocked()
 }
 
 // waitsLocked reports whether a frame flushed now waits, as one does while
@@ -603,6 +648,13 @@ func (t *termImpl) renderLocked(cells []Cell, width, height int) {
 		return
 	}
 	t.stats.Drawn++
+	if t.cursorDue { // the frame takes it
+		t.cursorDue = false
+		t.cursorTimer.Stop()
+	}
+	if t.output.cursor.Visible {
+		t.flushed = time.Now()
+	}
 
 	if t.pace.state == paceOff {
 		t.output.flush(cells, width, height)
@@ -628,19 +680,38 @@ func (t *termImpl) releaseLocked() {
 	if t.holding {
 		t.holding = false
 		t.renderLocked(t.held, t.heldW, t.heldH)
-		t.movedLocked()
 	}
 }
 
-// movedLocked writes the cursor move asked for while a frame was held, after the
-// frame drawn in its place. Caller MUST hold mu.
-func (t *termImpl) movedLocked() {
-	if t.moving {
-		t.moving = false
-		t.output.invalidateCursor()
-		t.output.buf = appendCursorPos(t.output.buf, t.moveTo[0], t.moveTo[1])
-		t.sendLocked()
+// An answer tells the round trip where the terminal had tripBytes at most to take for
+// it and had been quiet for tripQuiet: over a heavy frame, or while it still draws
+// the last, a terminal at hand is as late as one behind a link (doc/pacing.md)
+const (
+	tripBytes = 16 << 10
+	tripQuiet = 100 * time.Millisecond
+)
+
+// answer takes the terminal's answer to its oldest request out, for the input reader
+func (t *termImpl) answer() {
+	t.mu.Lock()
+	if p := &t.pace; p.n > 0 {
+		if f := &p.out[p.head]; f.took == p.took && f.bytes <= tripBytes && f.at.Sub(f.heard) >= tripQuiet {
+			t.trips[t.told%len(t.trips)] = time.Since(f.at)
+			t.told++
+		}
 	}
+	t.mu.Unlock()
+	t.paceAnswer()
+}
+
+// trip is the least the last answers told of the round trip, zero until enough have
+func (t *termImpl) trip() time.Duration {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.told < len(t.trips) {
+		return 0
+	}
+	return slices.Min(t.trips[:])
 }
 
 // Stats is what the terminal did with its frames so far, and its pace's measures
@@ -685,65 +756,158 @@ func (t *termImpl) Clear(bg color.RGB) {
 
 	t.releaseLocked()
 	t.output.clear(bg, 0)
-	t.sendLocked()
+	t.cursorLocked()
 }
 
-// SetCursorVisible shows/hides cursor
+// cursorWait is how long a cursor call waits for the frame it was made ahead of;
+// one so soon behind a frame is that frame's, and goes at once
+const cursorWait = time.Millisecond
+
+// cursorShaped and titlePushed are whether a Terminal gave the terminal a cursor's
+// shape or a title of its own, for EmergencyReset to give the terminal's back
+var cursorShaped, titlePushed atomic.Bool
+
 func (t *termImpl) SetCursorVisible(visible bool) {
-	if t.cursorVisible.Swap(visible) == visible {
-		return
-	}
+	t.setCursor(func(c *Cursor) { c.Visible = visible })
+}
 
+func (t *termImpl) MoveCursor(x, y int) {
+	t.setCursor(func(c *Cursor) { c.X, c.Y = x, y })
+}
+
+func (t *termImpl) SetCursorShape(shape CursorShape) {
+	t.setCursor(func(c *Cursor) { c.Shape = shape.known() })
+}
+
+// setCursor changes the cursor frames end at. A frame held, the screen's return
+// from a suspend or a frame flushed within cursorWait takes it; else it goes out on
+// its own.
+func (t *termImpl) setCursor(set func(c *Cursor)) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-
 	if !t.initialized || t.finalized {
 		return
 	}
-	if t.suspended {
-		t.output.cursorShown = visible // shown or hidden as the screen comes back
+	was := t.output.cursor
+	set(&t.output.cursor)
+	t.shapedLocked()
+	switch {
+	case t.output.cursor == was, t.cursorDue, t.holding, t.suspended:
+	case time.Since(t.flushed) < cursorWait:
+		t.cursorLocked()
+	default:
+		t.cursorDue = true
+		if t.cursorTimer != nil {
+			t.cursorTimer.Reset(cursorWait)
+			return
+		}
+		t.cursorTimer = time.AfterFunc(cursorWait, func() {
+			t.mu.Lock()
+			defer t.mu.Unlock()
+			t.cursorDue = false
+			t.cursorLocked()
+		})
+	}
+}
+
+// cursorLocked sends what changed of the cursor and no frame has taken, unless a
+// held one, or the screen's return, is to. Caller MUST hold mu.
+func (t *termImpl) cursorLocked() {
+	if !t.holding && !t.suspended && !t.finalized {
+		t.output.buf = t.output.appendCursor(t.output.buf)
+		t.sendLocked()
+	}
+}
+
+// shapedLocked notes for EmergencyReset a shape the terminal is given or about to
+// be. Caller MUST hold mu.
+func (t *termImpl) shapedLocked() {
+	if t.output.cursor.Shape != CursorDefault {
+		cursorShaped.Store(true)
+	}
+}
+
+// titleMost bounds a title in bytes: a longer one is cut there, between characters
+const titleMost = 1024
+
+// titleText is title as text alone, cut to titleMost. A control character would
+// end the sequence that carries it and begin another of the title's own: each is
+// left out, and a byte that is no UTF-8, as an 8-bit control is, goes as U+FFFD.
+func titleText(title string) string {
+	title = strings.Map(func(r rune) rune {
+		if printable(r) {
+			return r
+		}
+		return -1
+	}, title)
+	if len(title) > titleMost {
+		n := titleMost
+		for !utf8.RuneStart(title[n]) {
+			n--
+		}
+		title = title[:n]
+	}
+	return title
+}
+
+// SetTitle names the terminal's window, the first time over the title it is told
+// to keep; while suspended it is the title the screen comes back with
+func (t *termImpl) SetTitle(title string) {
+	title = titleText(title)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if !t.initialized || t.finalized || t.titled && title == t.title {
 		return
 	}
-
-	t.releaseLocked()
-	t.output.cursorShown = visible
-	if visible {
-		t.output.buf = append(t.output.buf, csiCursorShow...)
-	} else {
-		t.output.buf = append(t.output.buf, csiCursorHide...)
+	first := !t.titled
+	t.titled, t.title = true, title
+	switch {
+	case t.suspended:
+		return
+	case first:
+		t.titleLocked()
+	default:
+		t.output.buf = appendTitle(t.output.buf, title)
 	}
 	t.sendLocked()
 }
 
-// MoveCursor positions cursor (0-indexed)
-func (t *termImpl) MoveCursor(x, y int) {
+// titleLocked queues the title over the one the terminal keeps from here on.
+// Caller MUST hold mu.
+func (t *termImpl) titleLocked() {
+	titlePushed.Store(true)
+	t.output.buf = appendTitle(append(t.output.buf, csiTitlePush...), t.title)
+}
+
+// copyMost bounds a text copied to a terminal, in bytes. Nothing is sent of a
+// longer one: half of it would paste as if it were all. tmux takes 786 KB, which
+// base64 makes the 1 MB of its longest sequence.
+const copyMost = 512 << 10
+
+// Copy hands text to the terminal's selection, once a suspend in progress has
+// taken the screen back
+func (t *termImpl) Copy(sel Selection, text string) {
+	if sel > SelectionPrimary || len(text) > copyMost {
+		return
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-
+	t.awaitResumeLocked()
 	if !t.initialized || t.finalized {
 		return
 	}
+	b := append(append(t.output.buf, oscCopy...), "cp"[sel], ';')
+	t.output.buf = append(base64.StdEncoding.AppendEncode(b, []byte(text)), st...)
+	t.sendLocked()
+}
 
-	w, h := t.backend.Size()
-	if x < 0 {
-		x = 0
-	}
-	if y < 0 {
-		y = 0
-	}
-	if x >= w {
-		x = w - 1
-	}
-	if y >= h {
-		y = h - 1
-	}
-
-	// A held frame stays held, for a newer one to replace, and the move follows
-	// whichever is drawn: a program placing a shown cursor after each frame queues
-	// no frame for it. While suspended the move waits for the screen.
-	t.moveTo, t.moving = [2]int{x, y}, true
-	if !t.holding && !t.suspended {
-		t.movedLocked()
+// Bell rings the bell of a terminal whose screen is the program's
+func (t *termImpl) Bell() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.initialized && !t.finalized && !t.suspended {
+		t.output.buf = append(t.output.buf, '\a')
+		t.sendLocked()
 	}
 }
 
@@ -1137,6 +1301,12 @@ func EmergencyReset(w io.Writer) {
 	w.Write(csiFocusOff)
 	if keyProtoPushed.Load() {
 		w.Write(csiKeyPop)
+	}
+	if titlePushed.Load() {
+		w.Write(csiTitlePop)
+	}
+	if cursorShaped.Load() {
+		w.Write(appendCursorShape(nil, CursorDefault))
 	}
 
 	w.Write(csiCursorShow)

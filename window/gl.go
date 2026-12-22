@@ -70,6 +70,7 @@ var (
 	xExtendedMaxRequestSize func(dpy uintptr) int64
 	xSetErrorHandler        func(handler uintptr) uintptr
 	xFree                   func(data *byte) int32
+	xBell                   func(dpy uintptr, percent int32) int32
 	xSync                   func(dpy uintptr, discard int32) int32
 	xDefaultVisual          func(dpy uintptr, screen int32) *xVisual
 	xDefaultDepth           func(dpy uintptr, screen int32) int32
@@ -230,7 +231,7 @@ var xSyms = []symbol{
 	{"XSetSelectionOwner", &xSetSelectionOwner}, {"XSendEvent", &xSendEvent}, {"XChangeProperty", &xChangeBytes},
 	{"XMaxRequestSize", &xMaxRequestSize}, {"XExtendedMaxRequestSize", &xExtendedMaxRequestSize},
 	{"XSetErrorHandler", &xSetErrorHandler},
-	{"XFree", &xFree}, {"XSync", &xSync},
+	{"XFree", &xFree}, {"XBell", &xBell}, {"XSync", &xSync},
 	{"XDefaultVisual", &xDefaultVisual}, {"XDefaultDepth", &xDefaultDepth}, {"XDefaultGC", &xDefaultGC},
 	{"XCreateImage", &xCreateImage}, {"XPutImage", &xPutImage}, {"XCopyArea", &xCopyArea},
 	{"XClearArea", &xClearArea},
