@@ -30,7 +30,8 @@ Each host that draws was run without its real hardware:
   its desktop OpenGL: the tests that draw, vif zoomed across the strikes, and
   alterm's styles and cursors. Not run: a GPU Mesa drives, an X server with no
   compositor, a 4K display, FreeBSD on a desktop, `ssh -X` over a real link, a
-  server of the other byte order, a visual with red in the low byte.
+  server of the other byte order, a visual with red in the low byte; `SetCell` and a
+  server that goes away on a GPU, `SetFullscreen` under a manager but openbox.
 - The Android view: its tests, and a Go drawer over its texture. A strike swap
   under a drawer's own thread, and the styles as a Java one paints them, need an app
   on a device.
@@ -133,9 +134,9 @@ Run under Wine 9.0 on Xvfb and on Windows 11 on amd64: its tests,
 `BenchmarkPresent` and a program in it, a border dragged under Windows' own size
 loop. Not run: Windows 10, arm64, a DPI change between monitors, an input
 method, dead keys and left Ctrl+Alt as Windows delivers them, a touch screen, a
-high-refresh display. Closes with `go test -v ./...` in `window\` and a program
-zoomed across the strikes on Windows 10 and 11, amd64 and arm64; what a run
-finds becomes its own item.
+high-refresh display, `SetCell` and `SetFullscreen` but under Wine. Closes with
+`go test -v ./...` in `window\` and a program zoomed across the strikes on Windows
+10 and 11, amd64 and arm64; what a run finds becomes its own item.
 
 ## The Windows window's copy is not measured on Windows
 
@@ -498,12 +499,13 @@ process. Who destroyed it is not found; the manager's frame for the window befor
 is suspected. Closes with the requests of both read as it happens (`xtrace`),
 and the window made again or the error posted as `EventClosed`.
 
-## The X window wakes ten times a second and ends with its server
+## A jump of the cell in a 4K window shows part of the last frame
 
 - Priority: P3
-- Affected files: `window/window_x11.go` (`watch`), `window/gl.go` (`load`)
+- Affected files: `window/gl.go` (`drawer.show`)
 
-`watch` polls the X connection every 100 ms to notice `Close`, and no error
-handler is set, so a server that goes away ends the process inside Xlib with no
-`Fini`. Closes with a pipe polled beside the connection, and an exit handler
-(`XSetIOErrorExitHandler`) where libX11 has one, posting `EventClosed`.
+`SetCell` from the font's smallest strike to its largest cell has the last frame
+drawn eight times as wide until the program draws the new grid: 30,720 pixels in a
+4K window, past the 16,384 many a GPU's viewport ends at, so a quarter of the window
+is black for that frame. The raster is handed no cells that lie outside the window
+(`rasterize`). Closes with the cells' drawer handed the frame less those too.

@@ -385,16 +385,20 @@ func TestOnlyAWholeMultipleOfTheStrikeIsStretched(t *testing.T) {
 
 // TestTheWindowShowsTheRastersPixels: a frame posted is one paint, and whatever it
 // changed, no row, one, some, all, or rows that moved, the window then shows the
-// frame glyph.Raster draws, pixel for pixel, at its own cell and stretched by 2; a
-// part of it the system lost is drawn again with no frame posted
+// frame glyph.Raster draws, pixel for pixel, at its own cell, stretched by 2 and at
+// the largest SetCell gives; a part of it the system lost is drawn again with no
+// frame posted
 func TestTheWindowShowsTheRastersPixels(t *testing.T) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	if err := load(); err != nil {
 		t.Skip(err)
 	}
-	for _, scale := range []int{1, 2} {
-		cfg := Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 9, Scale: scale}
+	for i, scale := range []int{1, 2, 1} {
+		cfg, largest := Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 9, Scale: scale}, i == 2
+		if largest {
+			cfg.Rows = 16 // 4 of the largest cell
+		}
 		w := newWindow(cfg)
 		if err := w.open(cfg); err != nil {
 			t.Skip(err)
@@ -417,6 +421,13 @@ func TestTheWindowShowsTheRastersPixels(t *testing.T) {
 			return paints
 		}
 		painted() // what showing the window owes
+		if largest {
+			w.SetCell(1000)
+			painted()
+			if cfg.Cols, cfg.Rows = w.Size(); w.Cell() != 96 || cfg.Cols != 5 || cfg.Rows != 4 {
+				t.Fatalf("a cell of %v dp, a %dx%d grid; want 96 dp, 5x4", w.Cell(), cfg.Cols, cfg.Rows)
+			}
+		}
 		info := bitmapInfo{width: int32(w.winW), height: -int32(w.winH), planes: 1, bits: 32}
 		info.size = uint32(unsafe.Sizeof(info))
 		var bits uintptr
@@ -455,7 +466,7 @@ func TestTheWindowShowsTheRastersPixels(t *testing.T) {
 				t.Errorf("scale %d, frame %d: %d of %d pixels are not the raster's", scale, k, wrong, len(got)/4)
 			}
 		}
-		if scrolled != 4 {
+		if scrolled != 4 && !largest { // in 4 rows a step draws them all
 			t.Errorf("scale %d: %d frames moved rows, want the 4 that a step moved them in", scale, scrolled)
 		}
 		w.once.Do(func() { close(w.stop) })
@@ -575,6 +586,59 @@ func TestAWindowOpensHoldingTheGridOnScreen(t *testing.T) {
 	}
 }
 
+// TestFullScreenIsSetAndReadByTheProgram: SetFullscreen covers the window's monitor and
+// puts back the size it had, posting each as a resize, and Fullscreen reads which,
+// whatever Config.NoFullscreenChords is; asked twice for one it stays, and a minimized
+// window is restored to it
+func TestFullScreenIsSetAndReadByTheProgram(t *testing.T) {
+	w, err := Open(Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 10, NoFullscreenChords: true})
+	if err != nil {
+		t.Skip(err)
+	}
+	defer w.Close()
+	over := w.monitor().monitor
+	whole := [2]int{int(over.Right-over.Left) / 12, int(over.Bottom-over.Top) / 24}
+	resized := func(what string, want [2]int) {
+		t.Helper()
+		for until := time.After(5 * time.Second); ; {
+			select {
+			case ev := <-w.Events():
+				if ev.Type != terminal.EventResize {
+					continue
+				}
+				if got := [2]int{ev.Width, ev.Height}; got != want || w.Fullscreen() != (want == whole) {
+					t.Errorf("%s: a resize to %v, full screen %v; want %v", what, got, w.Fullscreen(), want)
+				}
+			case <-until:
+				t.Errorf("%s: no resize", what)
+			}
+			return
+		}
+	}
+	until := func(done func() bool) {
+		for by := time.Now().Add(5 * time.Second); !done() && time.Now().Before(by); {
+			time.Sleep(time.Millisecond)
+		}
+	}
+	w.SetFullscreen(true)
+	resized("set", whole)
+	w.SetFullscreen(true)
+	until(func() bool {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		return w.fill == nil // heeded
+	})
+	w.SetFullscreen(false)
+	resized("set back", [2]int{20, 10})
+	w.Suspend()
+	until(func() bool {
+		iconic, _, _ := procIsIconic.Call(w.hwnd)
+		return iconic != 0
+	})
+	w.SetFullscreen(true)
+	resized("set while minimized", whole)
+}
+
 // TestACopyIsWhatAPasteReads: text a window copies to the clipboard is the paste
 // it posts when asked, its line ends LF again, and a copy to the primary
 // selection, which Windows has none of, leaves the clipboard its own
@@ -585,8 +649,9 @@ func TestACopyIsWhatAPasteReads(t *testing.T) {
 	}
 	defer w.Close()
 	const text = "héllo\nworld ✓ 𝄞"
-	w.Copy(Clipboard, text)
-	w.Copy(Primary, "selected")
+	if !w.Copy(Clipboard, text) || w.Copy(Primary, "selected") {
+		t.Error("want a copy to the clipboard to go, and none to the primary selection")
+	}
 	w.Paste(Clipboard)
 	for until := time.After(10 * time.Second); ; {
 		select {

@@ -59,7 +59,7 @@ const tests = {
     async 'a close ends a wait, and a closed terminal is no argument'() {
         const t = new lxt.Terminal();
         t.flush(new lxt.Frame(1, 1)); // dropped, as before init
-        t.copy(lxt.SELECTION_PRIMARY, '\u00e9'.repeat(400)); // and so is this
+        assert.equal(t.copy(lxt.SELECTION_PRIMARY, '\u00e9'.repeat(400)), false);
         assert.throws(() => t.copy(lxt.SELECTION_PRIMARY + 1, ''), RangeError);
         assert.throws(() => t.setCursorShape(lxt.CURSOR_BAR + 1), RangeError);
         const waiting = t.poll();

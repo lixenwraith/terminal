@@ -127,24 +127,30 @@ type desktopHost struct {
 
 func (h *desktopHost) SetTitle(title string) { h.asked = append(h.asked, "title "+title) }
 func (h *desktopHost) Bell()                 { h.asked = append(h.asked, "bell") }
-func (h *desktopHost) Copy(sel Selection, text string) {
+func (h *desktopHost) Copy(sel Selection, text string) bool {
 	h.asked = append(h.asked, fmt.Sprintf("copy %d to %d", len(text), sel))
+	return sel == SelectionPrimary
 }
 
 // SetTitle, Copy and Bell reach a host that has them until Fini, the title as text
-// alone as a terminal's is and the copy whole, its length the host's to bound; one
-// that has none of them is asked nothing
+// alone as a terminal's is and the copy whole, its length the host's to bound and
+// whether it went the host's to say; one that has none of them is asked nothing
 func TestAHostIsAskedForWhatItHas(t *testing.T) {
 	h := &desktopHost{fakeHost: fakeHost{events: make(chan Event)}}
-	for _, term := range []Terminal{NewWithHost(h), NewWithHost(&fakeHost{events: make(chan Event)})} {
-		for range 2 {
+	for i, term := range []Terminal{NewWithHost(h), NewWithHost(&fakeHost{events: make(chan Event)})} {
+		for round := range 2 {
 			term.SetTitle("a\x1b\\b\x07")
-			term.Copy(SelectionPrimary, strings.Repeat("x", copyMost+1))
+			for sel, takes := range []bool{SelectionClipboard: false, SelectionPrimary: true} {
+				if went := term.Copy(Selection(sel), strings.Repeat("x", copyMost+1)); went != (takes && i+round == 0) {
+					t.Errorf("host %d, round %d: a copy to %d went %v", i, round, sel, went)
+				}
+			}
 			term.Bell()
 			term.Fini()
 		}
 	}
-	if want := []string{"title a\\b", fmt.Sprintf("copy %d to 1", copyMost+1), "bell"}; !slices.Equal(h.asked, want) {
+	copied := fmt.Sprintf("copy %d to ", copyMost+1)
+	if want := []string{"title a\\b", copied + "0", copied + "1", "bell"}; !slices.Equal(h.asked, want) {
 		t.Fatalf("the host was asked %q, want %q", h.asked, want)
 	}
 }

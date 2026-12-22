@@ -355,8 +355,10 @@ func lxtgo_copy(p C.uintptr_t, sel C.int, text *C.char, n C.int) (rc C.int) {
 		return C.LXT_EINVAL
 	}
 	defer h.rescue(&rc)
-	h.t.Copy(terminal.Selection(sel), C.GoStringN(text, n))
-	return C.LXT_OK
+	if h.t.Copy(terminal.Selection(sel), C.GoStringN(text, n)) {
+		return 1
+	}
+	return 0
 }
 
 //export lxtgo_bell

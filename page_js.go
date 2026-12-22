@@ -116,11 +116,13 @@ func (p *Page) SetCursor(c Cursor) {
 func (p *Page) SetTitle(title string) { PagePost("title", map[string]any{"text": title}) }
 
 // Copy hands text to the browser's clipboard, which a browser allows a secure page
-// soon after a key or a press; it has no primary selection
-func (p *Page) Copy(sel Selection, text string) {
-	if sel == SelectionClipboard {
-		PagePost("copy", map[string]any{"text": text})
+// soon after a key or a press; it has no primary selection, and takes no copy to it
+func (p *Page) Copy(sel Selection, text string) bool {
+	if sel != SelectionClipboard {
+		return false
 	}
+	PagePost("copy", map[string]any{"text": text})
+	return true
 }
 
 // Bell sounds a short tone, once the page has had a key or a press

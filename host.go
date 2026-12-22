@@ -108,7 +108,7 @@ type hostTerm struct {
 
 // NewWithHost creates a Terminal over h, open already: Init opens nothing, and a
 // paste is one EventPaste whatever the paste mode. What else h may have is found on
-// it: Close, for Fini, SetTitle(string), Copy(Selection, string), Bell(), and
+// it: Close, for Fini, SetTitle(string), Copy(Selection, string) bool, Bell(), and
 // SetCursor(Cursor), handed the whole cursor as it changes, in a steady shape, and
 // one that blinks shown and hidden in turn, from a goroutine of the Terminal's
 func NewWithHost(h Host) Terminal {
@@ -269,9 +269,10 @@ func (t *hostTerm) SetTitle(title string) {
 	asked(t, func(h interface{ SetTitle(string) }) { h.SetTitle(titleText(title)) })
 }
 
-// Copy hands text to a host that has a clipboard
-func (t *hostTerm) Copy(sel Selection, text string) {
-	asked(t, func(h interface{ Copy(Selection, string) }) { h.Copy(sel, text) })
+// Copy hands text to a host that has a clipboard, whose word it is whether it went
+func (t *hostTerm) Copy(sel Selection, text string) (went bool) {
+	asked(t, func(h interface{ Copy(Selection, string) bool }) { went = h.Copy(sel, text) })
+	return went
 }
 
 // Bell rings a host that has a bell

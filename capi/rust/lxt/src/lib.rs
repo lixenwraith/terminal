@@ -365,11 +365,14 @@ impl Terminal {
         self.check(unsafe { sys::lxt_set_title(self.raw(), title.as_ptr().cast(), n) })
     }
 
-    /// Hands `text` to `sel` by OSC 52, which the terminal may be set to refuse and
-    /// never answers; nothing is sent of a text past 512 KiB
-    pub fn copy(&self, sel: Selection, text: &str) -> Result<()> {
-        let n = length(text)?;
-        self.check(unsafe { sys::lxt_copy(self.raw(), sel.0.into(), text.as_ptr().cast(), n) })
+    /// Hands `text` to `sel` by OSC 52 and returns whether it went: none does past
+    /// 512 KiB, before `init` or after `fini`. That is no word of its arrival: a
+    /// terminal may be set to refuse it, and none says
+    pub fn copy(&self, sel: Selection, text: &str) -> bool {
+        length(text).is_ok_and(|n| {
+            let text = text.as_ptr().cast();
+            unsafe { sys::lxt_copy(self.raw(), sel.0.into(), text, n) > 0 }
+        })
     }
 
     pub fn bell(&self) -> Result<()> {

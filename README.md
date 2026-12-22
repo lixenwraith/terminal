@@ -186,6 +186,9 @@ built for other targets too opens the window in a file under that constraint.
   and kernel32 alone, with no purego in the binary; `-ldflags=-H=windowsgui`
   builds a program with no console. A cell is `Config.Scale` times the
   display's scale, and F11 and Alt+Enter toggle a borderless full screen.
+- A window at rest wakes for nothing. An X server that goes away closes its windows
+  as their close button does, by an `EventClosed` the program ends on; with a libX11
+  before 1.7 Xlib ends the process there instead.
 - On X11 text is typed through the input method `XMODIFIERS` names (ibus, fcitx)
   or else Xlib's own, which reads dead keys and Compose sequences by the locale's
   table. Where none opens, a layout's own characters are typed all the same.
@@ -195,11 +198,22 @@ built for other targets too opens the window in a file under that constraint.
   clipboard's text as one `EventPaste`. A program that binds its own chords gets
   these as keys: the zoom's with no range named, the paste's with
   `Config.NoPasteChords`, and F11 and Alt+Enter with `Config.NoFullscreenChords`.
+- `SetCell` zooms from the program, on any goroutine and whatever `Config.Zoom` is:
+  a cell's height in dp, 0 for the font's own, kept from the font's smallest strike
+  (12 dp in Hack at `Config.Scale` 1) to four times its largest (96), past which a
+  glyph is that strike scaled. `Cell` reads the size that holds, and the grid
+  follows as an `EventResize`. Where a cell is larger than the window the grid is
+  one column or one row, the cell cut at the window's edges.
+- `SetFullscreen` takes the window to full screen and back, whatever
+  `Config.NoFullscreenChords` is: on Windows over its monitor, and on X11 by asking
+  the window manager. `Fullscreen` reads the state last reported, which a manager's
+  own shortcut changes too. With no manager, or one that has no full screen, the call
+  does nothing and `Fullscreen` stays false.
 - The Terminal's `SetTitle`, `Copy` and `Bell` are the window's: `Copy` hands
   text to the clipboard, or on X11 to the primary selection, the text last
-  selected, which a middle click pastes. The window's own `Paste` posts either's
-  text as that `EventPaste`. Windows keeps no primary selection: a copy to it is
-  kept nowhere.
+  selected, which a middle click pastes, unless it is past what one request of the
+  server's carries, 16 MB on most. The window's own `Paste` posts either's text as
+  that `EventPaste`. Windows keeps no primary selection and takes no copy to it.
 
 ### On Android
 
@@ -366,9 +380,11 @@ passes it to `Flush`, which diffs it against the frame flushed before:
   that is `r` itself, for a host that escapes or replaces the others its own way.
 
 `SetCursorVisible`, `MoveCursor` and `SetCursorShape` are kept from frame to
-frame. Made ahead of `Flush` they go in that frame's update, so the cursor is
-never seen anywhere else; one made right behind a frame goes at once after it,
-and one with no frame within a millisecond on its own.
+frame. Made ahead of `Flush` they go in that frame's update, however soon it comes
+after the last, so the cursor is never seen anywhere else; one with no frame
+within a millisecond goes on its own. A program may place its cursor behind each
+frame instead: the first such call waits that millisecond too, and from then on one
+right behind a frame goes at once.
 
 `Sync()` has the next frame clear the screen and draw over it, the clear
 inside that frame's synchronized update, so a terminal with the mode never shows
@@ -428,10 +444,13 @@ OSC 0, OSC 52 and BEL, on a host as [its own](#hosts).
   keeps no titles is left the last, and xterm reads that shape as a blinking
   block whatever its own is.
 - A text to copy goes whole, or past 512 KiB not at all, since a part of it would
-  paste as if it were all. Many terminals take a copy only once set to
-  (`set-clipboard on` in tmux, `allowWindowOps` in xterm, which takes some 100 KB
-  at most), and none says whether it did. A host bounds a copy as its clipboard
-  does.
+  paste as if it were all. A host bounds a copy as its clipboard does. `Copy` says
+  which, at once, waiting on neither the writer nor a window's thread.
+- True is no word that the text arrived: many terminals take a copy only once set
+  to (`set-clipboard on` in tmux, `allowWindowOps` in xterm, which takes some 100 KB
+  at most), a browser may refuse one and another program hold the clipboard, and
+  none says so. False for the primary selection may be a system that has none:
+  worth a word to the user where they asked for the copy, not where they selected.
 
 ### Changed cells and SIMD
 

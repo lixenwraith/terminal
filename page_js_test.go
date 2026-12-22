@@ -119,7 +119,7 @@ var _ interface {
 	Host
 	SetCursor(Cursor)
 	SetTitle(string)
-	Copy(Selection, string)
+	Copy(Selection, string) bool
 	Bell()
 } = (*Page)(nil)
 
@@ -134,8 +134,9 @@ func TestATerminalAsksItsPageForATitleACopyAndABell(t *testing.T) {
 	defer term.Fini()
 	opened := posted.Length()
 	term.SetTitle("notes\x07")
-	term.Copy(SelectionPrimary, "no")
-	term.Copy(SelectionClipboard, "yes")
+	if term.Copy(SelectionPrimary, "no") || !term.Copy(SelectionClipboard, "yes") {
+		t.Error("want a copy to the clipboard to go, and none to a primary selection")
+	}
 	term.Bell()
 	const want = `[{"type":"title","text":"notes"},{"type":"copy","text":"yes"},{"type":"bell"}]`
 	if got := js.Global().Get("JSON").Call("stringify", posted.Call("slice", opened)).String(); got != want {

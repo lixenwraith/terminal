@@ -89,8 +89,9 @@ int main(void) {
 - Title, clipboard and bell: `lxt_set_title`, `lxt_copy` and `lxt_bell` are the Go
   package's, as the [README](../README.md#title-clipboard-and-bell) has them: a
   title is text alone, cut at 1024 bytes, and `lxt_fini` gives the terminal's own
-  back; a copy goes whole, or past 512 KiB not at all, and no call says whether the
-  terminal took it.
+  back; a copy goes whole, or past 512 KiB not at all, and `lxt_copy` returns 1 where
+  it went and 0 where it did not, which the wrappers give as a bool and raise nothing
+  for. No call says whether the terminal took it.
 - Text and fill: `lxt_text` and `lxt_fill` draw in an `lxt_region` of the
   caller's cells as the Go package's `tui.Region` does, a rune a cell, cut to the
   region; a wide rune draws as a cell draws one alone. They need no terminal and

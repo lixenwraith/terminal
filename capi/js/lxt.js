@@ -165,9 +165,10 @@ export function api(load) {
         // 1024 bytes
         setTitle(title) { check(lib().setTitle(this.#h, title), this.#h); }
 
-        // copy hands text to a SELECTION_ by OSC 52, which the terminal may be set to
-        // refuse and never answers; nothing is sent of a text past 512 KiB
-        copy(selection, text) { check(lib().copy(this.#h, selection, text), this.#h); }
+        // copy hands text to a SELECTION_ by OSC 52 and returns whether it went: none
+        // does past 512 KiB, before init or after fini. That is no word of its arrival:
+        // a terminal may be set to refuse it, and none says
+        copy(selection, text) { return check(lib().copy(this.#h, selection, text), this.#h) === 1; }
 
         bell() { check(lib().bell(this.#h), this.#h); }
         blockedNs() { return check(lib().blockedNs(this.#h), this.#h); }

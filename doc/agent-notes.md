@@ -16,6 +16,11 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   zip. A version the public proxy has fetched never changes there, so a root
   edit after that takes the next version, never a moved tag;
   `proxy.golang.org/cached-only/<module>/@v/<version>.info` says what it holds.
+- The module proxy lists a v0.40.0 of the root and of `window/`, v0.26.0's code
+  under a tag since deleted, which `@latest` and `-u` take: name every version
+  fetched. Go reads a `retract` from the highest version alone, so the one in both
+  `go.mod` files holds from v0.40.1 on, a second pair of tags on v0.33.0's commit.
+  The releases to come pass both numbers by, v0.41.0 after v0.39.
 - The root's hash before its tag exists: `zip.CreateFromVCS` of
   `golang.org/x/mod` at the commit, `dirhash.HashZip` of that zip, and
   `dirhash.Hash1` of the one file `go.mod`. The zip, its `.mod` and an `.info`
@@ -378,6 +383,19 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   same way with time 0, and ibus sends every character past ASCII so, a plain ф or
   ü among them. As a server dies Xlib frees the method and its contexts itself:
   the destroy callback has to let go of both.
+- Xlib's own I/O error handler exits by itself: a display's exit handler
+  (`XSetIOErrorExitHandler`) is reached only past a handler of the program's
+  (`XSetIOErrorHandler`) that returns. Xlib finds a server gone where it reads
+  (`XPending`, a reply) and never where it writes: `_XSend` waits for an
+  `xcb_writev` below 0, which returns 0. After it, requests stay in Xlib's 16 KB
+  buffer, and one that no longer fits is a NULL written through.
+- A server is killed under a window by `Process.Kill` on the `Xvfb` that `xvfb`
+  returns; killed so, it leaves its socket and lock under `/tmp`.
+- Full screen is tried under a real manager with openbox on Xvfb, its `rc.xml` holding
+  one key bound to `ToggleFullscreen`, for the state changed behind the program's back;
+  `xprop -id` shows `_NET_WM_STATE`. A test plays the manager on a second connection of
+  its own thread, whose `XSync` and the window's put the events in order.
+- A window at rest is timed by scratch's `render-eval/idlewin`.
 - Xlib reads the locale by `setlocale` as `XOpenIM` runs and never after, and a
   plain C locale's compose table is Latin-1's alone. purego hands Go's `Setenv` on
   to C, so a test's `t.Setenv` steers `LC_ALL`, `XMODIFIERS` and, by `HOME`, the
@@ -497,6 +515,10 @@ techniques, a bullet each. Delete a note the code has since made impossible.
 
 ## Cursor, title and clipboard
 
+- A cursor call sent alone shows only in what a terminal was sent: scratch's
+  `render-eval/cursorout.py` nests alterm and counts them. A frame that changed no cell
+  is its cursor's move with no update around it, and ends with the pace's status request
+  as any frame does; a move with no request behind it is a call's.
 - xterm answers DECRQSS (`ESC P $ q SP q ESC \`) with its cursor's shape, and
   `CSI 21 t` with its title once run with `-xrm 'XTerm*allowWindowOps: true'`. tmux
   3.4 answers neither: `display -p '#{pane_title}'` reads its title.
@@ -543,6 +565,11 @@ techniques, a bullet each. Delete a note the code has since made impossible.
 
 - A test over a host is deterministic with an unbuffered `Events` channel: a
   send returns once the Terminal is done with the event before it.
+- Where termbench's rounds swing past what a change could cost, `Flush` itself is
+  counted: callgrind's `--toggle-collect` on a `go:noinline` function around it, over a
+  backend that drops, reads a frame to the instruction.
+- A mutant under `go test -overlay` that posts nothing leaves its test waiting on a
+  channel for ten minutes: `-timeout 20s`.
 - A test of time runs in a `testing/synctest` bubble: a Terminal over a fake backend
   lives whole in one, its reader and writer too, if its `Fini` comes before the
   bubble ends. `linkBackend` answers there a chosen round trip late.

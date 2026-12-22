@@ -4,7 +4,9 @@ package window
 
 import (
 	"errors"
+	"fmt"
 	"runtime"
+	"slices"
 	"time"
 	"unsafe"
 
@@ -17,7 +19,11 @@ type native struct {
 	dpy, win   uintptr
 	deleteAtom uintptr
 	presenter  presenter
-	detectable bool // the server repeats a held key as presses alone
+	detectable bool    // the server repeats a held key as presses alone
+	state      uintptr // _NET_WM_STATE, in which the manager keeps the window's states
+	stateFull  uintptr // the state of full screen
+	opening    bool    // the states are the window's own, for the manager to open it with
+	lost       bool    // the server went: no call on dpy follows, as one more may fault in Xlib
 
 	// The input method keys are read through and the window's context there, 0 with
 	// none, whether it knows the keys are the window's, and the last press it took
@@ -36,14 +42,11 @@ type native struct {
 
 	// A copy: the text the window owns each selection with, nil where another
 	// program's copy took it, the atoms a requestor asks by, and the longest text
-	// one request of the server's carries
+	// one request of the server's carries, as create found it
 	copied           [2]*string
 	targets, netName uintptr
 	most             int
 }
-
-// pollWake bounds how long the X watcher takes to notice Close
-const pollWake = 100 // ms
 
 // settleWait bounds Open's wait for the window manager to place the window, as the
 // page's fit is bounded; settleQuiet is how long the size must then hold, since a
@@ -72,8 +75,9 @@ const (
 	xSelectionClear   = 29
 	xSelectionRequest = 30
 	xEventMask        = 1<<0 | 1<<1 | 1<<2 | 1<<3 | 1<<6 | 1<<15 | 1<<17 | 1<<21 | 1<<22
-	xaPrimary         = 1 // the PRIMARY selection's atom
-	xaAtom            = 4 // the ATOM property type
+	xManagerMask      = 1<<19 | 1<<20 // on the root window, what a manager hears
+	xaPrimary         = 1             // the PRIMARY selection's atom
+	xaAtom            = 4             // the ATOM property type
 	propModeReplace   = 0
 	propNewValue      = 0         // a PropertyNotify's state
 	propWhole         = 1<<29 - 1 // in 32-bit units: whatever a property holds
@@ -115,14 +119,16 @@ func (w *Window) run(cfg Config, opened chan<- error) {
 	}
 	defer w.release()
 	w.settle(cfg.Fullscreen || cfg.Maximized)
+	wake := make(chan struct{})
+	end, err := w.watch(wake)
+	if err != nil {
+		opened <- err
+		return
+	}
+	defer end()
 	opened <- nil
 
-	wake := make(chan struct{})
-	go w.watch(int(xConnectionNumber(w.dpy)), wake)
-	for {
-		if !w.pump() {
-			return
-		}
+	for w.pump() {
 		select {
 		case <-w.stop:
 			return
@@ -137,6 +143,9 @@ func (w *Window) run(cfg Config, opened chan<- error) {
 		case <-w.told:
 			w.heed()
 		}
+	}
+	if w.lost && w.post(terminal.Event{Type: terminal.EventClosed}) {
+		<-w.stop
 	}
 }
 
@@ -159,6 +168,10 @@ func (w *Window) create(cfg Config) error {
 	if w.dpy = xOpenDisplay(0); w.dpy == 0 {
 		return errors.New("window: cannot open the X display; is DISPLAY set?")
 	}
+	windows.Store(w.dpy, w)
+	if xSetIOErrorExitHandler != nil {
+		xSetIOErrorExitHandler(w.dpy, loaded.lost, 0)
+	}
 	screen := xDefaultScreen(w.dpy)
 	cw, ch := w.cell()
 	w.winW, w.winH = cfg.Cols*cw, cfg.Rows*ch
@@ -180,15 +193,15 @@ func (w *Window) create(cfg Config) error {
 	xSetWMProtocols(w.dpy, w.win, &w.deleteAtom, 1)
 	xSetWMNormalHints(w.dpy, w.win, &sizeHints{flags: hintMinSize | hintResizeInc | hintBaseSize,
 		minW: int32(cw), minH: int32(ch), incW: int32(cw), incH: int32(ch)})
-	// _NET_WM_STATE set before the map is the state the window manager opens with
-	if cfg.Fullscreen || cfg.Maximized {
-		states := []uintptr{xInternAtom(w.dpy, "_NET_WM_STATE_FULLSCREEN", 0)}
+	w.state, w.stateFull = xInternAtom(w.dpy, "_NET_WM_STATE", 0), xInternAtom(w.dpy, "_NET_WM_STATE_FULLSCREEN", 0)
+	// States set before the map are those the window manager opens the window with
+	if w.opening = cfg.Fullscreen || cfg.Maximized; w.opening {
+		states := []uintptr{w.stateFull}
 		if !cfg.Fullscreen {
 			states = []uintptr{xInternAtom(w.dpy, "_NET_WM_STATE_MAXIMIZED_VERT", 0),
 				xInternAtom(w.dpy, "_NET_WM_STATE_MAXIMIZED_HORZ", 0)}
 		}
-		xChangeProperty(w.dpy, w.win, xInternAtom(w.dpy, "_NET_WM_STATE", 0), xaAtom, 32, propModeReplace,
-			&states[0], int32(len(states)))
+		xChangeProperty(w.dpy, w.win, w.state, xaAtom, 32, propModeReplace, &states[0], int32(len(states)))
 	}
 	w.openIM()
 	xMapWindow(w.dpy, w.win)
@@ -222,7 +235,7 @@ func (w *Window) settle(asked bool) {
 			}
 		}
 		left := time.Until(until)
-		if left <= 0 {
+		if left <= 0 || w.lost {
 			return
 		}
 		if _, err := unix.Poll(fds, int(left/time.Millisecond)+1); err != nil && err != unix.EINTR {
@@ -231,7 +244,14 @@ func (w *Window) settle(asked bool) {
 	}
 }
 
+// release closes the window and what draws in it. What Xlib and GL hold of a display
+// whose server went is left to them: a call on it may fault.
 func (w *Window) release() {
+	windows.Delete(w.dpy)
+	if w.lost {
+		imWindows.Delete(w.im)
+		return
+	}
 	if w.presenter != nil {
 		w.presenter.release()
 		w.presenter = nil
@@ -244,27 +264,37 @@ func (w *Window) release() {
 	}
 }
 
-// watch wakes the window's thread when the X connection has input
-func (w *Window) watch(fd int, wake chan<- struct{}) {
-	fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
-	for {
-		n, err := unix.Poll(fds, pollWake)
-		select {
-		case <-w.stop:
-			return
-		default:
-		}
-		if err != nil && err != unix.EINTR {
-			return
-		}
-		if n > 0 {
+// watch has a goroutine send on wake whenever the X connection has input. It waits on
+// that and on a pipe with no limit; end closes the pipe, and returns once the
+// goroutine is done with the connection.
+func (w *Window) watch(wake chan<- struct{}) (end func(), err error) {
+	var pipe [2]int
+	if err := unix.Pipe2(pipe[:], unix.O_CLOEXEC); err != nil {
+		return nil, fmt.Errorf("window: a pipe to wait on: %w", err)
+	}
+	fds := []unix.PollFd{{Fd: xConnectionNumber(w.dpy), Events: unix.POLLIN}, {Fd: int32(pipe[0]), Events: unix.POLLIN}}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			if _, err := unix.Poll(fds, -1); err != nil && err != unix.EINTR || fds[1].Revents != 0 {
+				return
+			}
+			if fds[0].Revents == 0 {
+				continue
+			}
 			select {
 			case wake <- struct{}{}:
 			case <-w.stop:
 				return
 			}
 		}
-	}
+	}()
+	return func() {
+		unix.Close(pipe[1]) // read as its end
+		<-done
+		unix.Close(pipe[0])
+	}, nil
 }
 
 // present shows the newest frame posted, by what it changed: a frame that changed
@@ -329,16 +359,16 @@ func lookup(ev *xEvent, state uint32) uint64 {
 func (w *Window) recell() { w.presenter.cell(w) }
 
 // pump handles every X event queued; false once the window was told to stop
-// while posting
+// while posting, or its server went
 func (w *Window) pump() bool {
 	var ev xEvent
-	for xPending(w.dpy) > 0 {
+	for !w.lost && xPending(w.dpy) > 0 {
 		xNextEvent(w.dpy, &ev)
 		if !w.handle(&ev) {
 			return false
 		}
 	}
-	return true
+	return !w.lost
 }
 
 func (w *Window) handle(ev *xEvent) bool {
@@ -396,8 +426,13 @@ func (w *Window) handle(ev *xEvent) bool {
 			return w.paste()
 		}
 	case xPropertyNotify:
-		if w.pieces && uintptr(ev.uint64At(40)) == w.pasteAtom && ev.int32At(56) == propNewValue {
+		switch atom := uintptr(ev.uint64At(40)); {
+		case w.pieces && atom == w.pasteAtom && ev.int32At(56) == propNewValue:
 			return w.paste()
+		case atom == w.state && w.opening:
+			w.opening = false // the window's own writing; a manager's comes behind it
+		case atom == w.state:
+			w.readState()
 		}
 	case xSelectionRequest:
 		w.answer(ev)
@@ -419,11 +454,49 @@ func (w *Window) setTitle(title string) {
 	xFlush(w.dpy)
 }
 
+// askFullscreen asks the window manager for full screen, or back, as EWMH has a window
+// on screen ask: by a message to the root window
+func (w *Window) askFullscreen(on bool) {
+	// ClientMessage: the window, the message's atom, its format and data, after the
+	// event's type, serial, flag and display. The data are 1 to add a state or 0 to
+	// take it away, the state, no second, and 1 for an application's ask.
+	var ev xEvent
+	*(*int32)(unsafe.Pointer(&ev)) = xClientMessage
+	if on {
+		ev[7] = 1
+	}
+	ev[4], ev[5], ev[6], ev[8], ev[10] = int64(w.win), int64(w.state), 32, int64(w.stateFull), 1
+	xSendEvent(w.dpy, xRootWindow(w.dpy, xDefaultScreen(w.dpy)), 0, xManagerMask, &ev)
+	xFlush(w.dpy)
+}
+
+// readState notes whether the window is in full screen, by the states its manager
+// wrote on it
+func (w *Window) readState() {
+	var kind uintptr
+	var format int32
+	var n, after uint64
+	var data *byte
+	xGetWindowProperty(w.dpy, w.win, w.state, 0, propWhole, 0, xaAtom, &kind, &format, &n, &after, &data)
+	full := false
+	if data != nil {
+		if format == 32 { // atoms, a C long each
+			full = slices.Contains(unsafe.Slice((*uintptr)(unsafe.Pointer(data)), n), w.stateFull)
+		}
+		xFree(data)
+	}
+	w.filled.Store(full)
+}
+
 // ring sounds the server's bell at the volume its user set
 func (w *Window) ring() {
 	xBell(w.dpy, 0)
 	xFlush(w.dpy)
 }
+
+// takes reports whether a text of n bytes is copied to sel: a requestor is answered
+// in one request
+func (w *Window) takes(sel Selection, n int) bool { return sel <= Primary && n <= w.most }
 
 // offer takes sel for the window, to answer its requestors with text
 func (w *Window) offer(sel Selection, text string) {
@@ -440,7 +513,7 @@ func (w *Window) request(sel Selection) {
 
 // answer gives a program that asked for a selection the window owns its text, or
 // the targets it comes as, in the property the program named, and tells it so;
-// any other ask, or a text past one request, is refused with no property
+// any other ask is refused with no property
 func (w *Window) answer(ev *xEvent) {
 	requestor, selection := uintptr(ev.uint64At(40)), uintptr(ev.uint64At(48))
 	target, property := uintptr(ev.uint64At(56)), uintptr(ev.uint64At(64))
@@ -459,7 +532,7 @@ func (w *Window) answer(ev *xEvent) {
 	case target == w.targets:
 		atoms := [2]uintptr{w.targets, w.utf8}
 		xChangeProperty(w.dpy, requestor, property, xaAtom, 32, propModeReplace, &atoms[0], int32(len(atoms)))
-	case target == w.utf8 && len(*text) <= w.most:
+	case target == w.utf8:
 		xChangeBytes(w.dpy, requestor, property, w.utf8, 8, propModeReplace, *text, int32(len(*text)))
 	default:
 		property = 0

@@ -286,6 +286,78 @@ func TestAWindowOpensAtTheSizeItsManagerGivesIt(t *testing.T) {
 	w.Close()
 }
 
+// TestFullScreenIsTheManagersToGive: SetFullscreen asks the window manager by a message
+// to the root window, whatever Config.NoFullscreenChords is, and Fullscreen is what the
+// manager last wrote on the window; with none, neither that nor Config.Fullscreen has
+// Fullscreen say more than false
+func TestFullScreenIsTheManagersToGive(t *testing.T) {
+	xvfb(t)
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	cfg := Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 10, Fullscreen: true, NoFullscreenChords: true}
+	w := newWindow(cfg)
+	if err := w.open(cfg); err != nil {
+		t.Skip(err)
+	}
+	defer w.release()
+	// says is what Fullscreen reads once the window has every event the server sent it
+	says := func(when string, want bool) {
+		t.Helper()
+		xSync(w.dpy, 0)
+		if w.pump(); w.Fullscreen() != want {
+			t.Errorf("%s: Fullscreen is %v, want %v", when, !want, want)
+		}
+	}
+	ask := func(on bool) {
+		w.SetFullscreen(!on)
+		w.SetFullscreen(on) // the last of two holds
+		<-w.told
+		w.heed()
+	}
+	w.settle(false)
+	says("opened in full screen with no manager", false)
+	ask(true)
+	says("asked for with no manager", false)
+
+	manager := xOpenDisplay(0)
+	defer xCloseDisplay(manager)
+	root := xRootWindow(manager, xDefaultScreen(manager))
+	xSelectInput(manager, root, xManagerMask)
+	xSync(manager, 0) // it hears the root window from here
+	state, full := xInternAtom(manager, "_NET_WM_STATE", 0), xInternAtom(manager, "_NET_WM_STATE_FULLSCREEN", 0)
+	above := xInternAtom(manager, "_NET_WM_STATE_ABOVE", 0)
+	writes := func(states ...uintptr) {
+		xChangeProperty(manager, w.win, state, xaAtom, 32, propModeReplace, &append(states, 0)[0], int32(len(states)))
+		xSync(manager, 0)
+	}
+	for _, on := range []bool{true, false} {
+		ask(on)
+		says("asked for and not given yet", !on)
+		var ev xEvent
+		for xSync(manager, 0); xPending(manager) > 0 && ev.int32At(0) != xClientMessage; {
+			xNextEvent(manager, &ev)
+		}
+		want := []uint64{uint64(w.win), uint64(state), 32, 0, uint64(full), 0, 1}
+		if on {
+			want[3] = 1
+		}
+		got := []uint64{ev.uint64At(32), ev.uint64At(40), uint64(ev.int32At(48)), ev.uint64At(56), ev.uint64At(64), ev.uint64At(72), ev.uint64At(80)}
+		if ev.int32At(0) != xClientMessage || !slices.Equal(got, want) {
+			t.Errorf("asked for %v the manager heard event %d of %v, want a message of %v", on, ev.int32At(0), got, want)
+		}
+		if on {
+			writes(above, full)
+		} else {
+			writes(above)
+		}
+		says("given", on)
+	}
+	writes(full)
+	says("by the manager's own shortcut", true)
+	writes()
+	says("and back", false)
+}
+
 // TestCtrlShiftVOrShiftInsertPastesTheClipboard: either chord posts the
 // clipboard's text as one paste and no key, a text larger than a piece read in
 // pieces. The clipboard's owner is xclip, on an X server of the test's own.
@@ -716,7 +788,8 @@ func TestAChordTheConfigTurnsOffIsTheProgramsKey(t *testing.T) {
 
 // TestACopyIsWhatAPasteReads: text a window copies to the clipboard or to the
 // primary selection is the paste that window, and another one, posts when asked
-// for that selection, a text past one plain request among them
+// for that selection, as long as one request of the server's carries; a longer text
+// does not go, and what was copied before stays
 func TestACopyIsWhatAPasteReads(t *testing.T) {
 	xvfb(t)
 	cfg := Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 10}
@@ -748,9 +821,11 @@ func TestACopyIsWhatAPasteReads(t *testing.T) {
 	}{
 		{Clipboard, "héllo\nworld ✓"},
 		{Primary, "selected"},
-		{Clipboard, strings.Repeat("0123456789abcdef", 1<<16)},
+		{Clipboard, strings.Repeat("x", wins[0].most)},
 	} {
-		wins[0].Copy(c.sel, c.text)
+		if !wins[0].Copy(c.sel, c.text) || wins[0].Copy(c.sel, strings.Repeat("y", wins[0].most+1)) || wins[0].Copy(Primary+1, "z") {
+			t.Fatalf("a copy of %d bytes to %d did not go, or one past %d or to no selection did", len(c.text), c.sel, wins[0].most)
+		}
 		for i, w := range wins { // its own paste first: the copy is then the server's to hand on
 			if got := pasted(w, c.sel); got != c.text {
 				t.Errorf("selection %d, window %d: pasted %d bytes, %.20q; want the %d copied", c.sel, i, len(got), got, len(c.text))
@@ -783,6 +858,86 @@ func TestARequestorThatIsGoneEndsNothing(t *testing.T) {
 		*at(48), *at(56), *at(64) = w.selections[Clipboard], target, w.pasteAtom
 		w.handle(&ev)
 		xSync(w.dpy, 0) // the errors are in by its return
+	}
+}
+
+// TestAServerKilledUnderAWindowIsItsClose: a program whose X server goes, its window
+// at rest or drawing, is told by an EventClosed and ends by its own Fini; whatever
+// shows a window's frames, its thread finds the server gone and calls it no more
+func TestAServerKilledUnderAWindowIsItsClose(t *testing.T) {
+	xvfb(t)
+	if xSetIOErrorExitHandler == nil {
+		t.Skip("this Xlib ends the process as a server goes")
+	}
+	cfg := Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 10}
+	kill := func(server *os.Process) {
+		server.Kill()
+		number := strings.TrimPrefix(os.Getenv("DISPLAY"), ":")
+		os.Remove("/tmp/.X11-unix/X" + number) // left behind, as its lock is
+		os.Remove("/tmp/.X" + number + "-lock")
+	}
+	within := func(what string, do func()) {
+		t.Helper()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			runtime.LockOSThread() // for GL, whose context goes with the thread
+			do()
+		}()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s: the program was not told, or its window did not close", what)
+		}
+	}
+	for what, draws := range map[string]bool{"at rest": false, "drawing": true} {
+		server := xvfb(t)
+		w, err := Open(cfg)
+		if err != nil {
+			t.Skip(err)
+		}
+		term, p := terminal.NewWithHost(w), newPlayer(cfg)
+		term.Init()
+		ended := make(chan struct{})
+		go func() {
+			for k := 0; draws; k++ {
+				select {
+				case <-ended:
+					return
+				default:
+					p.step(k)
+					term.Flush(p.cells, cfg.Cols, cfg.Rows)
+				}
+			}
+		}()
+		time.Sleep(20 * time.Millisecond)
+		kill(server)
+		within(what, func() {
+			for term.PollEvent().Type != terminal.EventClosed {
+			}
+			term.Fini()
+		})
+		close(ended)
+	}
+	for _, with := range presenters {
+		server := xvfb(t)
+		within(with, func() {
+			w, err := openWith(cfg, with)
+			if err != nil {
+				t.Logf("%s: not run: %v", with, err)
+				return
+			}
+			p := newPlayer(cfg)
+			for k := 0; w.pump(); k++ {
+				if k == 10 {
+					kill(server)
+				}
+				p.step(k)
+				w.Flush(p.cells, cfg.Cols, cfg.Rows)
+				w.present()
+			}
+			w.release()
+		})
 	}
 }
 
@@ -942,6 +1097,80 @@ func TestTheWindowShowsTheRastersPixels(t *testing.T) {
 		})
 	}
 }
+
+// TestACellAtItsLargestIsShown: the largest cell SetCell gives, set in one go from the
+// smallest, is shown by whatever shows frames as the raster draws it, the frame of the
+// grid before with its cells outside the window left out, then one of the grid the
+// program is told of, which is one cell where the cell is larger than the window; a
+// window grown shows what was left out
+func TestACellAtItsLargestIsShown(t *testing.T) {
+	screen(t)
+	for _, with := range presenters {
+		for _, size := range [][4]int{{40, 20, 5, 2}, {5, 4, 1, 1}} { // the grid at 6x12, and at 48x96
+			t.Run(fmt.Sprintf("%s/%dx%d", with, size[0], size[1]), func(t *testing.T) {
+				runtime.LockOSThread() // for GL, a subtest's goroutine being its own
+				defer runtime.UnlockOSThread()
+				cfg := Config{Title: "test", Font: atlas.Hack(), Cols: size[0], Rows: size[1], Cell: 12}
+				w, err := openWith(cfg, with)
+				if err != nil {
+					t.Skip(err)
+				}
+				defer w.release()
+				before := newPlayer(cfg).cells
+				w.SetCursor(terminal.Cursor{X: size[0] / 2, Y: size[1] / 2, Visible: true})
+				w.Flush(before, size[0], size[1])
+				w.present()
+				w.SetCell(1000)
+				<-w.told
+				w.heed()
+				holds(t, w, before, size[0], size[1], 0, image.Rectangle{})
+				if pw, ph := w.raster.Bounds(); pw >= w.winW+2*w.cw || ph >= w.winH+2*w.ch {
+					t.Errorf("a window of %dx%d pixels has %dx%d drawn", w.winW, w.winH, pw, ph)
+				}
+				if ev := <-w.events; w.cw != 48 || w.ch != 96 || ev.Type != terminal.EventResize || ev.Width != size[2] || ev.Height != size[3] {
+					t.Fatalf("a %dx%d cell posted %+v; want 48x96 and a resize to %dx%d", w.cw, w.ch, ev, size[2], size[3])
+				}
+				cfg.Cols, cfg.Rows = size[2], size[3]
+				w.SetCursor(terminal.Cursor{})
+				w.Flush(newPlayer(cfg).cells, cfg.Cols, cfg.Rows)
+				w.present()
+				holds(t, w, newPlayer(cfg).cells, cfg.Cols, cfg.Rows, 1, image.Rectangle{})
+			})
+		}
+	}
+}
+
+// TestAWindowGrownShowsTheCellsLeftOut: a frame larger than the window has its cells
+// outside left out of the raster, and is taken again once the window has grown, with
+// no frame posted; a picture that is whole is drawn as it is
+func TestAWindowGrownShowsTheCellsLeftOut(t *testing.T) {
+	cfg := Config{Font: atlas.Hack(), Cols: 10, Rows: 10, Cell: 12}
+	w, x := newWindow(cfg), &shows{}
+	w.presenter = x
+	has := func(cols, rows, taken int) {
+		t.Helper()
+		if pw, ph := w.raster.Bounds(); pw != cols*6 || ph != rows*12 || x.taken != taken {
+			t.Errorf("the window of %dx%d has %dx%d pixels drawn, its frame taken %d times; want %d by %d cells of 6x12, taken %d times",
+				w.winW, w.winH, pw, ph, x.taken, cols, rows, taken)
+		}
+	}
+	w.winW, w.winH = 20, 30
+	w.Flush(newPlayer(cfg).cells, 10, 10)
+	w.present()
+	has(4, 4, 1)
+	w.fit(60, 120)
+	has(10, 10, 2)
+	w.fit(61, 121)
+	has(10, 10, 2)
+}
+
+// shows is a presenter that has the raster draw each frame taken and shows it nowhere
+type shows struct{ taken int }
+
+func (s *shows) cell(*Window)   {}
+func (s *shows) show(w *Window) { s.taken++; w.rasterize() }
+func (s *shows) draw(*Window)   {}
+func (s *shows) release()       {}
 
 // TestAGPUDrawsACellAsTheRasterDoes: the probe's cells, every glyph of each face
 // under each color rule and line, a pair among them, and the cursor in each shape
@@ -1274,7 +1503,7 @@ func screen(t *testing.T) {
 
 // xvfb starts an X server of the test's own, with no window manager, and makes it
 // the display; a machine with none to start, or no Xlib, skips
-func xvfb(t *testing.T) {
+func xvfb(t *testing.T) *os.Process {
 	t.Helper()
 	path, err := exec.LookPath("Xvfb")
 	if err != nil {
@@ -1311,6 +1540,7 @@ func xvfb(t *testing.T) {
 	t.Setenv("XMODIFIERS", "")
 	t.Setenv("LC_ALL", "C")
 	t.Setenv("HOME", "/nonexistent")
+	return cmd.Process
 }
 
 // presenters are what a benchmark or a test shows frames by: GL drawing the cells

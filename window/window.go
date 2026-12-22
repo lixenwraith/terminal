@@ -29,7 +29,8 @@ type Config struct {
 	Scale      int
 	// Cell is the zoom the window opens at, a cell's height in dp of Scale pixels,
 	// 0 for the font's own, its largest strike's; Zoom is the range its player's
-	// zoom keeps to, the zero Zoom none, which leaves the zoom's chords to the program
+	// zoom keeps to, the zero Zoom none, which leaves the zoom's chords to the program,
+	// for keys of its own that may call SetCell
 	Cell float64
 	Zoom glyph.Zoom
 	// Maximized or Fullscreen is the state the window opens in, on X11 asked of the
@@ -37,14 +38,15 @@ type Config struct {
 	// Windows has no manager to toggle full screen: F11 and Alt+Enter do there.
 	Maximized, Fullscreen bool
 	// NoPasteChords leaves the program Ctrl-Shift-V and Shift-Insert, for keys of its
-	// own that may call Paste, and NoFullscreenChords Windows' F11 and Alt+Enter
+	// own that may call Paste, and NoFullscreenChords Windows' F11 and Alt+Enter, for
+	// ones that may call SetFullscreen
 	NoPasteChords, NoFullscreenChords bool
 }
 
 // Window is a terminal.Host over a window of the platform's. Frames, Sync and the
 // pointer mode may be set from any goroutine; one locked OS thread owns the window
-// and what draws in it. Its close button posts terminal.EventClosed and leaves it
-// open: Close, which the Fini of NewWithHost's Terminal calls, closes it.
+// and what draws in it. Its close button posts terminal.EventClosed, as its X server
+// going does, and Close, which the Fini of NewWithHost's Terminal calls, closes it.
 // Ctrl-Shift-V and Shift-Insert post the clipboard's text as a paste, as Paste does,
 // unless its Config leaves them to the program.
 type Window struct {
@@ -61,6 +63,7 @@ type Window struct {
 
 	grid    atomic.Uint64 // cols<<32 | rows
 	dp      atomic.Uint64 // the zoom, a cell's height in dp as float64 bits, 0 for the font's own
+	filled  atomic.Bool   // the window is in full screen, as its thread was last told
 	pointer atomic.Uint32 // pointerOff, pointerButtons or pointerMotion
 	asks    chan keyAsk   // the latest SetKeyReport the window has not taken
 	iconify chan struct{} // a Suspend the window's thread has not done
@@ -73,12 +76,15 @@ type Window struct {
 	posted         time.Time // when the waiting frame was posted, zero once it is taken
 	sync           bool
 	cursor         terminal.Cursor
-	// What the window's thread is told and has not done, the newest of its kind:
-	// a copy to and a paste from each Selection, a title and a bell
+	// What the window's thread is told and has not done, the newest of its kind: a
+	// copy to and a paste from each Selection, a title, a bell, a cell's size, and
+	// full screen or back
 	copies [2]*string
 	pastes [2]bool
 	title  *string
 	bell   bool
+	sized  bool
+	fill   *bool
 
 	// Owned by the window's thread
 	native
@@ -86,7 +92,8 @@ type Window struct {
 	raster     *glyph.Raster
 	cells      []terminal.Cell
 	winW, winH int
-	cw, ch     int // a cell's window pixels, at the density and the zoom
+	cw, ch     int  // a cell's window pixels, at the density and the zoom
+	cut        bool // the raster was handed the frame less its cells outside the window
 	lastCell   [2]int
 }
 
@@ -246,29 +253,65 @@ func (w *Window) SetKeyReport(report terminal.KeyReport, allow terminal.KeySourc
 
 func (w *Window) setGrid(cols, rows int) { w.grid.Store(uint64(cols)<<32 | uint64(uint32(rows))) }
 
-// Cell is the zoom the player left the window at, a cell's height in dp, 0 for the
-// font's own, which a program keeps for the next run
+// Cell is the zoom the player or SetCell left the window at, a cell's height in dp,
+// 0 for the font's own, which a program keeps for the next run
 func (w *Window) Cell() float64 { return math.Float64frombits(w.dp.Load()) }
 
+// cellMost is how many times its font's largest strike SetCell takes a cell to
+const cellMost = 4
+
+// SetCell zooms the window to a cell dp high, 0 for the font's own, kept from its
+// smallest strike to four times its largest whatever Config.Zoom is; past the largest
+// a glyph is that strike scaled, not drawn anew. It returns at once, and Cell reads
+// what holds. The grid follows, posted as a resize as a zoom's is: one column and row
+// at least, the cell cut at the edges of a window smaller than it.
+func (w *Window) SetCell(dp float64) {
+	w.tell(func() {
+		if dp != 0 {
+			dp = min(max(dp, float64(w.font.Strikes()[0].Height)/w.density), cellMost*w.own)
+		}
+		if math.IsNaN(dp) {
+			dp = 0
+		}
+		w.dp.Store(math.Float64bits(dp))
+		w.sized = true
+	})
+}
+
 // setCell sizes a cell by the density and the zoom dp, 0 for the font's own, and
-// takes the strike that draws it, a raster of its own with it
-func (w *Window) setCell(dp float64) {
+// takes the strike that draws it, a raster of its own with it; false where that is
+// the cell it was
+func (w *Window) setCell(dp float64) bool {
 	w.dp.Store(math.Float64bits(dp))
 	strike, cw, ch := w.font.Cell(w.density, cmp.Or(dp, w.own))
+	if strike == w.atlas && cw == w.cw && ch == w.ch {
+		return false
+	}
 	if w.cw, w.ch = cw, ch; strike != w.atlas {
 		w.atlas, w.raster = strike, glyph.NewRaster(strike)
 	}
+	return true
 }
 
 // cell is a cell's size in window pixels
 func (w *Window) cell() (int, int) { return w.cw, w.ch }
 
 // rasterize takes the newest frame posted and draws its changed cells in the raster,
-// and the cursor over them
+// and the cursor over them. The cells a frame has outside the window, as many as a
+// cell grown many times leaves the last one, are left out, the rest lying as before.
 func (w *Window) rasterize() {
 	w.mu.Lock()
-	w.cells = append(w.cells[:0], w.frame...)
 	width, height, sync, cursor := w.frameW, w.frameH, w.sync, w.cursor
+	x, y := outside(width, w.cw, w.winW), outside(height, w.ch, w.winH)
+	if w.cut = x+y > 0; !w.cut {
+		w.cells = append(w.cells[:0], w.frame...)
+	} else {
+		w.cells = w.cells[:0]
+		for row := y; row < height-y; row++ {
+			w.cells = append(w.cells, w.frame[row*width+x:(row+1)*width-x]...)
+		}
+		width, height, cursor.X, cursor.Y = width-2*x, height-2*y, cursor.X-x, cursor.Y-y
+	}
 	w.posted, w.sync = time.Time{}, false
 	w.mu.Unlock()
 	if sync {
@@ -278,16 +321,25 @@ func (w *Window) rasterize() {
 	w.raster.Flush(w.cells, width, height)
 }
 
+// outside is how many of n cells, size pixels each and centered in room pixels, lie
+// wholly past it at either end, none in a window not open yet, of no pixels
+func outside(n, size, room int) int {
+	if room == 0 {
+		return 0
+	}
+	return max((n*size-room)/2/size, 0)
+}
+
 // zooms reports whether the window has a range to zoom in, whose chords it keeps
 func (w *Window) zooms() bool { return w.keeps.Step > 0 }
 
-// zoom takes a zoom step: the grid the window's pixels hold follows the cell and is
+// zoom takes a zoom step
+func (w *Window) zoom(by float64) bool { return !w.rescale(by) || w.refit() }
+
+// refit has the window follow the cell setCell left: the grid its pixels hold is
 // posted as a resize, as a resized window's is. The X size hints stay the opening
 // cell's: new ones would have the manager resize the window.
-func (w *Window) zoom(by float64) bool {
-	if !w.rescale(by) {
-		return true
-	}
+func (w *Window) refit() bool {
 	w.recell()
 	w.present() // the newest frame again, which another strike may now draw
 	return !w.regrid() || w.postGrid()
@@ -315,7 +367,11 @@ func (w *Window) fit(width, height int) bool {
 		return false
 	}
 	w.winW, w.winH = width, height
-	w.draw()
+	if w.cut { // cells left out may be in the window now
+		w.present()
+	} else {
+		w.draw()
+	}
 	return w.regrid()
 }
 
@@ -384,7 +440,7 @@ func (w *Window) Suspend() error {
 }
 
 // Selection is terminal's, whose Copy reaches the window's. Windows has no
-// primary: a copy to it is kept nowhere.
+// primary, and takes no copy to it.
 type Selection = terminal.Selection
 
 const (
@@ -393,11 +449,15 @@ const (
 )
 
 // Copy hands text to sel, where any program's paste finds it until another copy
-// takes its place; it returns at once, the window's thread doing it
-func (w *Window) Copy(sel Selection, text string) {
-	if sel <= Primary {
-		w.tell(func() { w.copies[sel] = &text })
+// takes its place, and reports whether it went: none does to a selection the system
+// has not, nor on X11 past what one request of the server's carries, 16 MB on most.
+// It returns at once, the window's thread doing it.
+func (w *Window) Copy(sel Selection, text string) bool {
+	if !w.takes(sel, len(text)) {
+		return false
 	}
+	w.tell(func() { w.copies[sel] = &text })
+	return true
 }
 
 // Paste posts sel's text as one terminal.EventPaste, as the paste chord posts
@@ -414,6 +474,16 @@ func (w *Window) SetTitle(title string) { w.tell(func() { w.title = &title }) }
 // Bell sounds the X server's bell, or Windows' own
 func (w *Window) Bell() { w.tell(func() { w.bell = true }) }
 
+// SetFullscreen takes the window to full screen, or back to the size and place it had,
+// whatever Config.NoFullscreenChords is, and returns at once; the grid follows, posted
+// as a resize. On X11 the window manager is asked, as Config.Fullscreen has it asked:
+// with none, or one that has no full screen, nothing comes of it.
+func (w *Window) SetFullscreen(on bool) { w.tell(func() { w.fill = &on }) }
+
+// Fullscreen is whether the window is in full screen, as last reported: on X11 by its
+// manager, whose own shortcuts count too, and never where that has no full screen
+func (w *Window) Fullscreen() bool { return w.filled.Load() }
+
 // tell leaves the window's thread what set notes, and wakes it
 func (w *Window) tell(set func()) {
 	w.mu.Lock()
@@ -428,8 +498,8 @@ func (w *Window) tell(set func()) {
 // heed does what tell left, on the window's thread
 func (w *Window) heed() {
 	w.mu.Lock()
-	copies, pastes, title, bell := w.copies, w.pastes, w.title, w.bell
-	w.copies, w.pastes, w.title, w.bell = [2]*string{}, [2]bool{}, nil, false
+	copies, pastes, title, bell, sized, fill := w.copies, w.pastes, w.title, w.bell, w.sized, w.fill
+	w.copies, w.pastes, w.title, w.bell, w.sized, w.fill = [2]*string{}, [2]bool{}, nil, false, false, nil
 	w.mu.Unlock()
 	if bell {
 		w.ring()
@@ -444,6 +514,12 @@ func (w *Window) heed() {
 		if pastes[sel] {
 			w.request(sel)
 		}
+	}
+	if sized && w.setCell(w.Cell()) {
+		w.refit()
+	}
+	if fill != nil {
+		w.askFullscreen(*fill)
 	}
 }
 
