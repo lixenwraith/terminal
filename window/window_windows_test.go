@@ -586,6 +586,59 @@ func TestAWindowOpensHoldingTheGridOnScreen(t *testing.T) {
 	}
 }
 
+// TestFullScreenIsSetAndReadByTheProgram: SetFullscreen covers the window's monitor and
+// puts back the size it had, posting each as a resize, and Fullscreen reads which,
+// whatever Config.NoFullscreenChords is; asked twice for one it stays, and a minimized
+// window is restored to it
+func TestFullScreenIsSetAndReadByTheProgram(t *testing.T) {
+	w, err := Open(Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 10, NoFullscreenChords: true})
+	if err != nil {
+		t.Skip(err)
+	}
+	defer w.Close()
+	over := w.monitor().monitor
+	whole := [2]int{int(over.Right-over.Left) / 12, int(over.Bottom-over.Top) / 24}
+	resized := func(what string, want [2]int) {
+		t.Helper()
+		for until := time.After(5 * time.Second); ; {
+			select {
+			case ev := <-w.Events():
+				if ev.Type != terminal.EventResize {
+					continue
+				}
+				if got := [2]int{ev.Width, ev.Height}; got != want || w.Fullscreen() != (want == whole) {
+					t.Errorf("%s: a resize to %v, full screen %v; want %v", what, got, w.Fullscreen(), want)
+				}
+			case <-until:
+				t.Errorf("%s: no resize", what)
+			}
+			return
+		}
+	}
+	until := func(done func() bool) {
+		for by := time.Now().Add(5 * time.Second); !done() && time.Now().Before(by); {
+			time.Sleep(time.Millisecond)
+		}
+	}
+	w.SetFullscreen(true)
+	resized("set", whole)
+	w.SetFullscreen(true)
+	until(func() bool {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		return w.fill == nil // heeded
+	})
+	w.SetFullscreen(false)
+	resized("set back", [2]int{20, 10})
+	w.Suspend()
+	until(func() bool {
+		iconic, _, _ := procIsIconic.Call(w.hwnd)
+		return iconic != 0
+	})
+	w.SetFullscreen(true)
+	resized("set while minimized", whole)
+}
+
 // TestACopyIsWhatAPasteReads: text a window copies to the clipboard is the paste
 // it posts when asked, its line ends LF again, and a copy to the primary
 // selection, which Windows has none of, leaves the clipboard its own

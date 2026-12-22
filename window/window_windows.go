@@ -364,6 +364,7 @@ func (w *Window) monitor() monitorInfo {
 // mode left as it is, or puts back the frame and the place it had before
 func (w *Window) fullscreen(on bool) {
 	style, _, _ := procGetWindowLongPtrW.Call(w.hwnd, gwlStyle)
+	w.filled.Store(on)
 	if w.full = on; !on {
 		procSetWindowLongPtrW.Call(w.hwnd, gwlStyle, style&^wsPopup|wsOverlappedWindow)
 		procSetWindowPlacement.Call(w.hwnd, uintptr(unsafe.Pointer(&w.before)))
@@ -376,6 +377,18 @@ func (w *Window) fullscreen(on bool) {
 	procSetWindowLongPtrW.Call(w.hwnd, gwlStyle, style&^wsOverlappedWindow|wsPopup)
 	procSetWindowPos.Call(w.hwnd, 0, uintptr(over.Left), uintptr(over.Top), uintptr(over.Right-over.Left),
 		uintptr(over.Bottom-over.Top), swpNoZOrder|swpFrameChanged)
+}
+
+// askFullscreen does what F11 does where the window is not in the state asked for; a
+// minimized one is restored, as only then does it have a place on a monitor
+func (w *Window) askFullscreen(on bool) {
+	if on == w.full {
+		return
+	}
+	if iconic, _, _ := procIsIconic.Call(w.hwnd); iconic != 0 {
+		procShowWindow.Call(w.hwnd, windows.SW_RESTORE)
+	}
+	w.fullscreen(on)
 }
 
 // present draws the newest frame posted: the rows it moved are moved in the window

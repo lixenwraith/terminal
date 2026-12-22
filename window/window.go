@@ -38,7 +38,8 @@ type Config struct {
 	// Windows has no manager to toggle full screen: F11 and Alt+Enter do there.
 	Maximized, Fullscreen bool
 	// NoPasteChords leaves the program Ctrl-Shift-V and Shift-Insert, for keys of its
-	// own that may call Paste, and NoFullscreenChords Windows' F11 and Alt+Enter
+	// own that may call Paste, and NoFullscreenChords Windows' F11 and Alt+Enter, for
+	// ones that may call SetFullscreen
 	NoPasteChords, NoFullscreenChords bool
 }
 
@@ -62,6 +63,7 @@ type Window struct {
 
 	grid    atomic.Uint64 // cols<<32 | rows
 	dp      atomic.Uint64 // the zoom, a cell's height in dp as float64 bits, 0 for the font's own
+	filled  atomic.Bool   // the window is in full screen, as its thread was last told
 	pointer atomic.Uint32 // pointerOff, pointerButtons or pointerMotion
 	asks    chan keyAsk   // the latest SetKeyReport the window has not taken
 	iconify chan struct{} // a Suspend the window's thread has not done
@@ -74,13 +76,15 @@ type Window struct {
 	posted         time.Time // when the waiting frame was posted, zero once it is taken
 	sync           bool
 	cursor         terminal.Cursor
-	// What the window's thread is told and has not done, the newest of its kind:
-	// a copy to and a paste from each Selection, a title, a bell and a cell's size
+	// What the window's thread is told and has not done, the newest of its kind: a
+	// copy to and a paste from each Selection, a title, a bell, a cell's size, and
+	// full screen or back
 	copies [2]*string
 	pastes [2]bool
 	title  *string
 	bell   bool
 	sized  bool
+	fill   *bool
 
 	// Owned by the window's thread
 	native
@@ -470,6 +474,16 @@ func (w *Window) SetTitle(title string) { w.tell(func() { w.title = &title }) }
 // Bell sounds the X server's bell, or Windows' own
 func (w *Window) Bell() { w.tell(func() { w.bell = true }) }
 
+// SetFullscreen takes the window to full screen, or back to the size and place it had,
+// whatever Config.NoFullscreenChords is, and returns at once; the grid follows, posted
+// as a resize. On X11 the window manager is asked, as Config.Fullscreen has it asked:
+// with none, or one that has no full screen, nothing comes of it.
+func (w *Window) SetFullscreen(on bool) { w.tell(func() { w.fill = &on }) }
+
+// Fullscreen is whether the window is in full screen, as last reported: on X11 by its
+// manager, whose own shortcuts count too, and never where that has no full screen
+func (w *Window) Fullscreen() bool { return w.filled.Load() }
+
 // tell leaves the window's thread what set notes, and wakes it
 func (w *Window) tell(set func()) {
 	w.mu.Lock()
@@ -484,8 +498,8 @@ func (w *Window) tell(set func()) {
 // heed does what tell left, on the window's thread
 func (w *Window) heed() {
 	w.mu.Lock()
-	copies, pastes, title, bell, sized := w.copies, w.pastes, w.title, w.bell, w.sized
-	w.copies, w.pastes, w.title, w.bell, w.sized = [2]*string{}, [2]bool{}, nil, false, false
+	copies, pastes, title, bell, sized, fill := w.copies, w.pastes, w.title, w.bell, w.sized, w.fill
+	w.copies, w.pastes, w.title, w.bell, w.sized, w.fill = [2]*string{}, [2]bool{}, nil, false, false, nil
 	w.mu.Unlock()
 	if bell {
 		w.ring()
@@ -503,6 +517,9 @@ func (w *Window) heed() {
 	}
 	if sized && w.setCell(w.Cell()) {
 		w.refit()
+	}
+	if fill != nil {
+		w.askFullscreen(*fill)
 	}
 }
 

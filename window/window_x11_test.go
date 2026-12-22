@@ -286,6 +286,78 @@ func TestAWindowOpensAtTheSizeItsManagerGivesIt(t *testing.T) {
 	w.Close()
 }
 
+// TestFullScreenIsTheManagersToGive: SetFullscreen asks the window manager by a message
+// to the root window, whatever Config.NoFullscreenChords is, and Fullscreen is what the
+// manager last wrote on the window; with none, neither that nor Config.Fullscreen has
+// Fullscreen say more than false
+func TestFullScreenIsTheManagersToGive(t *testing.T) {
+	xvfb(t)
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	cfg := Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 10, Fullscreen: true, NoFullscreenChords: true}
+	w := newWindow(cfg)
+	if err := w.open(cfg); err != nil {
+		t.Skip(err)
+	}
+	defer w.release()
+	// says is what Fullscreen reads once the window has every event the server sent it
+	says := func(when string, want bool) {
+		t.Helper()
+		xSync(w.dpy, 0)
+		if w.pump(); w.Fullscreen() != want {
+			t.Errorf("%s: Fullscreen is %v, want %v", when, !want, want)
+		}
+	}
+	ask := func(on bool) {
+		w.SetFullscreen(!on)
+		w.SetFullscreen(on) // the last of two holds
+		<-w.told
+		w.heed()
+	}
+	w.settle(false)
+	says("opened in full screen with no manager", false)
+	ask(true)
+	says("asked for with no manager", false)
+
+	manager := xOpenDisplay(0)
+	defer xCloseDisplay(manager)
+	root := xRootWindow(manager, xDefaultScreen(manager))
+	xSelectInput(manager, root, xManagerMask)
+	xSync(manager, 0) // it hears the root window from here
+	state, full := xInternAtom(manager, "_NET_WM_STATE", 0), xInternAtom(manager, "_NET_WM_STATE_FULLSCREEN", 0)
+	above := xInternAtom(manager, "_NET_WM_STATE_ABOVE", 0)
+	writes := func(states ...uintptr) {
+		xChangeProperty(manager, w.win, state, xaAtom, 32, propModeReplace, &append(states, 0)[0], int32(len(states)))
+		xSync(manager, 0)
+	}
+	for _, on := range []bool{true, false} {
+		ask(on)
+		says("asked for and not given yet", !on)
+		var ev xEvent
+		for xSync(manager, 0); xPending(manager) > 0 && ev.int32At(0) != xClientMessage; {
+			xNextEvent(manager, &ev)
+		}
+		want := []uint64{uint64(w.win), uint64(state), 32, 0, uint64(full), 0, 1}
+		if on {
+			want[3] = 1
+		}
+		got := []uint64{ev.uint64At(32), ev.uint64At(40), uint64(ev.int32At(48)), ev.uint64At(56), ev.uint64At(64), ev.uint64At(72), ev.uint64At(80)}
+		if ev.int32At(0) != xClientMessage || !slices.Equal(got, want) {
+			t.Errorf("asked for %v the manager heard event %d of %v, want a message of %v", on, ev.int32At(0), got, want)
+		}
+		if on {
+			writes(above, full)
+		} else {
+			writes(above)
+		}
+		says("given", on)
+	}
+	writes(full)
+	says("by the manager's own shortcut", true)
+	writes()
+	says("and back", false)
+}
+
 // TestCtrlShiftVOrShiftInsertPastesTheClipboard: either chord posts the
 // clipboard's text as one paste and no key, a text larger than a piece read in
 // pieces. The clipboard's owner is xclip, on an X server of the test's own.

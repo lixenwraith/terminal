@@ -204,6 +204,11 @@ built for other targets too opens the window in a file under that constraint.
   glyph is that strike scaled. `Cell` reads the size that holds, and the grid
   follows as an `EventResize`. Where a cell is larger than the window the grid is
   one column or one row, the cell cut at the window's edges.
+- `SetFullscreen` takes the window to full screen and back, whatever
+  `Config.NoFullscreenChords` is: on Windows over its monitor, and on X11 by asking
+  the window manager. `Fullscreen` reads the state last reported, which a manager's
+  own shortcut changes too. With no manager, or one that has no full screen, the call
+  does nothing and `Fullscreen` stays false.
 - The Terminal's `SetTitle`, `Copy` and `Bell` are the window's: `Copy` hands
   text to the clipboard, or on X11 to the primary selection, the text last
   selected, which a middle click pastes, unless it is past what one request of the
