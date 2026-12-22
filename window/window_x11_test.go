@@ -640,6 +640,78 @@ func TestWhatAnInputMethodsServerDoesWithAKey(t *testing.T) {
 	}
 }
 
+// TestAChordTheConfigTurnsOffIsTheProgramsKey: with no range to zoom in, Ctrl with
+// a zoom key or the wheel is the program's, and so are the paste's chords where the
+// Config leaves them; each the window keeps posts nothing
+func TestAChordTheConfigTurnsOffIsTheProgramsKey(t *testing.T) {
+	xvfb(t)
+	keycode := keycodes(t)
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	const shift, ctrl = stateShift, stateControl
+	const mShift, mCtrl = terminal.ModShift, terminal.ModCtrl
+	in := func(k terminal.Key, r, shifted rune, m terminal.Modifier) terminal.Event {
+		return terminal.Event{Type: terminal.EventKey, Key: k, Rune: r, Shifted: shifted, Modifiers: m, Report: terminal.KeyReportFull}
+	}
+	zooms, pastes := []struct {
+		keysym uint64
+		state  uint32
+		want   terminal.Event
+	}{
+		{'=', ctrl, in(terminal.KeyRune, '=', 0, mCtrl)}, {'=', ctrl | shift, in(terminal.KeyRune, '=', '+', mCtrl|mShift)},
+		{'-', ctrl, in(terminal.KeyRune, '-', 0, mCtrl)}, {'0', ctrl, in(terminal.KeyRune, '0', 0, mCtrl)},
+		{0xffab, ctrl, in(terminal.KeyKPAdd, 0, 0, mCtrl)}, {0xffad, ctrl, in(terminal.KeyKPSubtract, 0, 0, mCtrl)},
+	}, []struct {
+		keysym uint64
+		state  uint32
+		want   terminal.Event
+	}{
+		{'v', ctrl | shift, in(terminal.KeyRune, 'v', 'V', mCtrl|mShift)}, {0xff63, shift, in(terminal.KeyInsert, 0, 0, mShift)},
+	}
+	for _, c := range []struct {
+		name         string
+		zoom         glyph.Zoom
+		noPaste      bool
+		zooms, posts bool // whether the window zooms, and whether the paste's chords are keys
+	}{
+		{"a Config that sets nothing", glyph.Zoom{}, false, false, false},
+		{"a range and NoPasteChords", glyph.Zoom{Least: 4, Most: 40, Step: 0.5}, true, true, true},
+	} {
+		cfg := Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 10, Zoom: c.zoom, NoPasteChords: c.noPaste}
+		w := newWindow(cfg)
+		if err := w.open(cfg); err != nil {
+			t.Skip(err)
+		}
+		w.keys.Ask(terminal.KeyReportFull, terminal.KeySourceHost, true)
+		w.SetPointerMode(true, false)
+		for i, chord := range slices.Concat(zooms, pastes) {
+			posted(w)
+			stroke(w, keycode(w.dpy, chord.keysym), chord.state)
+			var want []terminal.Event
+			if i < len(zooms) && !c.zooms || i >= len(zooms) && c.posts {
+				want = []terminal.Event{chord.want}
+			}
+			if got := posted(w); !slices.Equal(got, want) {
+				t.Errorf("%s, keysym %#x with state %#x: posted %+v, want %+v", c.name, chord.keysym, chord.state, got, want)
+			}
+		}
+		w.handle(keyEvent(w, xButtonPress, 4, ctrl, 0)) // the wheel, whose button lies where a key's code does
+		var wheel []terminal.MouseButton
+		for len(w.events) > 0 {
+			if ev := <-w.events; ev.Type == terminal.EventMouse && ev.Modifiers == mCtrl {
+				wheel = append(wheel, ev.MouseBtn)
+			}
+		}
+		if took := len(wheel) == 0; took != c.zooms {
+			t.Errorf("%s: Ctrl with the wheel posted %v, want the zoom to take it: %v", c.name, wheel, c.zooms)
+		}
+		if zoomed := w.Cell() != 0; zoomed != c.zooms {
+			t.Errorf("%s: the cell is %v dp, want a zoom: %v", c.name, w.Cell(), c.zooms)
+		}
+		w.release()
+	}
+}
+
 // TestACopyIsWhatAPasteReads: text a window copies to the clipboard or to the
 // primary selection is the paste that window, and another one, posts when asked
 // for that selection, a text past one plain request among them

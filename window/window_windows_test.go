@@ -24,35 +24,20 @@ var (
 	procBitBlt           = gdi32.NewProc("BitBlt")
 )
 
-// TestAKeyMessageReportsWhatATerminalReports: a key going down posts, with the
-// characters queued behind it, what a terminal reports for the key, paired with
-// its release, and asked for keys in full the key in full; a chord of the window's
-// own posts nothing, and text of no key going down is pressed and let go at once.
-// The test is TranslateMessage: it queues the characters Windows would.
-func TestAKeyMessageReportsWhatATerminalReports(t *testing.T) {
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	if err := load(); err != nil {
-		t.Skip(err)
-	}
-	cfg := Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 10}
-	w := newWindow(cfg)
-	if err := w.open(cfg); err != nil {
-		t.Skip(err)
-	}
-	defer w.release()
-
-	hold := func(modifiers ...int) {
+// keyboard is what a test types on w with. hold holds the modifiers named and lets
+// go of any other. down is a key going down at a scan code, the characters queued
+// behind it handled after it, as the window's loop would, and up its coming up.
+// posted is the keys the window has posted since last read.
+func keyboard(w *Window) (hold func(modifiers ...int), down func(message uint32, vk, scan uintptr, chars ...rune),
+	up func(vk, scan uintptr), posted func() []terminal.Event) {
+	hold = func(modifiers ...int) {
 		var state [256]byte
 		for _, vk := range modifiers {
 			state[vk] = 0x80
 		}
 		procSetKeyboardState.Call(uintptr(unsafe.Pointer(&state)))
 	}
-	defer hold() // the keyboard state is the OS thread's, which a later test may lock
-	// down is a key going down at a scan code, the characters queued behind it
-	// handled after it, as the window's loop would
-	down := func(message uint32, vk, scan uintptr, chars ...rune) {
+	down = func(message uint32, vk, scan uintptr, chars ...rune) {
 		for _, c := range chars {
 			procPostMessageW.Call(w.hwnd, uintptr(message+wmChar-wmKeyDown), uintptr(c), scan<<16|1)
 		}
@@ -63,8 +48,8 @@ func TestAKeyMessageReportsWhatATerminalReports(t *testing.T) {
 			}
 		}
 	}
-	up := func(vk, scan uintptr) { w.handle(wmKeyUp, vk, scan<<16|0xC0000001) }
-	posted := func() (keys []terminal.Event) {
+	up = func(vk, scan uintptr) { w.handle(wmKeyUp, vk, scan<<16|0xC0000001) }
+	posted = func() (keys []terminal.Event) {
 		for {
 			select {
 			case ev := <-w.events:
@@ -76,6 +61,29 @@ func TestAKeyMessageReportsWhatATerminalReports(t *testing.T) {
 			}
 		}
 	}
+	return hold, down, up, posted
+}
+
+// TestAKeyMessageReportsWhatATerminalReports: a key going down posts, with the
+// characters queued behind it, what a terminal reports for the key, paired with
+// its release, and asked for keys in full the key in full; a chord of the window's
+// own posts nothing, and text of no key going down is pressed and let go at once.
+// The test is TranslateMessage: it queues the characters Windows would.
+func TestAKeyMessageReportsWhatATerminalReports(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if err := load(); err != nil {
+		t.Skip(err)
+	}
+	cfg := Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 10, Zoom: glyph.Zoom{Least: 4, Most: 40, Step: 0.5}}
+	w := newWindow(cfg)
+	if err := w.open(cfg); err != nil {
+		t.Skip(err)
+	}
+	defer w.release()
+
+	hold, down, up, posted := keyboard(w)
+	defer hold() // the keyboard state is the OS thread's, which a later test may lock
 	// held is a key's press and its release, lost for one that had no key
 	held := func(k terminal.Key, r rune, m terminal.Modifier, lost bool) []terminal.Event {
 		ev := terminal.Event{Type: terminal.EventKey, Key: k, Rune: r, Modifiers: m}
@@ -155,6 +163,81 @@ func TestAKeyMessageReportsWhatATerminalReports(t *testing.T) {
 				t.Errorf("%s, %v: posted %+v, want %+v", c.name, report, got, want)
 			}
 		}
+	}
+}
+
+// TestAChordTheConfigTurnsOffIsTheProgramsKey: with no range to zoom in, Ctrl with
+// a zoom key or the wheel is the program's, and so are the paste's chords and full
+// screen's where the Config leaves them; each the window keeps posts nothing
+func TestAChordTheConfigTurnsOffIsTheProgramsKey(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if err := load(); err != nil {
+		t.Skip(err)
+	}
+	const shift, ctrl, alt = vkShift, vkControl, vkMenu
+	const mShift, mCtrl, mAlt = terminal.ModShift, terminal.ModCtrl, terminal.ModAlt
+	for _, left := range []bool{false, true} {
+		cfg := Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 10, NoPasteChords: left, NoFullscreenChords: left}
+		if !left {
+			cfg.Zoom = glyph.Zoom{Least: 4, Most: 40, Step: 0.5}
+		}
+		w := newWindow(cfg)
+		if err := w.open(cfg); err != nil {
+			t.Skip(err)
+		}
+		hold, down, up, posted := keyboard(w)
+		w.keys.Ask(terminal.KeyReportFull, terminal.KeySourceHost, true)
+		w.SetPointerMode(true, false)
+		for _, c := range []struct {
+			name     string
+			mods     []int
+			message  uint32
+			vk, scan uintptr
+			char     []rune
+			key      terminal.Key
+			r        rune
+			with     terminal.Modifier
+			full     bool // the window is full screen after it, where it keeps its chords
+		}{
+			{"Ctrl+=", []int{ctrl}, wmKeyDown, vkOEMPlus, 0x0d, nil, terminal.KeyRune, '=', mCtrl, false},
+			{"Ctrl+-", []int{ctrl}, wmKeyDown, vkOEMMinus, 0x0c, nil, terminal.KeyRune, '-', mCtrl, false},
+			{"Ctrl+0", []int{ctrl}, wmKeyDown, '0', 0x0b, nil, terminal.KeyRune, '0', mCtrl, false},
+			{"Ctrl with the keypad's +", []int{ctrl}, wmKeyDown, vkAdd, 0x4e, nil, terminal.KeyKPAdd, 0, mCtrl, false},
+			{"Ctrl-Shift-V", []int{ctrl, shift}, wmKeyDown, 'V', 0x2f, []rune{0x16}, terminal.KeyRune, 'v', mCtrl | mShift, false},
+			{"Shift-Insert", []int{shift}, wmKeyDown, vkInsert, 0x152, nil, terminal.KeyInsert, 0, mShift, false},
+			{"F11", nil, wmKeyDown, vkF11, 0x57, nil, terminal.KeyF11, 0, 0, true},
+			{"Alt+Enter", []int{alt}, wmSysKeyDown, vkReturn, 0x1c, []rune{'\r'}, terminal.KeyEnter, 0, mAlt, false},
+		} {
+			posted()
+			hold(c.mods...)
+			down(c.message, c.vk, c.scan, c.char...)
+			up(c.vk, c.scan)
+			hold()
+			var want []terminal.Event
+			if left {
+				want = []terminal.Event{{Type: terminal.EventKey, Key: c.key, Rune: c.r, Modifiers: c.with, Report: terminal.KeyReportFull}}
+			}
+			if got := posted(); !slices.Equal(got, want) {
+				t.Errorf("%s, left to the program %v: posted %+v, want %+v", c.name, left, got, want)
+			}
+			if want := c.full && !left; w.full != want {
+				t.Errorf("%s, left to the program %v: full screen %v, want %v", c.name, left, w.full, want)
+			}
+		}
+		hold(ctrl)
+		w.handle(wmMouseWheel, wheelDelta<<16, 0)
+		hold()
+		wheel := 0
+		for len(w.events) > 0 {
+			if ev := <-w.events; ev.Type == terminal.EventMouse && ev.MouseBtn == terminal.MouseBtnWheelUp && ev.Modifiers == mCtrl {
+				wheel++
+			}
+		}
+		if left != (wheel == 1) {
+			t.Errorf("Ctrl with the wheel, left to the program %v: posted %d steps", left, wheel)
+		}
+		w.release()
 	}
 }
 

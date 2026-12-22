@@ -286,10 +286,10 @@ func (w *Window) press(ev *xEvent) bool {
 	if mask := modifierMask(keysym); mask != 0 {
 		w.modified(heldButton(state), modifiers(state|mask))
 	}
-	if by, ok := zoomKey(keysym, state); ok {
+	if by, ok := zoomKey(keysym, state); ok && w.zooms() {
 		return w.zoom(by)
 	}
-	if pasteKey(keysym, state) {
+	if pasteKey(keysym, state) && !w.leaves.paste {
 		if code != w.pasteKey { // a repeat pastes nothing
 			w.pasteKey = code
 			xConvertSelection(w.dpy, w.selections[Clipboard], w.utf8, w.pasteAtom, w.win, ev.uint64At(56))
@@ -377,7 +377,7 @@ func (w *Window) handle(ev *xEvent) bool {
 		}
 	case xButtonPress, xButtonRelease, xMotionNotify:
 		if ev.int32At(0) == xButtonPress {
-			if by, ok := zoomWheel(ev.int32At(84), uint32(ev.int32At(80))); ok {
+			if by, ok := zoomWheel(ev.int32At(84), uint32(ev.int32At(80))); ok && w.zooms() {
 				return w.zoom(by)
 			}
 		}
