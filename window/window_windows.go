@@ -701,12 +701,12 @@ func (w *Window) request(sel Selection) {
 	}
 }
 
-// offer puts text on the clipboard, its line ends made CR LF as Windows keeps
-// them, in memory the clipboard then owns; Windows keeps no primary selection
-func (w *Window) offer(sel Selection, text string) {
-	if sel != Clipboard {
-		return
-	}
+// takes reports whether a copy goes to sel: Windows keeps no primary selection
+func (w *Window) takes(sel Selection, _ int) bool { return sel == Clipboard }
+
+// offer puts text on the clipboard, the one selection takes lets here, its line ends
+// made CR LF as Windows keeps them, in memory the clipboard then owns
+func (w *Window) offer(_ Selection, text string) {
 	units := utf16.Encode([]rune(strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\n", "\r\n")))
 	if ok, _, _ := procOpenClipboard.Call(w.hwnd); ok == 0 {
 		return

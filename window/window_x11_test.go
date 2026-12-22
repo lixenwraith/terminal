@@ -716,7 +716,8 @@ func TestAChordTheConfigTurnsOffIsTheProgramsKey(t *testing.T) {
 
 // TestACopyIsWhatAPasteReads: text a window copies to the clipboard or to the
 // primary selection is the paste that window, and another one, posts when asked
-// for that selection, a text past one plain request among them
+// for that selection, as long as one request of the server's carries; a longer text
+// does not go, and what was copied before stays
 func TestACopyIsWhatAPasteReads(t *testing.T) {
 	xvfb(t)
 	cfg := Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 10}
@@ -748,9 +749,11 @@ func TestACopyIsWhatAPasteReads(t *testing.T) {
 	}{
 		{Clipboard, "héllo\nworld ✓"},
 		{Primary, "selected"},
-		{Clipboard, strings.Repeat("0123456789abcdef", 1<<16)},
+		{Clipboard, strings.Repeat("x", wins[0].most)},
 	} {
-		wins[0].Copy(c.sel, c.text)
+		if !wins[0].Copy(c.sel, c.text) || wins[0].Copy(c.sel, strings.Repeat("y", wins[0].most+1)) || wins[0].Copy(Primary+1, "z") {
+			t.Fatalf("a copy of %d bytes to %d did not go, or one past %d or to no selection did", len(c.text), c.sel, wins[0].most)
+		}
 		for i, w := range wins { // its own paste first: the copy is then the server's to hand on
 			if got := pasted(w, c.sel); got != c.text {
 				t.Errorf("selection %d, window %d: pasted %d bytes, %.20q; want the %d copied", c.sel, i, len(got), got, len(c.text))

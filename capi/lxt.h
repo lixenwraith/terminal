@@ -11,7 +11,7 @@ extern "C" {
 
 /* The ABI this header describes; lxt_abi() returns the library's */
 #define LXT_ABI_MAJOR 1
-#define LXT_ABI_MINOR 2
+#define LXT_ABI_MINOR 3
 
 #if defined(_WIN32) && defined(LXT_BUILD)
 #define LXT_API __declspec(dllexport)
@@ -388,8 +388,9 @@ LXT_API int lxt_set_cursor_shape(lxt_terminal *t, int shape);
  * one it had */
 LXT_API int lxt_set_title(lxt_terminal *t, const char *title, int len);
 
-/* Hands the len bytes at text to selection, an LXT_SELECTION_*, by OSC 52, which the
- * terminal may be set to refuse and never answers; nothing is sent past 512 KiB */
+/* Hands the len bytes at text to selection, an LXT_SELECTION_*, by OSC 52, and returns
+ * 1 where it went or 0 where nothing did, as past 512 KiB, before lxt_init and after
+ * lxt_fini. 1 is no word of its arrival: a terminal may refuse it, and none says. */
 LXT_API int lxt_copy(lxt_terminal *t, int selection, const char *text, int len);
 
 LXT_API int lxt_bell(lxt_terminal *t);

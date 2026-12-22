@@ -261,10 +261,11 @@ class Terminal:
         _check(lib.lxt_set_title(self._h, b, len(b)), self._h)
 
     def copy(self, selection, text):
-        """Hands text to a SELECTION_ by OSC 52, which the terminal may be set to
-        refuse and never answers; nothing is sent of a text past 512 KiB."""
+        """Hands text to a SELECTION_ by OSC 52 and returns whether it went: none does
+        past 512 KiB, before init or after fini. That is no word of its arrival: a
+        terminal may be set to refuse it, and none says."""
         b = _bytes(text)
-        _check(lib.lxt_copy(self._h, selection, b, len(b)), self._h)
+        return _check(lib.lxt_copy(self._h, selection, b, len(b)), self._h) == 1
 
     def bell(self):
         _check(lib.lxt_bell(self._h), self._h)

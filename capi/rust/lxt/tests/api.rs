@@ -57,8 +57,8 @@ fn a_shape_or_selection_the_library_lacks_is_refused() {
     assert!(t
         .set_cursor_shape(CursorShape(CursorShape::BAR.0 + 1))
         .is_err());
-    t.copy(Selection::PRIMARY, "").unwrap();
-    assert!(t.copy(Selection(Selection::PRIMARY.0 + 1), "").is_err());
+    assert!(!t.copy(Selection::PRIMARY, "")); // there is no terminal yet
+    assert!(!t.copy(Selection(Selection::PRIMARY.0 + 1), ""));
     t.set_title("t").unwrap();
     t.bell().unwrap();
 }

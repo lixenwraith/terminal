@@ -585,8 +585,9 @@ func TestACopyIsWhatAPasteReads(t *testing.T) {
 	}
 	defer w.Close()
 	const text = "héllo\nworld ✓ 𝄞"
-	w.Copy(Clipboard, text)
-	w.Copy(Primary, "selected")
+	if !w.Copy(Clipboard, text) || w.Copy(Primary, "selected") {
+		t.Error("want a copy to the clipboard to go, and none to the primary selection")
+	}
 	w.Paste(Clipboard)
 	for until := time.After(10 * time.Second); ; {
 		select {

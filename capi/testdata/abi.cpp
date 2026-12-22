@@ -36,7 +36,7 @@ int main() {
 
 	EXPECT(t.set_cursor_shape(LXT_CURSOR_BAR) == LXT_OK && t.set_cursor_shape(LXT_CURSOR_BAR + 1) == LXT_EINVAL);
 	EXPECT(t.set_title("title") == LXT_OK && t.set_title({}) == LXT_OK && t.bell() == LXT_OK);
-	EXPECT(t.copy(LXT_SELECTION_PRIMARY, "text") == LXT_OK && t.copy(-1, "text") == LXT_EINVAL);
+	EXPECT(!t.copy(LXT_SELECTION_PRIMARY, "text") && !t.copy(-1, "text"));
 
 	int calls = 0;
 	EXPECT(t.on_resize([&calls](int, int) { calls++; }) == LXT_OK);

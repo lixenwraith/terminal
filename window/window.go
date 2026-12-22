@@ -384,7 +384,7 @@ func (w *Window) Suspend() error {
 }
 
 // Selection is terminal's, whose Copy reaches the window's. Windows has no
-// primary: a copy to it is kept nowhere.
+// primary, and takes no copy to it.
 type Selection = terminal.Selection
 
 const (
@@ -393,11 +393,15 @@ const (
 )
 
 // Copy hands text to sel, where any program's paste finds it until another copy
-// takes its place; it returns at once, the window's thread doing it
-func (w *Window) Copy(sel Selection, text string) {
-	if sel <= Primary {
-		w.tell(func() { w.copies[sel] = &text })
+// takes its place, and reports whether it went: none does to a selection the system
+// has not, nor on X11 past what one request of the server's carries, 16 MB on most.
+// It returns at once, the window's thread doing it.
+func (w *Window) Copy(sel Selection, text string) bool {
+	if !w.takes(sel, len(text)) {
+		return false
 	}
+	w.tell(func() { w.copies[sel] = &text })
+	return true
 }
 
 // Paste posts sel's text as one terminal.EventPaste, as the paste chord posts

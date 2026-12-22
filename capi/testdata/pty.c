@@ -153,7 +153,9 @@ static int child(void) {
 	for (int i = 0; i < cols * rows; i++)
 		cells[i] = (lxt_cell){' ', {200, 200, 200}, {0, 0, 0}, 0};
 	cells[0].rune = 'X';
-	REQUIRE(lxt_set_title(t, "a\x1b title", 8) == LXT_OK && lxt_copy(t, LXT_SELECTION_PRIMARY, "hi", 2) == LXT_OK &&
+	static char longer[(512 << 10) + 1]; // than a terminal is sent
+	REQUIRE(lxt_copy(t, LXT_SELECTION_CLIPBOARD, longer, sizeof longer) == 0, "a copy past 512 KiB went\n");
+	REQUIRE(lxt_set_title(t, "a\x1b title", 8) == LXT_OK && lxt_copy(t, LXT_SELECTION_PRIMARY, "hi", 2) == 1 &&
 	            lxt_bell(t) == LXT_OK && lxt_set_cursor_shape(t, LXT_CURSOR_BAR) == LXT_OK && lxt_show_cursor(t, 1) == LXT_OK,
 	        "title, copy, bell and cursor\n");
 	REQUIRE(lxt_flush(t, cells, cols, rows) == LXT_OK, "flush\n");

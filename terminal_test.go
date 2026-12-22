@@ -1790,9 +1790,13 @@ func TestAFrameTheWriterHasNotTakenIsReplaced(t *testing.T) {
 type suspendBackend struct {
 	fakeBackend
 	before string
+	during func() // when set, runs while the process would be stopped
 }
 
 func (s *suspendBackend) suspend() error {
+	if s.during != nil {
+		s.during()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.before = s.out.String()
@@ -2145,7 +2149,7 @@ func FuzzATitleIsTextAlone(f *testing.F) {
 }
 
 // A copy goes as OSC 52, the whole text in base64, to the selection named, and one
-// past copyMost, or to no selection there is, sends nothing
+// past copyMost, or to no selection there is, sends nothing; Copy says which
 func TestACopyIsSentWholeOrNotAtAll(t *testing.T) {
 	longest := strings.Repeat("abc", copyMost/3)
 	for _, c := range []struct {
@@ -2160,9 +2164,39 @@ func TestACopyIsSentWholeOrNotAtAll(t *testing.T) {
 	} {
 		term := newTerm(&fakeBackend{}, ColorModeTrueColor)
 		term.initialized = true
-		if term.Copy(c.sel, c.text); string(term.queued) != c.want {
-			t.Errorf("%d bytes to selection %d were sent as %.60q, want %.60q", len(c.text), c.sel, term.queued, c.want)
+		if went := term.Copy(c.sel, c.text); string(term.queued) != c.want || went != (c.want != "") {
+			t.Errorf("%d bytes to selection %d went %v, sent as %.60q; want %.60q", len(c.text), c.sel, went, term.queued, c.want)
 		}
+	}
+}
+
+// A copy made while the screen is given back waits for nothing: it goes as the
+// screen comes back, the last to each selection; before Init and after Fini none goes
+func TestACopyWhileSuspendedGoesAsTheScreenReturns(t *testing.T) {
+	b := &suspendBackend{}
+	term := newTerm(b, ColorModeTrueColor)
+	early := term.Copy(SelectionClipboard, "early")
+	if err := term.Init(); err != nil {
+		t.Fatal(err)
+	}
+	b.during = func() {
+		for _, text := range []string{"a", "b"} {
+			if !term.Copy(SelectionClipboard, text) || !term.Copy(SelectionPrimary, text+text) {
+				t.Error("a copy while suspended did not go")
+			}
+		}
+	}
+	if err := term.Suspend(); err != nil {
+		t.Fatal(err)
+	}
+	term.Fini()
+	if late := term.Copy(SelectionClipboard, "late"); early || late {
+		t.Errorf("a copy before Init went %v and one after Fini %v, want neither", early, late)
+	}
+	// Written after the suspend, which emptied what was
+	if got := b.written(); strings.Contains(b.before, "\x1b]52;") || strings.Count(got, "\x1b]52;") != 2 ||
+		!strings.Contains(got, string(csiAltScreenEnter)) || !strings.Contains(got, "\x1b]52;c;Yg==\x1b\\\x1b]52;p;YmI=\x1b\\") {
+		t.Errorf("wrote %q, then %q; want the last copy to each as the screen came back", b.before, got)
 	}
 }
 

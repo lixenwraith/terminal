@@ -36,7 +36,7 @@ type native struct {
 
 	// A copy: the text the window owns each selection with, nil where another
 	// program's copy took it, the atoms a requestor asks by, and the longest text
-	// one request of the server's carries
+	// one request of the server's carries, as create found it
 	copied           [2]*string
 	targets, netName uintptr
 	most             int
@@ -425,6 +425,10 @@ func (w *Window) ring() {
 	xFlush(w.dpy)
 }
 
+// takes reports whether a text of n bytes is copied to sel: a requestor is answered
+// in one request
+func (w *Window) takes(sel Selection, n int) bool { return sel <= Primary && n <= w.most }
+
 // offer takes sel for the window, to answer its requestors with text
 func (w *Window) offer(sel Selection, text string) {
 	w.copied[sel] = &text
@@ -440,7 +444,7 @@ func (w *Window) request(sel Selection) {
 
 // answer gives a program that asked for a selection the window owns its text, or
 // the targets it comes as, in the property the program named, and tells it so;
-// any other ask, or a text past one request, is refused with no property
+// any other ask is refused with no property
 func (w *Window) answer(ev *xEvent) {
 	requestor, selection := uintptr(ev.uint64At(40)), uintptr(ev.uint64At(48))
 	target, property := uintptr(ev.uint64At(56)), uintptr(ev.uint64At(64))
@@ -459,7 +463,7 @@ func (w *Window) answer(ev *xEvent) {
 	case target == w.targets:
 		atoms := [2]uintptr{w.targets, w.utf8}
 		xChangeProperty(w.dpy, requestor, property, xaAtom, 32, propModeReplace, &atoms[0], int32(len(atoms)))
-	case target == w.utf8 && len(*text) <= w.most:
+	case target == w.utf8:
 		xChangeBytes(w.dpy, requestor, property, w.utf8, 8, propModeReplace, *text, int32(len(*text)))
 	default:
 		property = 0

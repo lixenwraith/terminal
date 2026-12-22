@@ -22,7 +22,7 @@ var _ interface {
 	terminal.Host
 	SetCursor(terminal.Cursor)
 	SetTitle(string)
-	Copy(terminal.Selection, string)
+	Copy(terminal.Selection, string) bool
 	Bell()
 	Suspend() error
 	Close()

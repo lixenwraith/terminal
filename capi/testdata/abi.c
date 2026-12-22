@@ -43,7 +43,7 @@ int main(void) {
 	EXPECT(lxt_set_cursor_shape(t, LXT_CURSOR_BAR + 1) == LXT_EINVAL && lxt_set_cursor_shape(t, -1) == LXT_EINVAL);
 	EXPECT(lxt_set_title(t, "t", 1) == LXT_OK && lxt_set_title(t, NULL, 0) == LXT_OK);
 	EXPECT(lxt_set_title(t, NULL, 1) == LXT_EINVAL && lxt_set_title(t, "t", -1) == LXT_EINVAL);
-	EXPECT(lxt_copy(t, LXT_SELECTION_PRIMARY, "t", 1) == LXT_OK && lxt_copy(t, LXT_SELECTION_PRIMARY + 1, "t", 1) == LXT_EINVAL);
+	EXPECT(lxt_copy(t, LXT_SELECTION_PRIMARY, "t", 1) == 0 && lxt_copy(t, LXT_SELECTION_PRIMARY + 1, "t", 1) == LXT_EINVAL);
 	EXPECT(lxt_copy(t, LXT_SELECTION_CLIPBOARD, NULL, 1) == LXT_EINVAL);
 
 	lxt_event ev[4];

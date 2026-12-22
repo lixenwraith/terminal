@@ -132,10 +132,12 @@ type Terminal interface {
 	// a terminal that keeps titles back the one it had
 	SetTitle(title string)
 
-	// Copy hands text to sel, where any program's paste finds it. A terminal is
-	// sent it as OSC 52, which it may be set to refuse and never answers, and
-	// nothing of a text past 512 KiB; a host takes what its own clipboard does
-	Copy(sel Selection, text string)
+	// Copy hands text to sel, where any program's paste finds it, and reports whether
+	// it went: a terminal is sent it whole as OSC 52 or, past 512 KiB, not at all, and
+	// a host takes what its clipboard does. It says so at once, waiting on no write and
+	// no window's thread, so true is handed on and not arrived: a terminal or a browser
+	// may refuse it, and a clipboard be busy
+	Copy(sel Selection, text string) bool
 
 	// Bell rings the terminal's bell, or the host's
 	Bell()
@@ -184,7 +186,8 @@ type ResizeEvent struct {
 
 // Selection is what the system keeps for a copy and a paste: the clipboard, or
 // the primary selection, the text last selected, which X11 pastes with a middle
-// click. A system that has no primary keeps nothing of a copy to it.
+// click. A system that has no primary takes no copy to it: a caller tells its user of
+// a false for a copy they asked for, and not for one made by selecting.
 type Selection uint8
 
 const (
@@ -244,6 +247,7 @@ type termImpl struct {
 	consoleRaw  bool // the console's keyboard is raw: mouse reports wait
 	titled      bool // the terminal shows title, over the one it keeps for Fini
 	title       string
+	copies      [SelectionPrimary + 1]*string // the last copy to each, made while suspended
 
 	// The signals that close the terminal: whether SetSignalMode has them taken,
 	// the channel they come on while they are, and the event one posts
@@ -484,6 +488,11 @@ func (t *termImpl) Suspend() error {
 	t.mouseBackLocked()
 	t.releaseLocked()
 	t.cursorLocked()
+	for sel, text := range t.copies {
+		if t.copies[sel] = nil; text != nil {
+			t.copyLocked(Selection(sel), *text)
+		}
+	}
 	return err
 }
 
@@ -900,18 +909,27 @@ func (t *termImpl) titleLocked() {
 // base64 makes the 1 MB of its longest sequence.
 const copyMost = 512 << 10
 
-// Copy hands text to the terminal's selection, once a suspend in progress has
-// taken the screen back
-func (t *termImpl) Copy(sel Selection, text string) {
+// Copy queues text for the terminal's selection; while suspended it is kept for the
+// screen's return
+func (t *termImpl) Copy(sel Selection, text string) bool {
 	if sel > SelectionPrimary || len(text) > copyMost {
-		return
+		return false
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.awaitResumeLocked()
-	if !t.initialized || t.finalized {
-		return
+	switch {
+	case !t.initialized || t.finalized:
+		return false
+	case t.suspended:
+		t.copies[sel] = &text
+	default:
+		t.copyLocked(sel, text)
 	}
+	return true
+}
+
+// copyLocked queues text for sel as OSC 52. Caller MUST hold mu.
+func (t *termImpl) copyLocked(sel Selection, text string) {
 	b := append(append(t.output.buf, oscCopy...), "cp"[sel], ';')
 	t.output.buf = append(base64.StdEncoding.AppendEncode(b, []byte(text)), st...)
 	t.sendLocked()
