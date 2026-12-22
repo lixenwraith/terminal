@@ -265,16 +265,17 @@ window has the three; a page names its document, copies to the browser's
 clipboard, which a browser allows soon after a key or a press, and sounds a short
 tone; a phone's view has those its app adds to `android.View`.
 
-The cursor calls hand the whole `Cursor` to the host's `SetCursor` as it changes,
-in one of three steady shapes: `CursorBlock`, a host's own, `CursorUnderline` and
-`CursorBar`. One that blinks is handed over shown and hidden in turn, 530 ms each
-from its last change on, and rests shown after some 15 seconds: a host with no
-blinking cursor on show takes no wakeups for it. A window, a page and a view draw
-the block as the cell in reverse video and the other two as lines over the cell
-in its foreground, the block and the underline over both cells of a wide rune.
-The cursor lies beside a frame's cells and is never one of them: to the cells a
-frame changes a host adds those it drew the cursor over and those `Cursor.Over`
-names now, then draws the shape over them.
+The cursor calls hand the whole `Cursor` to the host's `SetCursor` as it
+changes, in one of three steady shapes: `CursorBlock`, a host's own,
+`CursorUnderline` and `CursorBar`. One that blinks is handed over shown and
+hidden in turn, 530 ms each from its last change on, by a timer's goroutine, and
+rests shown after some 15 seconds: a host with no blinking cursor on show takes
+no wakeups for it. A window, a page and a view draw the block as the cell in
+reverse video and the other two as lines over the cell in its foreground, the
+block and the underline over both cells of a wide rune. The cursor lies beside a
+frame's cells and is never one of them: to the cells a frame changes a host adds
+those it drew the cursor over and those `Cursor.Over` names now, then draws the
+shape over them.
 
 `HostKeys` is the key report every host shares: presses until a program asks for
 releases (`Ask`), then each key's press, repeats and release paired by the host's

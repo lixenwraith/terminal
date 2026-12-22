@@ -107,10 +107,10 @@ type hostTerm struct {
 }
 
 // NewWithHost creates a Terminal over h, open already: Init opens nothing, and a
-// paste is one EventPaste whatever the paste mode. What else a host may have is found
-// on it: Close, for Fini, SetTitle(string), Copy(Selection, string), Bell(), and
-// SetCursor(Cursor), handed the whole cursor as it changes, in one of the three
-// steady shapes, and one that blinks shown and hidden in turn
+// paste is one EventPaste whatever the paste mode. What else h may have is found on
+// it: Close, for Fini, SetTitle(string), Copy(Selection, string), Bell(), and
+// SetCursor(Cursor), handed the whole cursor as it changes, in a steady shape, and
+// one that blinks shown and hidden in turn, from a goroutine of the Terminal's
 func NewWithHost(h Host) Terminal {
 	return &hostTerm{
 		Host:        h,
