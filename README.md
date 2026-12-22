@@ -198,6 +198,12 @@ built for other targets too opens the window in a file under that constraint.
   clipboard's text as one `EventPaste`. A program that binds its own chords gets
   these as keys: the zoom's with no range named, the paste's with
   `Config.NoPasteChords`, and F11 and Alt+Enter with `Config.NoFullscreenChords`.
+- `SetCell` zooms from the program, on any goroutine and whatever `Config.Zoom` is:
+  a cell's height in dp, 0 for the font's own, kept from the font's smallest strike
+  (12 dp in Hack at `Config.Scale` 1) to four times its largest (96), past which a
+  glyph is that strike scaled. `Cell` reads the size that holds, and the grid
+  follows as an `EventResize`. Where a cell is larger than the window the grid is
+  one column or one row, the cell cut at the window's edges.
 - The Terminal's `SetTitle`, `Copy` and `Bell` are the window's: `Copy` hands
   text to the clipboard, or on X11 to the primary selection, the text last
   selected, which a middle click pastes, unless it is past what one request of the

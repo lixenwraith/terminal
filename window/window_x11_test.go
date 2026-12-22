@@ -1026,6 +1026,80 @@ func TestTheWindowShowsTheRastersPixels(t *testing.T) {
 	}
 }
 
+// TestACellAtItsLargestIsShown: the largest cell SetCell gives, set in one go from the
+// smallest, is shown by whatever shows frames as the raster draws it, the frame of the
+// grid before with its cells outside the window left out, then one of the grid the
+// program is told of, which is one cell where the cell is larger than the window; a
+// window grown shows what was left out
+func TestACellAtItsLargestIsShown(t *testing.T) {
+	screen(t)
+	for _, with := range presenters {
+		for _, size := range [][4]int{{40, 20, 5, 2}, {5, 4, 1, 1}} { // the grid at 6x12, and at 48x96
+			t.Run(fmt.Sprintf("%s/%dx%d", with, size[0], size[1]), func(t *testing.T) {
+				runtime.LockOSThread() // for GL, a subtest's goroutine being its own
+				defer runtime.UnlockOSThread()
+				cfg := Config{Title: "test", Font: atlas.Hack(), Cols: size[0], Rows: size[1], Cell: 12}
+				w, err := openWith(cfg, with)
+				if err != nil {
+					t.Skip(err)
+				}
+				defer w.release()
+				before := newPlayer(cfg).cells
+				w.SetCursor(terminal.Cursor{X: size[0] / 2, Y: size[1] / 2, Visible: true})
+				w.Flush(before, size[0], size[1])
+				w.present()
+				w.SetCell(1000)
+				<-w.told
+				w.heed()
+				holds(t, w, before, size[0], size[1], 0, image.Rectangle{})
+				if pw, ph := w.raster.Bounds(); pw >= w.winW+2*w.cw || ph >= w.winH+2*w.ch {
+					t.Errorf("a window of %dx%d pixels has %dx%d drawn", w.winW, w.winH, pw, ph)
+				}
+				if ev := <-w.events; w.cw != 48 || w.ch != 96 || ev.Type != terminal.EventResize || ev.Width != size[2] || ev.Height != size[3] {
+					t.Fatalf("a %dx%d cell posted %+v; want 48x96 and a resize to %dx%d", w.cw, w.ch, ev, size[2], size[3])
+				}
+				cfg.Cols, cfg.Rows = size[2], size[3]
+				w.SetCursor(terminal.Cursor{})
+				w.Flush(newPlayer(cfg).cells, cfg.Cols, cfg.Rows)
+				w.present()
+				holds(t, w, newPlayer(cfg).cells, cfg.Cols, cfg.Rows, 1, image.Rectangle{})
+			})
+		}
+	}
+}
+
+// TestAWindowGrownShowsTheCellsLeftOut: a frame larger than the window has its cells
+// outside left out of the raster, and is taken again once the window has grown, with
+// no frame posted; a picture that is whole is drawn as it is
+func TestAWindowGrownShowsTheCellsLeftOut(t *testing.T) {
+	cfg := Config{Font: atlas.Hack(), Cols: 10, Rows: 10, Cell: 12}
+	w, x := newWindow(cfg), &shows{}
+	w.presenter = x
+	has := func(cols, rows, taken int) {
+		t.Helper()
+		if pw, ph := w.raster.Bounds(); pw != cols*6 || ph != rows*12 || x.taken != taken {
+			t.Errorf("the window of %dx%d has %dx%d pixels drawn, its frame taken %d times; want %d by %d cells of 6x12, taken %d times",
+				w.winW, w.winH, pw, ph, x.taken, cols, rows, taken)
+		}
+	}
+	w.winW, w.winH = 20, 30
+	w.Flush(newPlayer(cfg).cells, 10, 10)
+	w.present()
+	has(4, 4, 1)
+	w.fit(60, 120)
+	has(10, 10, 2)
+	w.fit(61, 121)
+	has(10, 10, 2)
+}
+
+// shows is a presenter that has the raster draw each frame taken and shows it nowhere
+type shows struct{ taken int }
+
+func (s *shows) cell(*Window)   {}
+func (s *shows) show(w *Window) { s.taken++; w.rasterize() }
+func (s *shows) draw(*Window)   {}
+func (s *shows) release()       {}
+
 // TestAGPUDrawsACellAsTheRasterDoes: the probe's cells, every glyph of each face
 // under each color rule and line, a pair among them, and the cursor in each shape
 // over a pair and a glyph, are the raster's pixels at each strike's own cell, at

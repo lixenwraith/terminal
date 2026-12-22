@@ -385,16 +385,20 @@ func TestOnlyAWholeMultipleOfTheStrikeIsStretched(t *testing.T) {
 
 // TestTheWindowShowsTheRastersPixels: a frame posted is one paint, and whatever it
 // changed, no row, one, some, all, or rows that moved, the window then shows the
-// frame glyph.Raster draws, pixel for pixel, at its own cell and stretched by 2; a
-// part of it the system lost is drawn again with no frame posted
+// frame glyph.Raster draws, pixel for pixel, at its own cell, stretched by 2 and at
+// the largest SetCell gives; a part of it the system lost is drawn again with no
+// frame posted
 func TestTheWindowShowsTheRastersPixels(t *testing.T) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	if err := load(); err != nil {
 		t.Skip(err)
 	}
-	for _, scale := range []int{1, 2} {
-		cfg := Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 9, Scale: scale}
+	for i, scale := range []int{1, 2, 1} {
+		cfg, largest := Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 9, Scale: scale}, i == 2
+		if largest {
+			cfg.Rows = 16 // 4 of the largest cell
+		}
 		w := newWindow(cfg)
 		if err := w.open(cfg); err != nil {
 			t.Skip(err)
@@ -417,6 +421,13 @@ func TestTheWindowShowsTheRastersPixels(t *testing.T) {
 			return paints
 		}
 		painted() // what showing the window owes
+		if largest {
+			w.SetCell(1000)
+			painted()
+			if cfg.Cols, cfg.Rows = w.Size(); w.Cell() != 96 || cfg.Cols != 5 || cfg.Rows != 4 {
+				t.Fatalf("a cell of %v dp, a %dx%d grid; want 96 dp, 5x4", w.Cell(), cfg.Cols, cfg.Rows)
+			}
+		}
 		info := bitmapInfo{width: int32(w.winW), height: -int32(w.winH), planes: 1, bits: 32}
 		info.size = uint32(unsafe.Sizeof(info))
 		var bits uintptr
@@ -455,7 +466,7 @@ func TestTheWindowShowsTheRastersPixels(t *testing.T) {
 				t.Errorf("scale %d, frame %d: %d of %d pixels are not the raster's", scale, k, wrong, len(got)/4)
 			}
 		}
-		if scrolled != 4 {
+		if scrolled != 4 && !largest { // in 4 rows a step draws them all
 			t.Errorf("scale %d: %d frames moved rows, want the 4 that a step moved them in", scale, scrolled)
 		}
 		w.once.Do(func() { close(w.stop) })

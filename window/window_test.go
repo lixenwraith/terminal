@@ -4,6 +4,7 @@ package window
 
 import (
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"runtime"
 	"slices"
@@ -108,6 +109,49 @@ func TestAZoomStepScalesTheWindowsCell(t *testing.T) {
 		if moved != c.moved || w.Cell() != c.dp || w.cw != c.cw || w.ch != c.ch || strike != c.strike || cols != c.cols || rows != c.rows {
 			t.Fatalf("a step of %v: moved %v to %v dp, a %dx%d cell of the strike %d high, a %dx%d grid; want %v, %v dp, %dx%d of %d, %dx%d",
 				c.by, moved, w.Cell(), w.cw, w.ch, strike, cols, rows, c.moved, c.dp, c.cw, c.ch, c.strike, c.cols, c.rows)
+		}
+	}
+}
+
+// TestSetCellKeepsToTheFontsRange: a cell a program names holds from the font's
+// smallest strike to four times its largest, with no range of the player's, and Cell
+// reads it at once, the last of several; the grid follows and has one cell at least
+func TestSetCellKeepsToTheFontsRange(t *testing.T) {
+	w := newWindow(Config{Font: atlas.Hack(), Cols: 40, Rows: 20, Scale: 2})
+	for _, c := range []struct {
+		ask        float64
+		winW, winH int
+		dp         float64
+		cw, ch     int
+		strike     int // the height of the strike whose raster draws the cell
+		cols, rows int
+	}{
+		{30, 960, 960, 30, 30, 60, 24, 32, 16},
+		{9, 960, 960, 9, 9, 18, 16, 106, 53},
+		{1, 960, 960, 6, 6, 12, 12, 160, 80}, // under the smallest strike's pixels
+		{math.Inf(-1), 960, 960, 6, 6, 12, 12, 160, 80},
+		{97, 960, 960, 96, 96, 192, 24, 10, 5}, // past four of the largest
+		{math.Inf(1), 960, 960, 96, 96, 192, 24, 10, 5},
+		{96, 95, 400, 96, 96, 192, 24, 1, 2}, // wider than the window
+		{96, 60, 60, 96, 96, 192, 24, 1, 1},
+		{0, 960, 960, 0, 24, 48, 24, 40, 20}, // the font's own
+		{math.NaN(), 960, 960, 0, 24, 48, 24, 40, 20},
+	} {
+		w.winW, w.winH = c.winW, c.winH
+		w.SetCell(12)
+		if w.SetCell(c.ask); w.Cell() != c.dp {
+			t.Errorf("a cell of %v dp asked for reads %v, want %v", c.ask, w.Cell(), c.dp)
+		}
+		<-w.told
+		if len(w.told) != 0 || !w.sized {
+			t.Fatal("two sizes ahead of a frame told the window's thread more than once, or nothing")
+		}
+		w.sized = false
+		w.setCell(w.Cell())
+		w.regrid()
+		if cols, rows := w.Size(); w.cw != c.cw || w.ch != c.ch || w.atlas.Height != c.strike || cols != c.cols || rows != c.rows {
+			t.Errorf("%v dp in %dx%d: a %dx%d cell of the strike %d high, a %dx%d grid; want %dx%d of %d, %dx%d",
+				c.ask, c.winW, c.winH, w.cw, w.ch, w.atlas.Height, cols, rows, c.cw, c.ch, c.strike, c.cols, c.rows)
 		}
 	}
 }

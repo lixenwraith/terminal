@@ -345,7 +345,9 @@ func (w *Window) release() {
 // rescaled sizes the cell for a display of dpi dots an inch, 96 of them a dp and
 // the least Windows has
 func (w *Window) rescaled(dpi uintptr) {
+	w.mu.Lock() // for SetCell, on whatever goroutine
 	w.density = w.scale * float64(max(dpi, 96)) / 96
+	w.mu.Unlock()
 	w.setCell(w.Cell())
 	w.recell()
 }
