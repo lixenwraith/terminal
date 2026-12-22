@@ -24,9 +24,10 @@ Each host that draws was run without its real hardware:
 - The window on X11: Xvfb with Mesa's software GL, through GLES 2 and through
   desktop OpenGL (glvnd's `libOpenGL.so.0`, a Steam Linux Runtime 4 tree), under
   openbox: `Maximized`, `Fullscreen`, `Scale` 2 and a zoom across the strikes;
-  the server's copy under openbox and over `ssh -X` on one machine. Not run: a
-  GPU, a vendor's `libOpenGL.so.0`, FreeBSD, `ssh -X` over a real link, a server
-  of the other byte order, a visual with red in the low byte.
+  the server's copy under openbox and over `ssh -X` on one machine; its tests, by
+  GL too, on FreeBSD 15.1 in qemu. Not run: a GPU, a vendor's `libOpenGL.so.0`,
+  FreeBSD on a desktop, `ssh -X` over a real link, a server of the other byte
+  order, a visual with red in the low byte.
 - The Android view: its tests, and a Go drawer over its texture. A strike swap
   under a drawer's own thread, and the styles as a Java one paints them, need an app
   on a device.

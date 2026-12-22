@@ -435,6 +435,12 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   `user-data` adds a key and `runcmd` lets root in, `hostfwd` to its port 22.
   It boots in two minutes; tests are cross-built (`GOOS=freebsd go test -c`) and
   copied in with `testdata/`.
+- pkg builds its catalog there for a quarter of an hour (`Compressing files`).
+  Packages are resolved on the host instead, from `packagesite.pkg` (zstd, a JSON
+  line a package with its `deps` and `repopath`) under
+  `pkg.freebsd.org/FreeBSD:15:amd64/quarterly`, copied in and put in by `pkg add
+  -M`. The window's tests want `xorg-vfbserver`, `setxkbmap` and `xclip`, and for
+  GL `mesa-libs`, `mesa-dri` and `llvm19`, `mesa-libs` again once those are in.
 - It has no `/dev/ptmx`: `posix_openpt` is a system call. A session leader's
   exit revokes its terminal, so a harness reads the termios through the master.
   A process's own cost is `getrusage`'s context switches; emulation stretches
