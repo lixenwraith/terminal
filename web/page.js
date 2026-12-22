@@ -197,8 +197,8 @@ void main() {
         }
     }
 
-    /* shade makes the colors an emoji is drawn in the mask of one: as bright as they
-       are, where its outline alone would leave a face a disc. */
+    /* shade makes a mask of the colors an emoji is drawn in, a pixel covered as far as
+       it is bright: a cell has one color, and by its outline a face is a disc. */
     const EMOJI = /\p{Emoji_Presentation}/u;
     function shade(ctx, x, y, cw, ch) {
         const image = ctx.getImageData(x, y, cw, ch), px = image.data;

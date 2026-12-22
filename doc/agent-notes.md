@@ -288,8 +288,11 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   it. A test puts a paint of the system's with `InvalidateRect` on a part. Unlike
   `InvalidateRect`'s it comes to a minimized window too (`IsIconic`), whose frame
   must wait: vif stops drawing on `Blocked`.
-- What a loop or a search adds to `Raster.Flush` shows first on a frame that
-  changed nothing, 1.1 µs at 120x40: walking the marks a word a call cost 5 %.
+- What a loop adds to `Raster.Flush` shows first on a frame that changed nothing,
+  1.1 µs at 120x40: walking the marks a word a call cost 5 %. What its search for a
+  scroll costs is timed on `scroll` alone, since a build without it moves other
+  loops by 5 %; its worst is rows alike but for one column, a border that pulses,
+  265 µs at 320x90 until the changed cell was compared first, and 3 since.
 - Go's Windows syscalls on arm64 load no float register (`asmstdcall`), so a call
   through `windows.LazyProc` takes no float argument there, as GL's
   `glClearColor` would; amd64 copies the first four to XMM0-3 too.

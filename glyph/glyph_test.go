@@ -294,23 +294,23 @@ func TestAScaledFrameDrawsTheCellsThatChangedAlone(t *testing.T) {
 }
 
 // TestACopyThatFollowsChangedIsThePicture: over random frames, cells that change
-// alone and rows that move besides, new ones coming in, the picture is the one a
-// new raster draws, and a copy that moves the rows Changed names and takes the runs
-// it drew is the picture too; the runs are the rows that differ from what the move
-// left, no more, and a frame of a shape drawn before allocates nothing.
+// alone and rows that move besides, new ones coming in, a raster of any cell before
+// draws what a new one does, and a copy that moves the rows Changed names and takes
+// the runs it drew is that picture too; a move saves drawing half its rows, the runs
+// are the rows it left to draw, and a frame of a shape drawn before allocates nothing.
 func TestACopyThatFollowsChangedIsThePicture(t *testing.T) {
 	a := family(t).Strike(12)
 	rng := rand.New(rand.NewPCG(3, 4))
 	pair := [...]terminal.Attr{0, 0, 0, terminal.AttrWide, terminal.AttrSpacer, terminal.AttrWide | terminal.AttrSpacer}
 	draw := func() terminal.Cell { // a glyph, a blank, or either half of a pair, in any style
-		c := terminal.Cell{Rune: []rune(`x". 一`)[rng.IntN(5)], Fg: color.RGB{R: uint8(rng.IntN(200))},
+		c := terminal.Cell{Rune: []rune(`x". 一`)[rng.IntN(5)], Fg: color.RGB{R: 60 * uint8(1+rng.IntN(4))},
 			Attrs: terminal.Attr(rng.Uint32())&terminal.AttrStyle | pair[rng.IntN(len(pair))]}
 		if c.Attrs&terminal.AttrSpacer != 0 {
 			c.Rune = 0
 		}
 		return c
 	}
-	scrolls := 0
+	scrolls, r := 0, NewRaster(a)
 	for round := range 300 {
 		cols, rows, kinds := 1+rng.IntN(9), 1+rng.IntN(24), 1+rng.IntN(20)
 		row := func(cells []terminal.Cell) { // blank half the time where kinds are few, so that rows come alike
@@ -325,9 +325,12 @@ func TestACopyThatFollowsChangedIsThePicture(t *testing.T) {
 		for y := range rows {
 			row(cells[y*cols:][:cols])
 		}
-		r, ref := NewRaster(a), NewRaster(a)
-		r.SetCell(1+rng.IntN(5), 1+rng.IntN(5))
+		ref := NewRaster(a)
+		if r.SetCell(1+rng.IntN(5), 1+rng.IntN(5)); rng.IntN(3) == 0 {
+			r.SetCell(a.Width, a.Height) // no pixel mixed
+		}
 		ref.SetCell(r.Cell())
+		r.Sync()
 		r.Flush(cells, cols, rows)
 		picture := bytes.Clone(r.Pix())
 		if moved, drawn := r.Changed(); moved.By != 0 || !slices.Equal(drawn, []Rows{{0, rows}}) {
@@ -358,6 +361,16 @@ func TestACopyThatFollowsChangedIsThePicture(t *testing.T) {
 			moved, drawn := r.Changed()
 			if moved.By != 0 {
 				scrolls++
+				saved := 0
+				for y := moved.First; y < moved.Last; y++ {
+					now := cells[y*cols:][:cols]
+					if !slices.Equal(now, shown[y*cols:][:cols]) && slices.Equal(now, shown[(y+moved.By)*cols:][:cols]) {
+						saved++
+					}
+				}
+				if saved < scrollRows || 2*saved < moved.Last-moved.First {
+					t.Fatalf("round %d, step %d: moved %v and saved drawing %d rows", round, step, moved, saved)
+				}
 				copy(picture[moved.First*line:moved.Last*line], picture[(moved.First+moved.By)*line:])
 				copy(shown[moved.First*cols:moved.Last*cols], shown[(moved.First+moved.By)*cols:])
 			}
@@ -399,7 +412,7 @@ func TestACopyThatFollowsChangedIsThePicture(t *testing.T) {
 	for i := 0; i < len(apart); i += 2 * cols { // every other row changed, the most runs a frame has
 		apart[i].Fg.G++
 	}
-	r := NewRaster(a)
+	r = NewRaster(a)
 	if r.Flush(first, cols, rows); cap(r.drawn) < rows/2 {
 		t.Errorf("a first frame leaves room for %d runs of the %d a later one may have", cap(r.drawn), rows/2)
 	}

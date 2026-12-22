@@ -196,14 +196,17 @@ func (r *Raster) scroll(cells []terminal.Cell, top int) bool {
 	for !changed(foot - 1) {
 		foot--
 	}
-	// from reports whether row y is the last frame's row by below it
+	// from reports whether row y is the last frame's row by below it: first by the
+	// cell row y changed, as rows alike but for a border or a bar differ there
 	from := func(y, by int) bool {
 		p := y + by
 		if p < top || p >= foot || left == 0 {
 			return false
 		}
 		left--
-		return slices.Equal(cells[y*w:(y+1)*w], r.prev[p*w:(p+1)*w])
+		row, was := cells[y*w:(y+1)*w], r.prev[p*w:(p+1)*w]
+		x := nextSet(r.diff, y*w) - y*w
+		return (x >= w || row[x] == was[x]) && slices.Equal(row, was)
 	}
 	for y := (top + foot) / 2; y < foot && left > 0; y++ {
 		if !changed(y) {

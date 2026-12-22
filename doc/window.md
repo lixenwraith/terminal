@@ -32,9 +32,53 @@ How the window shows a frame, and what that was measured to save.
 
 ## Measured
 
-`BenchmarkPresent` on Xvfb, llvmpipe on two threads, the test binaries of v0.19.0
-and of this release in turn nine times, a second copy of v0.19.0 finding no
-change: milliseconds a frame, by the share of its cells a frame changed.
+`BenchmarkPresent` through the server's copy on Xvfb, the test binaries of v0.28.0
+and v0.29.0 in turn nine times, a second copy of v0.28.0 as the control:
+milliseconds a frame, by the share of its cells a frame changed, or for one whose
+rows moved up by one. The 0 % is of 3000 frames a run, not 60.
+
+```
+                     v0.28.0                         v0.29.0
+                     0%     14%    100%   scrolled   0%     14%    100%   scrolled
+1920x1080 12x24      0.006  2.1    4.9    5.6        0.005  2.0    3.2    1.6
+3840x2160 12x24      0.025  10.0   23.8   22.5       0.025  9.9    14.3   6.1
+3840x2160 24x48      0.007  8.9    18.7   17.7       0.006  7.9    14.0   6.7
+1908x1080 18x36      0.0025 2.1    4.1    4.1        0.0025 2.2    3.4    1.6
+3834x2160 18x36      0.011  10.8   20.2   20.4       0.011  8.6    14.8   6.3
+```
+
+- The control moved by 11 % at most, and by 22 in 3834x2160's 14 %: a frame with a
+  change in every row is copied as before, and gains by the raster alone.
+- GL, llvmpipe on two threads, took 8 to 10 ms at 1920x1080 and 31 to 44 at
+  3840x2160 for any frame that changed a cell, before and after: its cost is its
+  draw.
+- Two rows far apart, a line typed near the top and a clock at the foot, were
+  copied with all between them: 1.9 ms at 1920x1080 and 0.10 since, 7.8 and 0.26
+  at 3840x2160.
+- alterm in a 1920x1080 window, a line of a log every 16 ms, three runs of 10 s:
+  its window took 19 % of a core and the X server 15, 11 and 6 since.
+- On Windows, under Wine 9.0 at 1920x1080 with a profile running, three runs: a
+  frame that changed nothing took 0.91 ms and takes 0.20, one that changed every
+  cell 4.4 and 2.4, one that scrolled 4.6 and 2.1.
+
+The raster's part, `BenchmarkRasterFlush`, 120x40 cells, pinned, the least of
+fifteen runs each in turn: microseconds a frame.
+
+```
+                     v0.28.0                         v0.29.0
+                     0%     14%    100%   scrolled   0%     14%    100%   scrolled
+12x24, the strike's  1.1    294    1986   1990       1.1    172    934    761
+18x36                1.1    502    3443   3383       1.1    399    2267   1647
+```
+
+- Finding no scroll is 1.2 µs of that, and in 320x90 cells 2.7, or 3.1 where the
+  rows differ in their last column alone.
+- A cell drawn gains by four pixels stored at a time, and by two colors mixed for
+  it, not 65, where it is a whole multiple of the strike.
+
+Why the server copies where GL draws on the CPU: v0.19.0 through GL against the
+release after it through the copy, measured the same way, a second copy of v0.19.0
+finding no change.
 
 ```
                      v0.19.0, GL              the server's copy
