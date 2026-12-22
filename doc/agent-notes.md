@@ -130,8 +130,9 @@ techniques, a bullet each. Delete a note the code has since made impossible.
 - What CI met that no local run did: `go build` of a command stamps VCS data
   with git, which refuses a checkout another user owns, as in a container job
   (exit 128): the library's builds pass `-buildvcs=false`. A Windows checkout
-  turns LF to CRLF, which `capi/.gitattributes` forbids, since the generated files
-  are compared byte for byte. Go on Windows takes a `go.work`'s absolute paths in
+  turns LF to CRLF, which `.gitattributes` in `capi/` and `web/` forbids, since
+  tests read their files byte for byte; `git clone -c core.autocrlf=true` makes
+  such a checkout anywhere. Go on Windows takes a `go.work`'s absolute paths in
   Windows form alone, backslashes and all, or calls the module outside its root.
   macOS's linker takes `liblxt.dylib` over `liblxt.a` in one directory, so the
   Rust build links a copy of the archive alone.
