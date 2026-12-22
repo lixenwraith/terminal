@@ -29,25 +29,30 @@ type Config struct {
 	Scale      int
 	// Cell is the zoom the window opens at, a cell's height in dp of Scale pixels,
 	// 0 for the font's own, its largest strike's; Zoom is the range its player's
-	// zoom keeps to, the zero Zoom none
+	// zoom keeps to, the zero Zoom none, which leaves the zoom's chords to the program
 	Cell float64
 	Zoom glyph.Zoom
 	// Maximized or Fullscreen is the state the window opens in, on X11 asked of the
 	// window manager; the grid follows the size that gives, as it follows any resize.
 	// Windows has no manager to toggle full screen: F11 and Alt+Enter do there.
 	Maximized, Fullscreen bool
+	// NoPasteChords leaves the program Ctrl-Shift-V and Shift-Insert, for keys of its
+	// own that may call Paste, and NoFullscreenChords Windows' F11 and Alt+Enter
+	NoPasteChords, NoFullscreenChords bool
 }
 
 // Window is a terminal.Host over a window of the platform's. Frames, Sync and the
 // pointer mode may be set from any goroutine; one locked OS thread owns the window
 // and what draws in it. Its close button posts terminal.EventClosed and leaves it
 // open: Close, which the Fini of NewWithHost's Terminal calls, closes it.
-// Ctrl-Shift-V and Shift-Insert post the clipboard's text as a paste, as Paste does.
+// Ctrl-Shift-V and Shift-Insert post the clipboard's text as a paste, as Paste does,
+// unless its Config leaves them to the program.
 type Window struct {
 	font    *glyph.Font
 	own     float64 // the font's own cell height, its largest strike's
 	density float64 // the window's pixels to a dp
 	keeps   glyph.Zoom
+	leaves  struct{ paste, fullscreen bool } // the chords left to the program
 	events  chan terminal.Event
 	ready   chan struct{} // a frame is waiting to be drawn
 	stop    chan struct{}
@@ -136,6 +141,7 @@ func newWindow(cfg Config) *Window {
 		iconify: make(chan struct{}, 1),
 		told:    make(chan struct{}, 1),
 	}
+	w.leaves.paste, w.leaves.fullscreen = cfg.NoPasteChords, cfg.NoFullscreenChords
 	w.keys.Post = func(ev terminal.Event) { w.post(ev) }
 	w.setCell(cfg.Cell)
 	w.setGrid(cfg.Cols, cfg.Rows)
@@ -271,6 +277,9 @@ func (w *Window) rasterize() {
 	w.raster.SetCursor(cursor)
 	w.raster.Flush(w.cells, width, height)
 }
+
+// zooms reports whether the window has a range to zoom in, whose chords it keeps
+func (w *Window) zooms() bool { return w.keeps.Step > 0 }
 
 // zoom takes a zoom step: the grid the window's pixels hold follows the cell and is
 // posted as a resize, as a resized window's is. The X size hints stay the opening

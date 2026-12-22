@@ -186,10 +186,15 @@ built for other targets too opens the window in a file under that constraint.
   and kernel32 alone, with no purego in the binary; `-ldflags=-H=windowsgui`
   builds a program with no console. A cell is `Config.Scale` times the
   display's scale, and F11 and Alt+Enter toggle a borderless full screen.
+- On X11 text is typed through the input method `XMODIFIERS` names (ibus, fcitx)
+  or else Xlib's own, which reads dead keys and Compose sequences by the locale's
+  table. Where none opens, a layout's own characters are typed all the same.
 - Ctrl with `=`, `-` or the wheel zooms once `Config.Zoom` names a range with a
   step, as `glyph.Zoom{Least: 4, Most: 40, Step: 0.5}` does, and Ctrl with `0`
   goes back to the font's own size. Ctrl-Shift-V and Shift-Insert post the
-  clipboard's text as one `EventPaste`.
+  clipboard's text as one `EventPaste`. A program that binds its own chords gets
+  these as keys: the zoom's with no range named, the paste's with
+  `Config.NoPasteChords`, and F11 and Alt+Enter with `Config.NoFullscreenChords`.
 - The Terminal's `SetTitle`, `Copy` and `Bell` are the window's: `Copy` hands
   text to the clipboard, or on X11 to the primary selection, the text last
   selected, which a middle click pastes. The window's own `Paste` posts either's
@@ -757,8 +762,8 @@ What each source knows of a key differs, as
 phone's view have no layout to look beneath Shift, so they name a character
 typed with Shift by its base-layout key, a letter by its lower case. At every
 level a modifier pressed or let go with a mouse button held is a drag in place
-where one is reported, as above, and a window, a page and a view keep their own
-chords (zoom, paste, fullscreen).
+where one is reported, as above, and a page, a view and a window keep their own
+chords (zoom, paste, fullscreen), a window but for those its `Config` turns off.
 
 ## Browser
 

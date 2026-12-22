@@ -676,7 +676,7 @@ func (w *Window) wheel(sideways bool, wParam uintptr) {
 			*rest += 2 * wheelDelta
 		}
 		*rest -= wheelDelta
-		if !sideways && mods&terminal.ModCtrl != 0 {
+		if !sideways && mods&terminal.ModCtrl != 0 && w.zooms() {
 			w.zoom(by)
 		} else if ev, ok := w.pointerEvent(int(point[0]), int(point[1]), button, terminal.MouseActionPress, mods); ok {
 			w.post(ev)

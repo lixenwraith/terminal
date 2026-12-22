@@ -19,6 +19,13 @@ type native struct {
 	presenter  presenter
 	detectable bool // the server repeats a held key as presses alone
 
+	// The input method keys are read through and the window's context there, 0 with
+	// none, whether it knows the keys are the window's, and the last press it took
+	// and has not handed back
+	im, ic  uintptr
+	icFocus bool
+	taken   xEvent
+
 	// A paste: the atoms it reads a selection by, the paste chord's key while it
 	// is down, and a large selection's text as its pieces come
 	selections            [2]uintptr // by Selection
@@ -183,6 +190,7 @@ func (w *Window) create(cfg Config) error {
 		xChangeProperty(w.dpy, w.win, xInternAtom(w.dpy, "_NET_WM_STATE", 0), xaAtom, 32, propModeReplace,
 			&states[0], int32(len(states)))
 	}
+	w.openIM()
 	xMapWindow(w.dpy, w.win)
 	return nil
 }
@@ -229,6 +237,7 @@ func (w *Window) release() {
 		w.presenter = nil
 	}
 	if w.dpy != 0 {
+		w.closeIM()
 		xDestroyWindow(w.dpy, w.win)
 		xCloseDisplay(w.dpy)
 		w.dpy = 0
@@ -269,6 +278,46 @@ func (w *Window) present() {
 // draw shows the frame last shown in the window as it now is
 func (w *Window) draw() { w.presenter.draw(w.raster, w.winW, w.winH) }
 
+// press takes a key going down, or repeating: a chord the window keeps for itself,
+// or a key it posts
+func (w *Window) press(ev *xEvent) bool {
+	code, state := uint32(ev.int32At(84)), uint32(ev.int32At(80))
+	keysym := lookup(ev, state)
+	if mask := modifierMask(keysym); mask != 0 {
+		w.modified(heldButton(state), modifiers(state|mask))
+	}
+	if by, ok := zoomKey(keysym, state); ok && w.zooms() {
+		return w.zoom(by)
+	}
+	if pasteKey(keysym, state) && !w.leaves.paste {
+		if code != w.pasteKey { // a repeat pastes nothing
+			w.pasteKey = code
+			xConvertSelection(w.dpy, w.selections[Clipboard], w.utf8, w.pasteAtom, w.win, ev.uint64At(56))
+			xFlush(w.dpy)
+		}
+		return true
+	}
+	if k := keyOf(ev); k.Key != terminal.KeyNone {
+		w.keys.Down(code, k, w.keys.Held(code))
+	}
+	return true
+}
+
+// up takes the key of a keycode coming up
+func (w *Window) up(code uint32) {
+	if code == w.pasteKey {
+		w.pasteKey = 0
+	}
+	w.keys.Up(code)
+}
+
+// keyOf is the key in full of a key press, as the server's keymap names it
+func keyOf(ev *xEvent) terminal.Event {
+	state := uint32(ev.int32At(80))
+	return keyIn(lookup(ev, state), lookup(ev, state&^(stateShift|stateLock)), lookup(ev, (state|stateShift)&^stateLock),
+		lookup(ev, 0), state)
+}
+
 // lookup is the keysym a key event's key gives with the modifiers and group
 // state holds, the group in its bits 13 and 14 as XKB keeps it
 func lookup(ev *xEvent, state uint32) uint64 {
@@ -297,32 +346,15 @@ func (w *Window) pump() bool {
 }
 
 func (w *Window) handle(ev *xEvent) bool {
+	if w.im != 0 && w.filtered(ev) {
+		return true
+	}
 	switch ev.int32At(0) {
 	case xKeyPress:
-		var keysym uint64
-		var buf [32]byte
-		xLookupString(ev, &buf[0], int32(len(buf)), &keysym, 0)
-		state := uint32(ev.int32At(80))
-		if mask := modifierMask(keysym); mask != 0 {
-			w.modified(heldButton(state), modifiers(state|mask))
+		if ev.int32At(84) == 0 && w.ic != 0 {
+			return w.typed(ev)
 		}
-		if by, ok := zoomKey(keysym, state); ok {
-			return w.zoom(by)
-		}
-		code := uint32(ev.int32At(84))
-		if pasteKey(keysym, state) {
-			if code != w.pasteKey { // a repeat pastes nothing
-				w.pasteKey = code
-				xConvertSelection(w.dpy, w.selections[Clipboard], w.utf8, w.pasteAtom, w.win, ev.uint64At(56))
-				xFlush(w.dpy)
-			}
-			return true
-		}
-		k := keyIn(keysym, lookup(ev, state&^(stateShift|stateLock)), lookup(ev, (state|stateShift)&^stateLock),
-			lookup(ev, 0), state)
-		if k.Key != terminal.KeyNone {
-			w.keys.Down(code, k, w.keys.Held(code))
-		}
+		return w.press(ev)
 	case xKeyRelease:
 		var keysym uint64
 		var buf [32]byte
@@ -331,11 +363,7 @@ func (w *Window) handle(ev *xEvent) bool {
 			state := uint32(ev.int32At(80))
 			w.modified(heldButton(state), modifiers(state&^mask))
 		}
-		code := uint32(ev.int32At(84))
-		if code == w.pasteKey {
-			w.pasteKey = 0
-		}
-		w.keys.Up(code)
+		w.up(uint32(ev.int32At(84)))
 	case xFocusIn, xFocusOut:
 		// Focus gone to a child, or the pointer's part in a change to the pointer
 		// root, leaves the keys here; any other change takes their releases away
@@ -344,11 +372,12 @@ func (w *Window) handle(ev *xEvent) bool {
 			if !in {
 				w.keys.Lost()
 			}
+			w.focusIM(in)
 			return w.post(terminal.Event{Type: terminal.EventFocus, Focused: in})
 		}
 	case xButtonPress, xButtonRelease, xMotionNotify:
 		if ev.int32At(0) == xButtonPress {
-			if by, ok := zoomWheel(ev.int32At(84), uint32(ev.int32At(80))); ok {
+			if by, ok := zoomWheel(ev.int32At(84), uint32(ev.int32At(80))); ok && w.zooms() {
 				return w.zoom(by)
 			}
 		}

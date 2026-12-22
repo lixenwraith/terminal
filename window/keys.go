@@ -2,7 +2,158 @@
 
 package window
 
-import "github.com/lixenwraith/terminal"
+import (
+	"runtime"
+	"strings"
+	"sync"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/lixenwraith/terminal"
+)
+
+// imStyle is XIMPreeditNothing with XIMStatusNothing: the input method shows what
+// it composes in a window of its own
+const imStyle = 0x0008 | 0x0400
+
+// lcCType is the C library's LC_CTYPE, the part of the locale a method goes by
+var lcCType = map[string]int32{"freebsd": 2}[runtime.GOOS]
+
+// ximCallback is XIMCallback
+type ximCallback struct{ client, call uintptr }
+
+// imWindows are the windows by the input method each reads its keys through
+var imWindows sync.Map
+
+// imEnded is what Xlib calls as an input method's server goes: Xlib frees the
+// method and its contexts behind it, so the window lets go of both
+func imEnded(im, _, _ uintptr) uintptr {
+	if w, ok := imWindows.LoadAndDelete(im); ok {
+		w.(*Window).im, w.(*Window).ic = 0, 0
+	}
+	return 0
+}
+
+// openIM opens the input method the window's keys are read through, and its
+// context there: the one XMODIFIERS names, or Xlib's own, which composes dead keys
+// and Compose sequences by the locale's table. With neither, im stays 0.
+func (w *Window) openIM() {
+	loaded.mu.Lock() // the locale is the process's, and is put back
+	defer loaded.mu.Unlock()
+	locale := func(name string) string { return setlocale(lcCType, &append([]byte(name), 0)[0]) }
+	defer locale(setlocale(lcCType, nil))
+	if name := locale(""); name == "" || name == "C" || name == "POSIX" {
+		locale("C.UTF-8") // whose table is the whole one, a plain C's Latin-1's
+	}
+	for _, named := range [...]string{"", "@im=none"} {
+		xSetLocaleModifiers(named)
+		im := xOpenIM(w.dpy, 0, 0, 0)
+		if im == 0 {
+			continue
+		}
+		if ic := xCreateIC(im, "inputStyle", imStyle, "clientWindow", w.win, "focusWindow", w.win, 0); ic != 0 {
+			w.im, w.ic, w.icFocus = im, ic, false
+			imWindows.Store(im, w)
+			xSetIMValues(im, "destroyCallback", &ximCallback{call: loaded.ended}, 0)
+			return
+		}
+		xCloseIM(im)
+	}
+}
+
+func (w *Window) closeIM() {
+	if w.im == 0 {
+		return
+	}
+	loaded.mu.Lock()
+	defer loaded.mu.Unlock()
+	imWindows.Delete(w.im)
+	xDestroyIC(w.ic)
+	xCloseIM(w.im)
+	w.im, w.ic = 0, 0
+}
+
+// focusIM tells the input method whether the keys are the window's
+func (w *Window) focusIM(in bool) {
+	if w.ic == 0 || in == w.icFocus {
+		return
+	}
+	if w.icFocus = in; in {
+		xSetICFocus(w.ic)
+	} else {
+		xUnsetICFocus(w.ic)
+	}
+}
+
+// filtered gives an event to the input method first and reports whether it kept
+// it: a key it composes with, which posts nothing, or one it hands back as an event
+// of its own. A release it takes ends the key's hold all the same, since it may
+// keep it, but where a press of that key is still to come back before it.
+func (w *Window) filtered(ev *xEvent) bool {
+	came, kind, code := *ev, ev.int32At(0), ev.int32At(84) // composing takes the keycode out of ev
+	if kind == xKeyPress {
+		w.focusIM(true) // with no window manager no event says the keys come here
+	}
+	kept := xFilterEvent(ev, 0) != 0
+	if w.im == 0 {
+		w.openIM() // its server went
+	}
+	if kind != xKeyPress && kind != xKeyRelease {
+		return kept
+	}
+	switch last := code == w.taken.int32At(84); {
+	case kept && kind == xKeyPress:
+		w.taken = came
+	case kept && !last:
+		w.up(uint32(code))
+	case !kept && last && ev.uint64At(56) >= w.taken.uint64At(56):
+		w.taken = xEvent{} // handed back, or let go since
+	}
+	return kept
+}
+
+// typed posts text the input method made, a press with no keycode, a character at
+// a time as a terminal sends it. The last is typed by the key the method took last,
+// and held until that comes up, where Xlib composed it of that press, whose time it
+// has, or a method's server sends what the key types, as ibus's does past ASCII;
+// any other is of no key.
+func (w *Window) typed(ev *xEvent) bool {
+	buf := make([]byte, 64)
+	n := int(xutf8LookupString(w.ic, ev, &buf[0], int32(len(buf)), nil, 0))
+	if n > len(buf) {
+		buf = make([]byte, n)
+		n = int(xutf8LookupString(w.ic, ev, &buf[0], int32(len(buf)), nil, 0))
+	}
+	text := strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, string(buf[:max(n, 0)]))
+	none := terminal.Event{Type: terminal.EventKey, Key: terminal.KeyRune}
+	key, code := none, uint32(0)
+	if by := w.taken; by.int32At(84) != 0 {
+		own, composed := keyOf(&by), by.uint64At(56) == ev.uint64At(56)
+		switch {
+		case composed && own.Modifiers&terminal.ModCtrl != 0:
+			return w.press(&by) // a chord, which types nothing
+		case composed && own.Text == "": // a dead key pressed twice, for one, which alone types nothing
+			key.Modifiers, code = own.Modifiers, uint32(by.int32At(84))
+		case composed, own.Text == text:
+			key, code = own, uint32(by.int32At(84))
+		}
+	}
+	for i, r := range text {
+		if code != 0 && i+utf8.RuneLen(r) == len(text) {
+			key.Text = string(r)
+			w.keys.Down(code, key, w.keys.Held(code))
+		} else {
+			none.Text = string(r)
+			w.keys.Tap(none)
+		}
+	}
+	return true
+}
 
 // modifierMask is the state bit a modifier key's keysym sets, 0 for another key
 func modifierMask(keysym uint64) uint32 {
@@ -181,8 +332,8 @@ func zoomWheel(button int32, state uint32) (by float64, ok bool) {
 }
 
 // keysymRune is the character of a printing keysym: Latin-1 keysyms are their
-// code points, the keypad's characters ASCII's offset by 0xff80 and the Unicode
-// block offset by 0x01000000
+// code points, the keypad's characters ASCII's offset by 0xff80, the Unicode block
+// offset by 0x01000000, and the scripts' of before that block in legacyKeysyms
 func keysymRune(keysym uint64) rune {
 	switch {
 	case keysym >= 0x20 && keysym <= 0x7e, keysym >= 0xa0 && keysym <= 0xff:
@@ -191,8 +342,59 @@ func keysymRune(keysym uint64) rune {
 		return rune(keysym - 0xff80)
 	case keysym >= 0x01000100 && keysym <= 0x0110ffff:
 		return rune(keysym - 0x01000000)
+	case keysym > 0xff && keysym <= 0x20ff:
+		for _, block := range legacyKeysyms {
+			at := block.first
+			for _, r := range block.runes {
+				if at == keysym && r != ' ' {
+					return r
+				}
+				at++
+			}
+		}
 	}
 	return 0
+}
+
+// legacyKeysyms are the characters keysymdef.h gives its keysyms past Latin-1,
+// which most layouts of these scripts still use, a block from its first keysym on;
+// a space is a keysym with none. What a terminal would not show alone is escaped.
+var legacyKeysyms = []struct {
+	first uint64
+	runes string
+}{
+	{0x1a1, "Ą˘Ł ĽŚ  ŠŞŤŹ ŽŻ ą˛ł ľśˇ šşťź˝žżŔ  Ă ĹĆ Č Ę Ě  ĎĐŃŇ  Ő  ŘŮ Ű  Ţ ŕ  ă ĺć č ę ě  ďđńň  ő  řů ű  ţ˙"},
+	{0x2a1, "Ħ    Ĥ  İ ĞĴ    ħ    ĥ  ı ğĵ"},
+	{0x2c5, "ĊĈ"},
+	{0x2d5, "Ġ  Ĝ    ŬŜ      ċĉ"},
+	{0x2f5, "ġ  ĝ    ŭŝ"},
+	{0x3a2, "ĸŖ ĨĻ   ĒĢŦ      ŗ ĩļ   ēģŧŊ ŋĀ      Į    Ė  Ī ŅŌĶ     Ų   ŨŪ ā      į    ė  ī ņōķ     ų   ũū"},
+	{0x47e, "‾"},
+	{0x4a1, "。「」、・ヲァィゥェォャュョッーアイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワン゛゜"},
+	{0x5ac, "،"},
+	{0x5bb, "\u061b   \u061f \u0621\u0622\u0623\u0624\u0625\u0626\u0627\u0628\u0629\u062a\u062b\u062c\u062d\u062e" +
+		"\u062f\u0630\u0631\u0632\u0633\u0634\u0635\u0636\u0637\u0638\u0639\u063a     \u0640\u0641\u0642" +
+		"\u0643\u0644\u0645\u0646\u0647\u0648\u0649\u064a\u064b\u064c\u064d\u064e\u064f\u0650\u0651\u0652"},
+	{0x6a1, "ђѓёєѕіїјљњћќґўџ№ЂЃЁЄЅІЇЈЉЊЋЌҐЎЏюабцдефгхийклмнопярстужвьызшэщчъЮАБЦДЕФГХИЙКЛМНОПЯРСТУЖВЬЫЗШЭЩЧЪ"},
+	{0x7a1, "ΆΈΉΊΪ ΌΎΫ Ώ  ΅― άέήίϊΐόύϋΰώ     ΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣ ΤΥΦΧΨΩ       αβγδεζηθικλμνξοπρσςτυφχψω"},
+	{0x8a1, "⎷┌─⌠⌡│⎡⎣⎤⎦⎛⎝⎞⎠⎨⎬"},
+	{0x8bc, "≤≠≥∫∴∝∞  ∇  ∼≃   ⇔⇒≡      √   ⊂⊃∩∪∧∨"},
+	{0x8ef, "∂      ƒ    ←↑→↓"},
+	{0x9e0, "◆▒␉␌␍␊  ␤␋┘┐┌└┼⎺⎻─⎼⎽├┤┴┬│"},
+	{0xaa1, "\u2003\u2002\u2004\u2005\u2007\u2008\u2009\u200a—– ␣ …‥⅓⅔⅕⅖⅗⅘⅙⅚℅  ‒\u2329.\u232a    ⅛⅜⅝⅞  ™☓ ◁▷○▯‘’“" +
+		"”℞‰′″ ✝ ▬◀▶●▮◦▫▭△▽☆•▪▲▼☜☞♣♦♥ ✠†‡✓✗♯♭♂♀☎⌕℗‸‚„"},
+	{0xba3, "<  > ∨∧"},
+	{0xbc0, "¯ ⊤∩⌊ _   ∘ ⎕ ⊥○   ⌈  ∪ ⊃ ⊂ ⊣"},
+	{0xbfc, "⊢"},
+	{0xcdf, "‗\u05d0\u05d1\u05d2\u05d3\u05d4\u05d5\u05d6\u05d7\u05d8\u05d9\u05da\u05db\u05dc\u05dd\u05de\u05df" +
+		"\u05e0\u05e1\u05e2\u05e3\u05e4\u05e5\u05e6\u05e7\u05e8\u05e9\u05ea"},
+	{0xda1, "กขฃคฅฆงจฉชซฌญฎฏฐฑฒณดตถทธนบปผฝพฟภมยรฤลฦวศษสหฬอฮฯะ\u0e31าำ\u0e34\u0e35\u0e36\u0e37\u0e38\u0e39\u0e3a  " +
+		"  ฿เแโใไๅๆ\u0e47\u0e48\u0e49\u0e4a\u0e4b\u0e4c\u0e4d  ๐๑๒๓๔๕๖๗๘๙"},
+	{0xea1, "ㄱㄲㄳㄴㄵㄶㄷㄸㄹㄺㄻㄼㄽㄾㄿㅀㅁㅂㅃㅄㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎㅏㅐㅑㅒㅓㅔㅕㅖㅗㅘㅙㅚㅛㅜㅝㅞㅟㅠㅡㅢㅣ\u11a8\u11a9\u11aa\u11ab\u11ac\u11ad\u11ae\u11af" +
+		"\u11b0\u11b1\u11b2\u11b3\u11b4\u11b5\u11b6\u11b7\u11b8\u11b9\u11ba\u11bb\u11bc\u11bd\u11be\u11bf" +
+		"\u11c0\u11c1\u11c2ㅭㅱㅸㅿㆁㆄㆆㆍㆎ\u11eb\u11f0\u11f9    ₩"},
+	{0x13bc, "ŒœŸ"},
+	{0x20ac, "€"},
 }
 
 func modifiers(state uint32) terminal.Modifier {

@@ -331,6 +331,26 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   key by the first group where the active group's character has no control byte,
   which today's Ctrl chords rest on. `setxkbmap -layout us,de` on a test's Xvfb
   gives a second group of Latin-1 keysyms (ü on the US [); ru's are legacy ones.
+- Xlib composes in a press of its own: `XFilterEvent` keeps the key that ends a
+  sequence and puts back a KeyPress with keycode 0 and the key's own time, so a
+  test hands `handle` the key and then pumps. A method's server sends its text the
+  same way with time 0, and ibus sends every character past ASCII so, a plain ф or
+  ü among them. As a server dies Xlib frees the method and its contexts itself:
+  the destroy callback has to let go of both.
+- Xlib reads the locale by `setlocale` as `XOpenIM` runs and never after, and a
+  plain C locale's compose table is Latin-1's alone. purego hands Go's `Setenv` on
+  to C, so a test's `t.Setenv` steers `LC_ALL`, `XMODIFIERS` and, by `HOME`, the
+  user's `~/.XCompose`.
+- Xlib's own keysym table is not keysymdef.h's: 83 legacy keysyms read otherwise
+  and 41 not at all, found by an overlay test that puts each on a key with
+  `XChangeKeyboardMapping`. Plain keys go by the window's table, with a method too.
+- A real method server runs under Xvfb with openbox, for its focus, inside
+  `dbus-run-session`: `apt-get install ibus ibus-libpinyin dbus-x11`, `ibus-daemon
+  --xim --panel disable`, `XMODIFIERS=@im=ibus`, `ibus engine libpinyin`, then
+  `xdotool key n i h a o space`; or `fcitx5 --disable=wayland,waylandim` with
+  `fcitx5-pinyin` and `@im=fcitx`. With ibus's panel left on, `import -window root`
+  shows where its candidates go. A server that dies is `kill -9` of `ibus-x11`,
+  which detaches from its daemon; the keys it had then are lost with it.
 - A host's fold is checked byte for byte by an overlay test holding HEAD's
   builder (`git show HEAD:window/window.go`) beside the new one through
   `HostKeys`, over every keycode and state on Xvfb for X11. Feed it only what a
@@ -415,6 +435,12 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   `user-data` adds a key and `runcmd` lets root in, `hostfwd` to its port 22.
   It boots in two minutes; tests are cross-built (`GOOS=freebsd go test -c`) and
   copied in with `testdata/`.
+- pkg builds its catalog there for a quarter of an hour (`Compressing files`).
+  Packages are resolved on the host instead, from `packagesite.pkg` (zstd, a JSON
+  line a package with its `deps` and `repopath`) under
+  `pkg.freebsd.org/FreeBSD:15:amd64/quarterly`, copied in and put in by `pkg add
+  -M`. The window's tests want `xorg-vfbserver`, `setxkbmap` and `xclip`, and for
+  GL `mesa-libs`, `mesa-dri` and `llvm19`, `mesa-libs` again once those are in.
 - It has no `/dev/ptmx`: `posix_openpt` is a system call. A session leader's
   exit revokes its terminal, so a harness reads the termios through the master.
   A process's own cost is `getrusage`'s context switches; emulation stretches

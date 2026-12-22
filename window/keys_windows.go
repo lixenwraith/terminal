@@ -197,11 +197,11 @@ func (w *Window) keyDown(vk, lParam uintptr) {
 		ev.Key, ev.Rune, ev.Base = terminal.KeyRune, unicode.ToLower(vkRune(vk)), vkBase(vk, 0)
 	}
 	switch {
-	case vk == vkF11 && mods == 0, vk == vkReturn && mods == terminal.ModAlt:
+	case !w.leaves.fullscreen && (vk == vkF11 && mods == 0 || vk == vkReturn && mods == terminal.ModAlt):
 		if !repeat {
 			w.fullscreen(!w.full)
 		}
-	case vk == 'V' && mods == terminal.ModCtrl|terminal.ModShift, vk == vkInsert && mods == terminal.ModShift:
+	case !w.leaves.paste && (vk == 'V' && mods == terminal.ModCtrl|terminal.ModShift || vk == vkInsert && mods == terminal.ModShift):
 		if !repeat {
 			w.paste()
 		}
@@ -210,7 +210,7 @@ func (w *Window) keyDown(vk, lParam uintptr) {
 	// Ctrl makes a chord of the key's own character, which types nothing. With Alt
 	// it is AltGr where the layout types a character for the three, then queued.
 	case mods&terminal.ModCtrl != 0 && (mods&terminal.ModAlt == 0 || !w.queued()):
-		if by, zooms := zoomKey(vk, vkRune(vk)); zooms && mods&terminal.ModAlt == 0 {
+		if by, ok := zoomKey(vk, vkRune(vk)); ok && w.zooms() && mods&terminal.ModAlt == 0 {
 			w.zoom(by)
 		} else if ev.Key != terminal.KeyRune || ev.Rune != 0 {
 			w.keys.Down(code, baseOff(ev), repeat)
