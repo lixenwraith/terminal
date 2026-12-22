@@ -145,6 +145,36 @@ func TestColorModesWriteWhatTheTerminalReads(t *testing.T) {
 	}
 }
 
+// An SGR of colors is stored with no bounds check: whichever colors changed, of
+// whatever kind and length in any mode, and whatever capacity the buffer has
+// left, no store lands past that capacity
+func TestAnSGRIsStoredWithinTheBuffer(t *testing.T) {
+	free := bytes.Repeat([]byte{0xff}, sgrRoom+4)
+	buf := make([]byte, len(free))
+	for mode := range ColorMode(4) {
+		o := newOutputBuffer(mode)
+		for _, attr := range []Attr{0, AttrFg256, AttrBg256, AttrFg256 | AttrBg256 | AttrBold, AttrFgDefault | AttrBgDefault} {
+			for _, v := range []uint8{0, 7, 8, 15, 16, 99, 100, 255} {
+				c := color.RGB{R: v, G: v, B: v}
+				for _, put := range []func([]byte) []byte{
+					func(b []byte) []byte { return o.appendStyle(b, c, c, attr) },
+					func(b []byte) []byte { return o.appendStyle(b, c, o.lastBg, attr) },
+					func(b []byte) []byte { return o.appendBackground(b, c, attr) },
+					func(b []byte) []byte { return o.appendColor(b, c, attr, 30, true) },
+				} {
+					for n := range len(buf) + 1 {
+						o.lastFg, o.lastBg, o.lastAttr, o.lastValid = color.RGB{R: 1, B: 1}, color.RGB{R: 2, B: 2}, attr&AttrStyle, true
+						copy(buf, free)
+						if got := put(buf[:0:n]); !bytes.Equal(buf[n:], free[n:]) {
+							t.Fatalf("mode %d, attributes %#x, color %d, capacity %d: %q stored past it", mode, attr, v, n, got)
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
 // A cell is drawn as one glyph: a control character, C0 or C1, a format one
 // (a bidi control, a zero-width space) or a line separator that a pasted
 // value or a log line carried in, or no rune at all, is drawn as a space,

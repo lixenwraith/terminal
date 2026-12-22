@@ -3,6 +3,7 @@ package terminal
 import (
 	"math/bits"
 	"runtime"
+	"slices"
 	"unicode"
 	"unicode/utf8"
 	"unsafe"
@@ -745,18 +746,36 @@ func (o *outputBuffer) appendStyle(b []byte, fg, bg color.RGB, attr Attr) []byte
 		return b
 	}
 
-	b = append(b, csi...)
+	b, p := room(b)
+	p = putByte(putByte(p, 0x1b), '[')
 	if fgChanged {
-		b = o.appendColor(b, fg, attr, 30, false)
+		p = o.putColor(p, fg, attr, 30, false)
 	}
 	if bgChanged {
-		b = o.appendColor(b, bg, attr, 40, fgChanged)
+		p = o.putColor(p, bg, attr, 40, fgChanged)
 	}
 	o.lastFg = fg
 	o.lastBg = bg
 	o.lastAttr = attr
 	o.lastValid = true
-	return append(b, 'm')
+	return upTo(b, putByte(p, 'm'))
+}
+
+// sgrRoom is the bytes of the longest SGR of colors: CSI, two RGB colors and m.
+// A number is stored four bytes wide, the last one's fourth where m then goes.
+const sgrRoom = 36
+
+// room is b with sgrRoom bytes of capacity past its length, and where they
+// start: the put functions store there unchecked, one check an SGR where an
+// append a piece is a dozen
+func room(b []byte) ([]byte, unsafe.Pointer) {
+	b = slices.Grow(b, sgrRoom)
+	return b, unsafe.Add(unsafe.Pointer(unsafe.SliceData(b)), len(b))
+}
+
+// upTo is b through the bytes written up to p
+func upTo(b []byte, p unsafe.Pointer) []byte {
+	return b[:uintptr(p)-uintptr(unsafe.Pointer(unsafe.SliceData(b)))]
 }
 
 // appendAttrs is appendStyle where the styles changed, or 16 colors restate them:
@@ -824,7 +843,7 @@ func (o *outputBuffer) appendDelta(b []byte, fg, bg color.RGB, attr Attr, fgChan
 	if now&AttrUnderlineShape != 0 {
 		reset += 2
 	}
-	var scratch [24]byte
+	var scratch [sgrRoom]byte
 	if delta >= reset && !fgChanged {
 		reset += len(o.appendColor(scratch[:0], fg, attr, 30, true))
 	}
@@ -862,7 +881,9 @@ func (o *outputBuffer) appendBackground(b []byte, bg color.RGB, attr Attr) []byt
 		bg, attr = o.reduced(bg), attr|AttrBg256
 	}
 	if bg != o.lastBg || attr&AttrBgColor != o.lastAttr&AttrBgColor {
-		b = append(o.appendColor(append(b, csi...), bg, attr, 40, false), 'm')
+		r, p := room(b)
+		p = o.putColor(putByte(putByte(p, 0x1b), '['), bg, attr, 40, false)
+		b = upTo(r, putByte(p, 'm'))
 		o.lastBg, o.lastAttr = bg, o.lastAttr&^AttrBgColor|attr&AttrBgColor
 	}
 	// The pen as a cell: one in its style needs no SGR
@@ -906,47 +927,58 @@ func appendCode(b []byte, m, attr Attr) []byte {
 // terminal's own, a palette index, or RGB, as the color mode allows.
 // ColorModeNone appends nothing.
 func (o *outputBuffer) appendColor(b []byte, c color.RGB, attr Attr, base uint8, sep bool) []byte {
+	b, p := room(b)
+	return upTo(b, o.putColor(p, c, attr, base, sep))
+}
+
+// putColor is appendColor into room at p, and returns where its bytes end
+func (o *outputBuffer) putColor(p unsafe.Pointer, c color.RGB, attr Attr, base uint8, sep bool) unsafe.Pointer {
 	if o.colorMode == ColorModeNone {
-		return b
+		return p
 	}
 	palette, deflt := attr&AttrFg256 != 0, attr&AttrFgDefault != 0
 	if base == 40 {
 		palette, deflt = attr&AttrBg256 != 0, attr&AttrBgDefault != 0
 	}
 	if sep {
-		b = append(b, ';')
+		p = putByte(p, ';')
 	}
 	switch {
 	case deflt:
-		return appendU8(b, base+9)
+		return putU8(p, base+9)
 	case o.colorMode == ColorMode16 && palette:
-		return appendANSI16(b, base, color.Xterm256To16(c.R))
+		return putANSI16(p, base, color.Xterm256To16(c.R))
 	case o.colorMode == ColorMode16:
-		return appendANSI16(b, base, color.RGBTo16(c))
+		return putANSI16(p, base, color.RGBTo16(c))
 	case palette && c.R < 16 && (c.R >= 8 || base == 40 || attr&AttrBold == 0):
 		// The theme's sixteen in fewer bytes; a bold foreground below 8 keeps
 		// 38;5, as a terminal drawing bold bright may brighten 30-37 alone
-		return appendANSI16(b, base, c.R)
+		return putANSI16(p, base, c.R)
 	case palette:
-		b = append(appendU8(b, base+8), ";5;"...)
-		return appendU8(b, c.R)
+		return putU8(putKind(putU8(p, base+8), '5'), c.R)
 	case o.colorMode == ColorModeTrueColor:
-		b = append(appendU8(b, base+8), ";2;"...)
-		b = append(appendU8(b, c.R), ';')
-		b = append(appendU8(b, c.G), ';')
-		return appendU8(b, c.B)
+		p = putKind(putU8(p, base+8), '2')
+		p = putByte(putU8(p, c.R), ';')
+		p = putByte(putU8(p, c.G), ';')
+		return putU8(p, c.B)
 	}
-	b = append(appendU8(b, base+8), ";5;"...)
-	return appendU8(b, color.RGBTo256(c))
+	return putU8(putKind(putU8(p, base+8), '5'), color.RGBTo256(c))
 }
 
-// appendANSI16 appends ANSI 16 index i as its SGR code over base: 30-37 and
-// 90-97, or 40-47 and 100-107
-func appendANSI16(b []byte, base, i uint8) []byte {
+// putKind puts the parameters that say how an extended color's are read: 5 a
+// palette index, 2 RGB
+func putKind(p unsafe.Pointer, kind byte) unsafe.Pointer {
+	*(*[3]byte)(p) = [3]byte{';', kind, ';'}
+	return unsafe.Add(p, 3)
+}
+
+// putANSI16 puts ANSI 16 index i as its SGR code over base: 30-37 and 90-97, or
+// 40-47 and 100-107
+func putANSI16(p unsafe.Pointer, base, i uint8) unsafe.Pointer {
 	if i >= 8 {
 		base += 60 - 8
 	}
-	return appendU8(b, base+i)
+	return putU8(p, base+i)
 }
 
 // clear renders a clear screen with specified background, attr's

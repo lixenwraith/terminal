@@ -1,6 +1,9 @@
 package terminal
 
-import "strconv"
+import (
+	"strconv"
+	"unsafe"
+)
 
 // Pre-allocated ANSI sequence fragments (avoid allocations during render)
 var (
@@ -77,6 +80,20 @@ func appendU8(b []byte, v uint8) []byte {
 	d := &decimal[v]
 	n := len(b) + int(d[3])
 	return append(b, d[0], d[1], d[2])[:n]
+}
+
+// putU8 puts v in decimal at p and returns where it ends: its store is four
+// bytes whatever v's length, in room the caller keeps
+func putU8(p unsafe.Pointer, v uint8) unsafe.Pointer {
+	d := &decimal[v]
+	*(*[4]byte)(p) = *d
+	return unsafe.Add(p, d[3])
+}
+
+// putByte puts c at p, in room the caller keeps, and returns the byte after
+func putByte(p unsafe.Pointer, c byte) unsafe.Pointer {
+	*(*byte)(p) = c
+	return unsafe.Add(p, 1)
 }
 
 // appendInt appends n in decimal, a negative n as 0
