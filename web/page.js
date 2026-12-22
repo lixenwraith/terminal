@@ -82,7 +82,9 @@ void main() {
         m = mask(slot, fract(pos));
     }
     float lines = floor(texture2D(u_lines, cuv).a * 255.0 + 0.5);
-    if (lines >= 8.0) m = max(m, mask(5.0, fract(pos)));
+    if (lines >= 32.0) m = max(m, mask(7.0, fract(pos)));
+    if (mod(lines, 32.0) >= 16.0) m = max(m, mask(6.0, fract(pos)));
+    if (mod(lines, 16.0) >= 8.0) m = max(m, mask(5.0, fract(pos)));
     if (mod(lines, 8.0) > 0.0) m = max(m, mask(mod(lines, 8.0), fract(pos)));
     gl_FragColor = vec4(mix(bg.rgb, fg.rgb, m), 1.0);
 }`;
@@ -92,18 +94,19 @@ void main() {
        Slot 0 is U+FFFD, which a rune the mask has no room for draws as; a blank has
        none. A cell keeps its slot and 1 in two bytes, hence SLOTS_MOST. */
     const SLOTS_MOST = 0xfffe;
-    // Slots 1 to LINES are an underline single, double, curly and dotted, and a
-    // strikethrough. A cell keeps its underline's in a byte, and STRUCK
-    const LINES = 5, STRUCK = 8;
-    // A record's attributes, as Go's Attr has them
-    const BOLD = 1, ITALIC = 4, UNDERLINE = 8, STRIKETHROUGH = 0x400, SHAPE = 11, WIDE = 0x2000, SPACER = 0x4000;
+    // Slots 1 to LINES are an underline single, double, curly and dotted, a
+    // strikethrough, and the cursor's underline and bar. A cell keeps its underline's
+    // in a byte, and a bit for each of the rest, from STRUCK on
+    const LINES = 7, STRUCK = 8;
+    // A record's attributes, as Go's Attr has them, and the cursor over its cell
+    const BOLD = 1, ITALIC = 4, UNDERLINE = 8, CURSOR = 6, STRIKETHROUGH = 0x400, SHAPE = 11, WIDE = 0x2000, SPACER = 0x4000;
     // A glyph's key is its code point and STYLE times what it is drawn in: 1 bold,
     // 2 italic, and of a wide rune's two cells 4 the left and 8 the right
     const STYLE = 0x200000;
     const MASK_MOST = 4096;   // px a side of the mask: what every browser's 2D canvas holds
     const glyphs = {
         slots: new Map([[0xfffd, 0]]),   // key to slot
-        keys: [0xfffd, 0, 0, 0, 0, 0],   // by slot, none for a line
+        keys: [0xfffd, ...Array(LINES).fill(0)],   // by slot, none for a line
         canvas: document.createElement('canvas'),
         cols: 1, rows: 0,                // the mask's slots a row, and its rows
         drawn: 0,                        // the slots it holds
@@ -211,7 +214,7 @@ void main() {
 
     /* lineBars is a line in a cell of cw by ch pixels as [x, y, w, h] each, on the
        pixels glyph's raster has it on (glyph/README.md): an underline single, double,
-       curly or dotted, or a strikethrough. */
+       curly or dotted, a strikethrough, or the cursor's underline or bar. */
     function lineBars(kind, cw, ch) {
         const thick = Math.max(1, ch + 8 >> 4), under = Math.max(2, Math.floor(ch / 5));
         const thin = Math.max(1, Math.floor(under / 3)), y = ch - under + (under - thick + 1 >> 1);
@@ -236,8 +239,13 @@ void main() {
         } else if (kind === 3) {
             const n = Math.max(1, Math.floor(cw / (2 * thick)));
             for (let i = 0; i < n; i++) add(Math.floor(i * cw / n), y, Math.min(thick, cw), thick);
-        } else {
+        } else if (kind === 4) {
             add(0, Math.floor(ch * 11 / 10) - thick >> 1, cw, thick);
+        } else if (kind === 5) {
+            const foot = Math.max(1, ch + 4 >> 3);
+            add(0, ch - foot, cw, foot);
+        } else {
+            add(0, 0, Math.max(1, cw + 4 >> 3), ch);
         }
         return bars;
     }
@@ -259,7 +267,8 @@ void main() {
         for (let i = 0, at = 3; i < n; i++, at += 4) {
             const idx = w[at], o = idx * 4, f = w[at + 2], b = w[at + 3], attrs = f >>> 24 | b >>> 24 << 8;
             const slot = slotOf(w[at + 1], attrs) + 1;
-            d.lines[idx] = (attrs & UNDERLINE ? 1 + (attrs >> SHAPE & 3) : 0) | (attrs & STRIKETHROUGH ? STRUCK : 0);
+            d.lines[idx] = (attrs & UNDERLINE ? 1 + (attrs >> SHAPE & 3) : 0) | (attrs & STRIKETHROUGH ? STRUCK : 0) |
+                (attrs >> CURSOR & 3) * 2 * STRUCK;
             fg[o] = f >>> 16 & 255; fg[o + 1] = f >>> 8 & 255; fg[o + 2] = f & 255; fg[o + 3] = slot & 255;
             bg[o] = b >>> 16 & 255; bg[o + 1] = b >>> 8 & 255; bg[o + 2] = b & 255; bg[o + 3] = slot >>> 8 & 255;
             changed[i] = idx;
@@ -475,8 +484,8 @@ void main() {
         pic.fillRect(x, y, cw, ch);
         const slot = fg[o + 3] + bg[o + 3] * 256 - 1;
         if (slot >= 0) this.tint(slot, o, x, y);
-        if (lines & STRUCK) this.tint(LINES, o, x, y);
         if (lines & STRUCK - 1) this.tint(lines & STRUCK - 1, o, x, y);
+        for (let i = 0; lines >> i + 3; i++) if (lines & STRUCK << i) this.tint(5 + i, o, x, y);
     };
 
     // tint paints a slot of the mask at x, y in the foreground of the cell at o
@@ -711,6 +720,15 @@ void main() {
         case 'keep':
             on.keep(msg.name, msg.text);
             break;
+        case 'title':
+            document.title = msg.text;
+            break;
+        case 'copy':
+            copy(msg.text);
+            break;
+        case 'bell':
+            ring();
+            break;
         case 'exit':
             stop();
             on.exit(msg.code, msg.reason);
@@ -722,6 +740,39 @@ void main() {
         default:
             on.message(msg);
         }
+    }
+
+    // copy hands text to the clipboard, which a browser allows a secure page soon
+    // after a key or a press
+    function copy(text) {
+        const refused = function(err) { on.notice('Not copied: ' + (err ? err.message : 'this page has no clipboard') + '.'); };
+        if (navigator.clipboard) navigator.clipboard.writeText(text).then(null, refused);
+        else refused();
+    }
+
+    // ring sounds a short tone, one at a time however many ring. A browser lets a page
+    // sound once it has had a key or a press, and Safari only from within one: a bell
+    // before is lost, and each press wakes a sound that waits.
+    let sound = null, until = 0;
+    function ring() {
+        if (!window.AudioContext || navigator.userActivation && !navigator.userActivation.hasBeenActive) return;
+        if (!sound) {
+            sound = new AudioContext();
+            const wake = function() { if (sound.state !== 'running') sound.resume().catch(function() {}); };
+            for (const type of ['pointerdown', 'pointerup', 'keydown']) document.addEventListener(type, wake, true);
+        }
+        sound.resume().then(function() {
+            const now = sound.currentTime;
+            if (now < until) return;
+            until = now + 0.15;
+            const tone = sound.createOscillator(), level = sound.createGain();
+            tone.frequency.value = 660;
+            level.gain.setValueAtTime(0.2, now);
+            level.gain.exponentialRampToValueAtTime(0.001, until);
+            tone.connect(level).connect(sound.destination);
+            tone.start(now);
+            tone.stop(until);
+        }, function() {});
     }
 
     function run() {
@@ -751,12 +802,11 @@ void main() {
     }
 
     // === Keys ===
-    /* Keys arrive on the hidden field: a hardware key as keydown and keyup by its
-       code, a soft keyboard's or a paste's text as input events once the browser has
-       composed it. A key the program takes never reaches the field; the rest stay the
-       browser's: the chords a terminal emulator keeps for itself (Meta or Alt,
-       Ctrl-Shift, F5, F11 and F12), paste, and a Ctrl chord a terminal has no byte for.
-       A program that asks for keys in full takes all but Meta's, F5, F11, F12 and paste. */
+    /* Keys arrive on the hidden field: a hardware key as keydown and keyup by its code,
+       a soft keyboard's text or a paste as input once composed. A key the program takes
+       never reaches the field; the browser keeps what a terminal emulator would (Meta or
+       Alt, Ctrl-Shift, F5, F11, F12), paste and a Ctrl chord with no byte, and from a
+       program that asks for keys in full only Meta's, F5, F11, F12 and paste. */
     const NAMED = /^(Escape|Enter|Tab|Backspace|Delete|Arrow(Up|Down|Left|Right)|Home|End|Page(Up|Down)|Insert|F([1-9]|1[0-2]))$/;
     const FULL = /^(Shift|Control|Alt|AltGraph|Meta|OS|Hyper|CapsLock|NumLock|ScrollLock|PrintScreen|Pause|ContextMenu|Clear|F(1[3-9]|2[0-4])|Media[A-Za-z]+|AudioVolume[A-Za-z]+)$/;
     const CTRL = /^[a-zA-Z @[\\\]^_?]$/;   // the characters whose Ctrl chord a terminal sends

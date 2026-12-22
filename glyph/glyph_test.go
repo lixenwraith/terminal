@@ -293,11 +293,11 @@ func TestAScaledFrameDrawsTheCellsThatChangedAlone(t *testing.T) {
 	}
 }
 
-// TestACopyThatFollowsChangedIsThePicture: over random frames, cells that change
-// alone and rows that move besides, new ones coming in, a raster of any cell before
-// draws what a new one does, and a copy that moves the rows Changed names and takes
-// the runs it drew is that picture too; a move saves drawing half its rows, the runs
-// are the rows it left to draw, and a frame of a shape drawn before allocates nothing.
+// TestACopyThatFollowsChangedIsThePicture: over random frames, cells changed and
+// rows moved, under a cursor that comes, goes and stays, a raster draws what a new
+// one does, and a copy that moves the rows Changed names and takes its runs is that
+// picture too. A move saves drawing half its rows, the runs are the rows left to draw
+// and those the cursor left or took, and a frame of a size drawn before allocates nothing.
 func TestACopyThatFollowsChangedIsThePicture(t *testing.T) {
 	a := family(t).Strike(12)
 	rng := rand.New(rand.NewPCG(3, 4))
@@ -325,6 +325,9 @@ func TestACopyThatFollowsChangedIsThePicture(t *testing.T) {
 		for y := range rows {
 			row(cells[y*cols:][:cols])
 		}
+		r.SetCursor(terminal.Cursor{})
+		var cursor terminal.Cursor
+		var under [3]int // the cells it was drawn over, and as which of the three shapes
 		ref := NewRaster(a)
 		if r.SetCell(1+rng.IntN(5), 1+rng.IntN(5)); rng.IntN(3) == 0 {
 			r.SetCell(a.Width, a.Height) // no pixel mixed
@@ -355,10 +358,31 @@ func TestACopyThatFollowsChangedIsThePicture(t *testing.T) {
 			for range rng.IntN(4) {
 				cells[rng.IntN(len(cells))] = draw()
 			}
+			if rng.IntN(3) == 0 {
+				cursor = terminal.Cursor{X: rng.IntN(cols), Y: rng.IntN(rows), Visible: rng.IntN(4) > 0, Shape: terminal.CursorShape(rng.IntN(7))}
+			}
+			r.SetCursor(cursor)
+			ref.SetCursor(cursor)
 			r.Flush(cells, cols, rows)
 			ref.Sync()
 			ref.Flush(cells, cols, rows)
 			moved, drawn := r.Changed()
+			// The rows the cursor left, where a move took it from there, and took
+			over, cursored := [3]int{2: int(max((cursor.Shape+1)/2, 1))}, map[int]bool{}
+			if over[0], over[1] = cursor.Over(cells, cols, rows); over[0] == over[1] {
+				over = [3]int{}
+			}
+			if over != under || moved.By != 0 {
+				for _, c := range [][3]int{under, over} {
+					if c[0] < c[1] {
+						cursored[c[0]/cols] = true
+					}
+				}
+				if at := under[0]/cols - moved.By; under[0] < under[1] && at >= 0 && at < rows {
+					cursored[at] = true
+				}
+			}
+			under = over
 			if moved.By != 0 {
 				scrolls++
 				saved := 0
@@ -376,7 +400,7 @@ func TestACopyThatFollowsChangedIsThePicture(t *testing.T) {
 			}
 			var differ []Rows
 			for y := range rows {
-				if slices.Equal(shown[y*cols:][:cols], cells[y*cols:][:cols]) {
+				if slices.Equal(shown[y*cols:][:cols], cells[y*cols:][:cols]) && !cursored[y] {
 					continue
 				}
 				if k := len(differ) - 1; k >= 0 && differ[k].Last == y {
@@ -394,7 +418,7 @@ func TestACopyThatFollowsChangedIsThePicture(t *testing.T) {
 			case !bytes.Equal(picture, r.Pix()):
 				t.Fatalf("%s: a copy that followed is not the picture", where)
 			case !slices.Equal(drawn, differ):
-				t.Fatalf("%s, where rows %v differed", where, differ)
+				t.Fatalf("%s, where rows %v differed or had the cursor", where, differ)
 			}
 		}
 	}
@@ -479,8 +503,8 @@ func BenchmarkRasterFlush(b *testing.B) {
 }
 
 // TestACellFramePaintedFromTheTextureIsTheRastersPixels: painting each record's
-// background, its slot in its foreground and the lines its attributes ask for, as a
-// cell drawer does, gives the raster's pixels for the probe and for a live frame; a
+// background, its slot in its foreground and the lines it asks for gives the raster's
+// pixels for the probe and for a live frame, the cursor over it in every shape. A
 // texture holds the lines, then a slot for each glyph a face of the strike's size
 // sets a bit of, and no more for a font of one face
 func TestACellFramePaintedFromTheTextureIsTheRastersPixels(t *testing.T) {
@@ -489,7 +513,7 @@ func TestACellFramePaintedFromTheTextureIsTheRastersPixels(t *testing.T) {
 	for _, c := range []struct {
 		a     *Atlas
 		slots int
-	}{{alone.Strike(12), 5 + 4}, {f.Strike(12), 5 + 4 + 2}, {f.Strike(18), 5 + 4 + 2 + 2}} {
+	}{{alone.Strike(12), 7 + 4}, {f.Strike(12), 7 + 4 + 2}, {f.Strike(18), 7 + 4 + 2 + 2}} {
 		tex, size := NewTexture(c.a), c.a.Width*c.a.Height
 		mask := tex.Bytes()
 		if n := int(binary.LittleEndian.Uint32(mask[8:])); n != c.slots || len(mask) != 12+n*size {
@@ -499,13 +523,22 @@ func TestACellFramePaintedFromTheTextureIsTheRastersPixels(t *testing.T) {
 		if !bytes.Equal(paint(t, mask, p.Frame()), p.Pixels()) {
 			t.Fatalf("%dx%d: the probe painted from the texture differs from the raster", c.a.Width, c.a.Height)
 		}
-		cell, raster := terminal.NewFrames(tex.Frame), terminal.NewFrames(NewRaster(c.a).Frame)
-		for _, f := range []*terminal.Frames{cell, raster} {
-			f.Flush(p.Cells())
-		}
-		frame := raster.Take()
-		if got := paint(t, mask, cell.Take()); !bytes.Equal(got, frame[8:]) {
-			t.Fatal("a live cell frame differs from the raster drawer's")
+		r := NewRaster(c.a)
+		cell, raster := terminal.NewFrames(tex.Frame), terminal.NewFrames(r.Frame)
+		for shape := range terminal.CursorBar + 1 {
+			for x := range 3 { // a pair's halves among them
+				cursor := terminal.Cursor{X: x, Visible: true, Shape: shape}
+				r.SetCursor(cursor)
+				for _, f := range []*terminal.Frames{cell, raster} {
+					f.SetCursor(cursor)
+					f.Flush(p.Cells())
+					f.Sync()
+				}
+				frame := raster.Take()
+				if got := paint(t, mask, cell.Take()); !bytes.Equal(got, frame[8:]) {
+					t.Fatalf("%dx%d: a live cell frame under %+v differs from the raster drawer's", c.a.Width, c.a.Height, cursor)
+				}
+			}
 		}
 	}
 }
@@ -548,8 +581,10 @@ func paint(t *testing.T, mask, frame []byte) []byte {
 		if attrs&terminal.AttrUnderline != 0 {
 			slotted(int(attrs&terminal.AttrUnderlineShape>>11), fg, own)
 		}
-		if attrs&terminal.AttrStrikethrough != 0 {
-			slotted(4, fg, own)
+		for bit, slot := range map[terminal.Attr]int{terminal.AttrStrikethrough: 4, 0x40: 5, 0x80: 6} { // the cursor's
+			if attrs&bit != 0 {
+				slotted(slot, fg, own)
+			}
 		}
 	}
 	return pix
@@ -582,7 +617,8 @@ func TestAStyledCellIsDrawnInItsFace(t *testing.T) {
 }
 
 // TestALineLiesInItsCellAndJoinsTheNext: at any size a line's bars lie in the cell; a
-// single and a double underline and a strikethrough reach both its edges, a wave has
+// single and a double underline, a strikethrough and the cursor's underline reach
+// both its edges, the cursor's bar its head and foot from the left one, a wave has
 // a bar in each column, no more than its thickness from the next one's, the next
 // cell's first among them, and dots keep a gap to the next cell's
 func TestALineLiesInItsCellAndJoinsTheNext(t *testing.T) {
@@ -606,6 +642,10 @@ func TestALineLiesInItsCellAndJoinsTheNext(t *testing.T) {
 					case kind == lineDotted && w >= 2*b.w:
 						if gap := (next.x - b.x - b.w + w) % w; gap < 1 {
 							t.Fatalf("%dx%d: dots %+v and %+v touch", w, h, b, next)
+						}
+					case kind == lineBar:
+						if b.x != 0 || b.y != 0 || b.h != h || len(bars) != 1 {
+							t.Fatalf("%dx%d: the cursor's bar is at %+v", w, h, bars)
 						}
 					case kind != lineCurly && kind != lineDotted && (b.x != 0 || b.w != w):
 						t.Fatalf("%dx%d: line %d stops short of an edge: %+v", w, h, kind, b)

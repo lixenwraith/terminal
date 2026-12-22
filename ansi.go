@@ -14,6 +14,14 @@ var (
 	csiCursorShow = []byte("\x1b[?25h")
 	csiCursorPos  = []byte("\x1b[") // followed by row;colH
 
+	// A title (OSC 0, the window's and its icon's) and a copy (OSC 52), up to the
+	// text that ends in ST, and the terminal's own stack of titles (XTWINOPS)
+	oscTitle     = []byte("\x1b]0;")
+	oscCopy      = []byte("\x1b]52;") // followed by the selection's letter and ;
+	st           = []byte("\x1b\\")
+	csiTitlePush = []byte("\x1b[22;0t")
+	csiTitlePop  = []byte("\x1b[23;0t")
+
 	// A margin's reset, the whole screen scrolling again (DECSTBM), and the
 	// reverse index that scrolls a margin down at its head (RI)
 	csiMarginReset  = []byte("\x1b[r")
@@ -90,6 +98,17 @@ func appendCursorPos(b []byte, x, y int) []byte {
 	}
 	b = appendInt(b, y+1)
 	return append(appendInt(append(b, ';'), x+1), 'H')
+}
+
+// appendCursorShape appends shape as DECSCUSR sets it, CursorDefault the
+// terminal's own
+func appendCursorShape(b []byte, shape CursorShape) []byte {
+	return append(append(b, csi...), '0'+byte(shape), ' ', 'q')
+}
+
+// appendTitle appends title, which holds text alone, as the terminal's
+func appendTitle(b []byte, title string) []byte {
+	return append(append(append(b, oscTitle...), title...), st...)
 }
 
 // appendCursorForward appends cursor forward N positions

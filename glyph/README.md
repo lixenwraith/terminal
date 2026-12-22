@@ -45,10 +45,11 @@ offset     size   field
                   a pixel, 255 where it is set and 0 elsewhere
 ```
 
-Slots 0 to 4 are [lines](#lines): an underline single, double, curly and dotted,
-and a strikethrough. Past them each glyph with a set bit takes the next slot, in
-rune order, the regular's and then those of each other face the font has; a blank
-one has none and is painted as background. Each strike so has slots of its own.
+Slots 0 to 6 are [lines](#lines): an underline single, double, curly and dotted, a
+strikethrough, and the cursor's underline and bar. Past them each glyph with a set
+bit takes the next slot, in rune order, the regular's and then those of each other
+face the font has; a blank one has none and is painted as background. Each strike
+so has slots of its own.
 
 ## Frames
 
@@ -71,7 +72,9 @@ offset  size  field
 The attributes are `terminal.Attr`'s own bits, its low byte over the foreground
 and its high one over the background, so the top byte is no alpha: a drawer that
 takes a color as ARGB makes it 0xff. Reverse and dim are in the colors, so their
-bits are clear, as every bit not named here is:
+bits are clear, as every bit not named here is. Two of those a cell's colors take
+stand here for the cursor, which `Frames` draws over the record of its cell, or
+both of a wide rune's: a line of its own is a bit, a block the two colors swapped:
 
 ```
 over the foreground        over the background
@@ -79,17 +82,21 @@ over the foreground        over the background
 0x04  italic               0x18  the shape, with an underline: 0x00 single,
 0x08  underline                  0x08 double, 0x10 curly, 0x18 dotted
 0x10  blink                0x20  the left half of a wide rune
-                           0x40  its right half
+0x40  the cursor's         0x40  its right half
+      underline
+0x80  the cursor's bar
 ```
 
 A drawer paints the background, then the slot in the foreground, which is the
 glyph in its face already, then the lines over it: the slot of the underline's
-shape, 0 to 3, and slot 4. A wide rune is two records, a change to either half
-sending both, in the slot of U+FFFD, as no face holds one: the left half takes the
-slot's left half and the right one its right, each column twice as wide. A blink
-is drawn steady here, its bit there for a drawer that would blink.
+shape, 0 to 3, slot 4, and the cursor's, 5 and 6. A wide rune is two records, a
+change to either half sending both, in the slot of U+FFFD, as no face holds one:
+the left half takes the slot's left half and the right one its right, each column
+twice as wide. A blink is drawn steady here, its bit there for a drawer that would
+blink.
 
-`Raster.Frame`, the picture itself, for a drawer that cannot paint cells:
+`Raster.Frame`, the picture itself, for a drawer that cannot paint cells, the
+cursor `Raster.SetCursor` was handed last drawn in it:
 
 ```
 offset  size             field
@@ -106,10 +113,10 @@ at the strike's size is `Probe.Pixels`, the raster's picture of it.
 
 ## Lines
 
-An underline and a strikethrough are drawn in code, on whole pixels, and join from
-cell to cell. In a cell `w` by `h`, every division whole, a line is
-`thick = max(1, (h+8)/16)` rows and lies in the `under = max(2, h/5)` rows at the
-cell's foot, `thin = max(1, under/3)`:
+An underline, a strikethrough and the cursor's lines are drawn in code, on whole
+pixels, and all but the cursor's bar join from cell to cell. In a cell `w` by `h`,
+every division whole, a line is `thick = max(1, (h+8)/16)` rows and lies in the
+`under = max(2, h/5)` rows at the cell's foot, `thin = max(1, under/3)`:
 
 - single: from row `y = h - under + (under-thick+1)/2`
 - double: two of `thin` rows with as many between, from `h - max(under, 3*thin)`
@@ -119,6 +126,8 @@ cell's foot, `thin = max(1, under/3)`:
 - dotted: `n = max(1, w/(2*thick))` dots `thick` wide and tall on the single's
   rows, dot `i` from column `i*w/n`
 - a strikethrough: from row `(h*11/10 - thick)/2`
+- the cursor's: an underline of the last `max(1, (h+4)/8)` rows, and a bar of the
+  first `max(1, (w+4)/8)` columns
 
 `web/page.js` draws them by the same rule, which a test holds to these pixels.
 

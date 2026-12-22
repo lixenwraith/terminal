@@ -15,7 +15,8 @@ import (
 )
 
 // TestAPageDrawsALineOnTheRastersPixels: at any cell size web/page.js draws each
-// underline and a strikethrough on the pixels glyph's raster has them on
+// underline, a strikethrough and the cursor's underline and bar on the pixels glyph's
+// raster has them on
 func TestAPageDrawsALineOnTheRastersPixels(t *testing.T) {
 	src, err := os.ReadFile("web/page.js")
 	if err != nil {
@@ -30,10 +31,15 @@ func TestAPageDrawsALineOnTheRastersPixels(t *testing.T) {
 	for cw := 1; cw <= 40; cw++ {
 		for _, ch := range []int{cw, 2 * cw, 2*cw + 1, 3 * cw} {
 			raster.SetCell(cw, ch)
-			for kind, attrs := range []terminal.Attr{terminal.AttrUnderline, terminal.AttrUnderlineDouble,
-				terminal.AttrUnderlineCurly, terminal.AttrUnderlineDotted, terminal.AttrStrikethrough} {
+			for kind, line := range []struct {
+				attrs  terminal.Attr
+				cursor terminal.CursorShape
+			}{{attrs: terminal.AttrUnderline}, {attrs: terminal.AttrUnderlineDouble}, {attrs: terminal.AttrUnderlineCurly},
+				{attrs: terminal.AttrUnderlineDotted}, {attrs: terminal.AttrStrikethrough},
+				{cursor: terminal.CursorUnderline}, {cursor: terminal.CursorBar}} {
+				raster.SetCursor(terminal.Cursor{Visible: line.cursor != 0, Shape: line.cursor})
 				raster.Sync()
-				raster.Flush([]terminal.Cell{{Rune: ' ', Fg: color.RGB{R: 255}, Attrs: attrs}}, 1, 1)
+				raster.Flush([]terminal.Cell{{Rune: ' ', Fg: color.RGB{R: 255}, Attrs: line.attrs}}, 1, 1)
 				got, bars := make([]byte, cw*ch), lineBars.Invoke(kind, cw, ch)
 				for i := range bars.Length() {
 					at := func(k int) int { return bars.Index(i).Index(k).Int() }

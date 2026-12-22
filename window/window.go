@@ -59,7 +59,7 @@ type Window struct {
 	pointer atomic.Uint32 // pointerOff, pointerButtons or pointerMotion
 	asks    chan keyAsk   // the latest SetKeyReport the window has not taken
 	iconify chan struct{} // a Suspend the window's thread has not done
-	told    chan struct{} // a copy, a paste or a title is left for the window's thread
+	told    chan struct{} // a copy, a paste, a title or a bell is left for the window's thread
 	keys    terminal.HostKeys
 
 	mu             sync.Mutex
@@ -69,10 +69,11 @@ type Window struct {
 	sync           bool
 	cursor         terminal.Cursor
 	// What the window's thread is told and has not done, the newest of its kind:
-	// a copy to and a paste from each Selection, and a title
+	// a copy to and a paste from each Selection, a title and a bell
 	copies [2]*string
 	pastes [2]bool
 	title  *string
+	bell   bool
 
 	// Owned by the window's thread
 	native
@@ -257,7 +258,7 @@ func (w *Window) setCell(dp float64) {
 func (w *Window) cell() (int, int) { return w.cw, w.ch }
 
 // rasterize takes the newest frame posted and draws its changed cells in the raster,
-// the cursor's among them
+// and the cursor over them
 func (w *Window) rasterize() {
 	w.mu.Lock()
 	w.cells = append(w.cells[:0], w.frame...)
@@ -267,7 +268,7 @@ func (w *Window) rasterize() {
 	if sync {
 		w.raster.Sync()
 	}
-	cursor.Reverse(w.cells, width, height)
+	w.raster.SetCursor(cursor)
 	w.raster.Flush(w.cells, width, height)
 }
 
@@ -373,14 +374,13 @@ func (w *Window) Suspend() error {
 	return nil
 }
 
-// Selection is what the system keeps for a copy and a paste: the clipboard, or
-// the primary selection, the text last selected, which X11 pastes with a middle
-// click. Windows has no primary: a copy to it is kept nowhere.
-type Selection uint8
+// Selection is terminal's, whose Copy reaches the window's. Windows has no
+// primary: a copy to it is kept nowhere.
+type Selection = terminal.Selection
 
 const (
-	Clipboard Selection = iota
-	Primary
+	Clipboard = terminal.SelectionClipboard
+	Primary   = terminal.SelectionPrimary
 )
 
 // Copy hands text to sel, where any program's paste finds it until another copy
@@ -402,6 +402,9 @@ func (w *Window) Paste(sel Selection) {
 // SetTitle names the window from here on, as Config.Title named it
 func (w *Window) SetTitle(title string) { w.tell(func() { w.title = &title }) }
 
+// Bell sounds the X server's bell, or Windows' own
+func (w *Window) Bell() { w.tell(func() { w.bell = true }) }
+
 // tell leaves the window's thread what set notes, and wakes it
 func (w *Window) tell(set func()) {
 	w.mu.Lock()
@@ -416,9 +419,12 @@ func (w *Window) tell(set func()) {
 // heed does what tell left, on the window's thread
 func (w *Window) heed() {
 	w.mu.Lock()
-	copies, pastes, title := w.copies, w.pastes, w.title
-	w.copies, w.pastes, w.title = [2]*string{}, [2]bool{}, nil
+	copies, pastes, title, bell := w.copies, w.pastes, w.title, w.bell
+	w.copies, w.pastes, w.title, w.bell = [2]*string{}, [2]bool{}, nil, false
 	w.mu.Unlock()
+	if bell {
+		w.ring()
+	}
 	if title != nil {
 		w.setTitle(*title)
 	}

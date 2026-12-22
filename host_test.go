@@ -1,8 +1,11 @@
 package terminal
 
 import (
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/lixenwraith/color"
@@ -35,9 +38,9 @@ func (h *fakeHost) SetPointerMode(enabled, motion bool) { h.enabled, h.motion = 
 
 func (h *fakeHost) SetCursor(c Cursor) { h.cursors = append(h.cursors, c) }
 
-// TestTheCursorCallsReachTheHostAsTheWholeCursor: each call hands a host that
-// draws a cursor the whole of it, a move kept within the host's grid; after Fini
-// nothing reaches the host
+// TestTheCursorCallsReachTheHostAsTheWholeCursor: each call that changes the cursor
+// hands a host that draws one the whole of it, a move kept within the host's grid
+// and the terminal's own shape a block; after Fini nothing reaches the host
 func TestTheCursorCallsReachTheHostAsTheWholeCursor(t *testing.T) {
 	h := &fakeHost{events: make(chan Event)}
 	term := NewWithHost(h)
@@ -45,13 +48,104 @@ func TestTheCursorCallsReachTheHostAsTheWholeCursor(t *testing.T) {
 	term.MoveCursor(1, 1)
 	term.SetCursorVisible(true)
 	term.MoveCursor(-4, 9)
+	term.SetCursorShape(CursorBar)
 	term.SetCursorVisible(false)
 	term.Fini()
 	term.MoveCursor(2, 0)
 	term.SetCursorVisible(true)
-	want := []Cursor{{X: 1, Y: 1}, {X: 1, Y: 1, Visible: true}, {X: 0, Y: 1, Visible: true}, {X: 0, Y: 1}}
+	want := []Cursor{{X: 1, Y: 1}, {X: 1, Y: 1, Visible: true}, {X: 0, Y: 1, Visible: true},
+		{X: 0, Y: 1, Visible: true, Shape: CursorBar}, {X: 0, Y: 1, Shape: CursorBar}}
+	for i := range 3 { // the host's own
+		want[i].Shape = CursorBlock
+	}
 	if !slices.Equal(h.cursors, want) {
 		t.Fatalf("the host was handed %+v, want %+v", h.cursors, want)
+	}
+}
+
+// A blinking cursor is hidden and shown in turn, shown again by each change of it,
+// and rests shown; a steady one, a hidden one and one at rest leave no timer, so a
+// host with any of them, or with none asked for, takes no wakeup
+func TestOnlyAShownCursorsBlinkWakesAHost(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := &fakeHost{events: make(chan Event)}
+		term := NewWithHost(h).(*hostTerm)
+		term.Init()
+		defer term.Fini()
+		// shown is whether the host has shown the cursor each time it was told since
+		told := 0
+		shown := func(wait time.Duration) (each []bool) {
+			time.Sleep(wait)
+			synctest.Wait()
+			term.mu.Lock() // as the host is told under it
+			defer term.mu.Unlock()
+			for _, c := range h.cursors[told:] {
+				each = append(each, c.Visible)
+			}
+			told = len(h.cursors)
+			return each
+		}
+		idle := func(what string) {
+			t.Helper()
+			shown(0)
+			armed := term.blinker != nil && term.blinker.Stop()
+			if each := shown(time.Hour); armed || each != nil {
+				t.Errorf("%s: a timer waits %v, and the host was told %v in an hour", what, armed, each)
+			}
+		}
+		idle("no cursor asked for")
+		term.SetCursorVisible(true)
+		idle("the host's own shape")
+		term.SetCursorShape(CursorUnderline)
+		idle("a steady shape")
+		term.SetCursorShape(CursorBarBlink)
+		if each := shown(blinkTime * 5 / 2); !slices.Equal(each, []bool{true, false, true}) {
+			t.Errorf("a blink showed the cursor %v in its first two turns and a half", each)
+		}
+		time.Sleep(blinkTime) // hidden now
+		term.MoveCursor(1, 0)
+		if each := shown(blinkTime / 2); !slices.Equal(each, []bool{false, true}) {
+			t.Errorf("a move in a blink's hidden half showed the cursor %v, want it shown at once", each)
+		}
+		if each := shown(time.Minute); len(each) != blinkMost || !each[len(each)-1] {
+			t.Errorf("a cursor left alone was told %d turns, resting %v; want %d, resting shown", len(each), each[len(each)-1], blinkMost)
+		}
+		idle("a blink at rest")
+		term.MoveCursor(2, 0)
+		shown(blinkTime * 3 / 2)
+		term.SetCursorVisible(false)
+		idle("a blinking cursor hidden")
+	})
+}
+
+// desktopHost is a host with a title, a clipboard and a bell, which notes what it
+// is asked
+type desktopHost struct {
+	fakeHost
+	asked []string
+}
+
+func (h *desktopHost) SetTitle(title string) { h.asked = append(h.asked, "title "+title) }
+func (h *desktopHost) Bell()                 { h.asked = append(h.asked, "bell") }
+func (h *desktopHost) Copy(sel Selection, text string) {
+	h.asked = append(h.asked, fmt.Sprintf("copy %d to %d", len(text), sel))
+}
+
+// SetTitle, Copy and Bell reach a host that has them until Fini, the title as text
+// alone as a terminal's is and the copy whole, its length the host's to bound; one
+// that has none of them is asked nothing
+func TestAHostIsAskedForWhatItHas(t *testing.T) {
+	h := &desktopHost{fakeHost: fakeHost{events: make(chan Event)}}
+	for _, term := range []Terminal{NewWithHost(h), NewWithHost(&fakeHost{events: make(chan Event)})} {
+		for range 2 {
+			term.SetTitle("a\x1b\\b\x07")
+			term.Copy(SelectionPrimary, strings.Repeat("x", copyMost+1))
+			term.Bell()
+			term.Fini()
+		}
+	}
+	if want := []string{"title a\\b", fmt.Sprintf("copy %d to 1", copyMost+1), "bell"}; !slices.Equal(h.asked, want) {
+		t.Fatalf("the host was asked %q, want %q", h.asked, want)
 	}
 }
 

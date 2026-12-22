@@ -111,12 +111,11 @@ func synced(s string) string {
 	return "\x1b[?2026h\x1b[?25l" + s + "\x1b[0m\r\x1b[?25l\x1b[?2026l"
 }
 
-// Each color mode writes each kind of color as such a terminal reads it: 16
-// colors as SGR 30-37/90-97 and 40-47/100-107, restated from a reset since a
-// console's bright colors set bold, and a palette index below 16 by those codes
-// in every mode but under bold below 8; the terminal's own as 39/49, no color in
-// ColorModeNone, and elsewhere only what changed from one cell to the next as
-// the terminal draws it: RGB colors reduced to one palette entry are one color
+// Each color mode writes each kind of color as such a terminal reads it: 16 colors
+// as SGR 30-37/90-97 and 40-47/100-107, restated from a reset since a console's
+// bright colors set bold; a palette index below 16 by those codes in every mode, but
+// below 8 under bold; the terminal's own as 39/49; none in ColorModeNone. RGB colors
+// reduced to one palette entry are one color, and only a change is sent
 func TestColorModesWriteWhatTheTerminalReads(t *testing.T) {
 	red, yellow := color.RGB{R: 205}, color.RGB{R: 255, G: 255}
 	for _, c := range []struct {
@@ -296,12 +295,10 @@ func TestUnchangedFrameWritesNothing(t *testing.T) {
 }
 
 // After each flush the screen shows the frame, in every color mode, on a terminal
-// that repeats or one that does not: each cell's rune, its colors as the mode
-// draws them and its attributes, a blank by its background alone, a wide rune and
-// its spacer as the rune in two columns, wherever in its row a change lies, however
-// wide the row and however its rows moved, a cell of zero value as any other, and
-// one whose wide or spacer bit makes no pair; and whatever the screen held, after a
-// Sync or at a new size. A repeat is sent only where it is shorter.
+// that repeats or one that does not, whatever changed or moved and whatever it held
+// before, after a Sync or at a new size, and the cursor is hidden or in its shape at
+// its cell, the nearest to one off the screen. A frame that changed a cell is one
+// update, and a repeat is sent only where it is shorter.
 func FuzzTheScreenShowsEachFrame(f *testing.F) {
 	for _, width := range []uint8{1, 7, 31, 32, 33, 65, 120} {
 		for mode := range uint8(4) {
@@ -392,9 +389,11 @@ func FuzzTheScreenShowsEachFrame(f *testing.F) {
 				for i := range frame {
 					frame[i] = cell()
 				}
-				screens = [2]*vt{newVT(w, h), newVT(w, h)}
-				screens[0].garble(rng)
-				screens[1].garble(rng)
+				for s, was := range screens {
+					screens[s] = newVT(w, h)
+					screens[s].shown, screens[s].shape = was.shown, was.shape
+					screens[s].garble(rng)
+				}
 			case 1:
 				plain.clearNext, rep.clearNext = true, true
 				screens[0].garble(rng)
@@ -406,9 +405,21 @@ func FuzzTheScreenShowsEachFrame(f *testing.F) {
 			} else {
 				change(rng.IntN(len(frame)/2 + 1))
 			}
+			if rng.IntN(2) == 0 {
+				cursor := Cursor{X: rng.IntN(w+4) - 2, Y: rng.IntN(h+4) - 2, Visible: rng.IntN(4) > 0, Shape: CursorShape(rng.IntN(7))}
+				plain.cursor, rep.cursor = cursor, cursor
+			}
 			for s, o := range []*outputBuffer{plain, rep} {
 				o.flush(frame, w, h)
-				screens[s].play(t, string(o.buf))
+				v, out, c := screens[s], string(o.buf), o.cursor
+				v.play(t, out)
+				if at := [2]int{max(min(c.X, w-1), 0), max(min(c.Y, h-1), 0)}; v.shown != c.Visible || v.shown && (at != [2]int{v.x, v.y} || v.shape != c.Shape) {
+					t.Fatalf("%dx%d, frame %d: the cursor is at %d,%d in shape %d, shown %v; want %+v", w, h, k, v.x, v.y, v.shape, v.shown, c)
+				}
+				if begin, end := string(csiSyncBegin), string(csiSyncEnd); strings.Contains(out, begin) &&
+					(!strings.HasPrefix(out, begin) || strings.Index(out, end) != len(out)-len(end)) {
+					t.Fatalf("frame %d is not one update: %q", k, out)
+				}
 				for y := range h {
 					want := shownRow(frame[y*w:(y+1)*w], cm)
 					for x := range w {
@@ -644,18 +655,19 @@ func FuzzChangedCells(f *testing.F) {
 	})
 }
 
-// vt is a terminal as far as frames drive one: cursor moves, carriage returns
-// and line feeds, a scroll margin and reverse index, SGR, runes and REP, the
-// cursor held at the right edge as auto-wrap off holds it. A cell holds what it
-// shows, a color as an index, RGB or the terminal's own (Attrs' color bits), a
-// rune RuneWidth makes two columns wide as the rune under AttrWide and a spacer;
-// a row a scroll brings in is erased in the pen's background, as xterm erases it.
+// vt is a terminal as far as frames drive one: cursor moves, its shape and whether
+// it shows, a scroll margin and reverse index, SGR, runes and REP, the cursor held at
+// the right edge as auto-wrap off holds it. A cell holds what it shows, a color as an
+// index, RGB or the terminal's own (Attrs' color bits), a wide rune under AttrWide
+// and a spacer; a scroll brings rows in in the pen's background, as xterm does.
 type vt struct {
 	screen              []Cell
 	width, height, x, y int
 	top, bottom         int // the scroll margin's first and last rows
 	pen                 Cell
 	last                rune // the last rune put, which REP repeats
+	shown               bool
+	shape               CursorShape
 }
 
 func newVT(width, height int) *vt {
@@ -688,6 +700,10 @@ func (v *vt) play(t *testing.T, s string) {
 			continue
 		}
 		end := 2 + strings.IndexFunc(s[2:], func(r rune) bool { return r >= 0x40 && r <= 0x7e })
+		if s[end-1:end+1] == " q" { // DECSCUSR
+			v.shape, s = CursorShape(s[2]-'0'), s[end+1:]
+			continue
+		}
 		params, final := strings.Split(s[2:end], ";"), s[end]
 		s = s[end+1:]
 		// A parameter's sub-parameter, after a colon, is -1 where it has none
@@ -723,7 +739,9 @@ func (v *vt) play(t *testing.T, s string) {
 			}
 		case final == 'm':
 			v.sgr(t, n, sub)
-		case params[0] == "?2026" || params[0] == "?25":
+		case params[0] == "?25":
+			v.shown = final == 'h'
+		case params[0] == "?2026":
 		default:
 			t.Fatalf("unexpected sequence ending %q", final)
 		}
@@ -1545,12 +1563,11 @@ func TestSessionLeavesTheTerminalAsItFoundIt(t *testing.T) {
 	}
 }
 
-// A mouse mode change writes the modes dropped as reset and the modes added
-// as set, and sets the highest mode kept again, last, when another was dropped
-// or added under it; SGR is on while any mode is. Whether the terminal keeps
-// one mode (xterm, kitty), lets a set clear the others (alacritty)
-// or keeps each and reports by the highest (VTE, WezTerm, Windows Terminal),
-// it then reports by the highest mode asked for.
+// A mouse mode change resets the modes dropped, sets those added and sets the
+// highest kept again, last, when another was dropped or added under it; SGR is on
+// while any mode is. A terminal then reports by the highest mode asked for whether it
+// keeps one (xterm, kitty), lets a set clear the others (alacritty) or keeps each
+// (VTE, WezTerm, Windows Terminal).
 func TestMouseModeChangesKeepReporting(t *testing.T) {
 	c, d, m := MouseModeClick, MouseModeDrag, MouseModeMotion
 	for _, tc := range []struct {
@@ -1667,9 +1684,9 @@ func TestAStoppedTerminalHoldsNoCaller(t *testing.T) {
 }
 
 // A cursor move while a frame is held leaves the frame held, for a newer one to
-// replace, and follows whichever is drawn: a program that places a shown cursor
+// replace, and whichever is drawn ends at it: a program that places a shown cursor
 // after each frame queues no frame, and the terminal takes the newest with the
-// last move after it
+// cursor where the last move put it
 func TestAMoveWhileAFrameIsHeldQueuesNoFrame(t *testing.T) {
 	f := &fakeBackend{gate: make(chan struct{}), cols: 3, rows: 2}
 	term := newTerm(f, ColorMode256)
@@ -1690,10 +1707,11 @@ func TestAMoveWhileAFrameIsHeldQueuesNoFrame(t *testing.T) {
 		t.Fatalf("a move queued a held frame: %q", queued)
 	}
 	close(f.gate)
-	waitFor(t, "the newest frame", func() bool { return strings.Contains(f.written(), "\x1b[2;3H") })
-	got := f.written()
-	if strings.ContainsAny(got, "αβ") || strings.Contains(got, "\x1b[2;2H") || strings.Index(got, "\x1b[2;3H") < strings.LastIndex(got, "γ") {
-		t.Fatalf("drew %q; want the newest frame alone, and the last move after it", got)
+	waitFor(t, "the newest frame", func() bool { return strings.Contains(f.written(), "γ") })
+	_, got, _ := strings.Cut(f.written(), string(csiSyncBegin))
+	v := newVT(3, 2)
+	if v.play(t, string(csiSyncBegin)+got); strings.ContainsAny(got, "αβ") || !v.shown || v.x != 2 || v.y != 1 {
+		t.Fatalf("drew %q, the cursor at %d,%d; want the newest frame alone, ending at 2,1", got, v.x, v.y)
 	}
 	if s := term.Stats(); s.Drawn != 1 || s.Replaced != 2 {
 		t.Fatalf("%+v; want 1 frame drawn, 2 replaced", s)
@@ -1949,6 +1967,149 @@ func waitFor(t *testing.T, what string, ok func() bool) {
 			t.Fatalf("timed out waiting for %s", what)
 		}
 		time.Sleep(time.Millisecond)
+	}
+}
+
+// The cursor calls made ahead of a frame go in its update, which ends at the
+// cursor; one made right behind a frame goes at once, and with no frame to come on
+// its own; a call that changes nothing sends nothing
+func TestACursorCallGoesWithItsFrame(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := &fakeBackend{cols: 4, rows: 2}
+		term := newTerm(f, ColorModeTrueColor)
+		if err := term.Init(); err != nil {
+			t.Fatal(err)
+		}
+		defer term.Fini()
+		read := 0
+		sent := func(wait time.Duration) string {
+			time.Sleep(wait)
+			synctest.Wait()
+			all := f.written()
+			defer func() { read = len(all) }()
+			return all[read:]
+		}
+		frame := func(r rune) { term.Flush(slices.Repeat([]Cell{{Rune: r}}, 8), 4, 2) }
+		sent(time.Second)
+
+		term.MoveCursor(1, 1)
+		term.SetCursorShape(CursorBar)
+		term.SetCursorVisible(true)
+		frame('x')
+		got, v := sent(time.Second), newVT(4, 2)
+		if v.play(t, got); !strings.HasPrefix(got, string(csiSyncBegin)) || strings.Index(got, string(csiSyncEnd)) != len(got)-len(csiSyncEnd) ||
+			!v.shown || v.shape != CursorBar || v.x != 1 || v.y != 1 {
+			t.Errorf("sent %q, the cursor at %d,%d; want one update that ends at the bar at 1,1", got, v.x, v.y)
+		}
+		frame('y')
+		term.MoveCursor(2, 0)
+		if got := sent(0); !strings.HasSuffix(got, "\x1b[1;3H") {
+			t.Errorf("a move behind its frame sent %q at once, want it last", got)
+		}
+		sent(time.Second)
+		if term.MoveCursor(3, 0); sent(0) != "" || sent(cursorWait) != "\x1b[C" {
+			t.Error("a move with no frame to come did not go on its own once it had waited for one")
+		}
+		if term.MoveCursor(3, 0); sent(time.Second) != "" {
+			t.Error("a move to where the cursor is was sent")
+		}
+		for i := range 8 { // faster than one waits, and no frame
+			time.Sleep(cursorWait * 3 / 4)
+			term.MoveCursor(i%4, 1)
+		}
+		if got := sent(0); strings.Count(got, "\x1b[") < 3 {
+			t.Errorf("moves coming faster than one waits sent %q, want each wait's last", got)
+		}
+	})
+}
+
+// Whatever a title holds the terminal is sent it as text alone, one OSC 0 around
+// valid UTF-8 with no control character, cut to titleMost: no part of it ends the
+// sequence or begins another. A title of text alone within that is sent as it is.
+func FuzzATitleIsTextAlone(f *testing.F) {
+	for _, s := range []string{"vi ~/notes — Übung", "a\x1b]52;c;aGk=\x07b\x1b\\c\x9cd\u009ce\x1b[2Jf\r\n\x00", strings.Repeat("€", titleMost)} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, title string) {
+		term := newTerm(&fakeBackend{}, ColorModeTrueColor)
+		term.initialized = true // no writer runs, so what is sent stays queued
+		term.SetTitle(title)
+		text, begun := strings.CutPrefix(string(term.queued), "\x1b[22;0t\x1b]0;")
+		text, ended := strings.CutSuffix(text, "\x1b\\")
+		if !begun || !ended || !utf8.ValidString(text) || len(text) > titleMost || strings.ContainsFunc(text, unicode.IsControl) {
+			t.Fatalf("%q was sent as %q", title, term.queued)
+		}
+		if utf8.ValidString(title) && !strings.ContainsFunc(title, unicode.IsControl) && len(title) <= titleMost && text != title {
+			t.Fatalf("%q was sent as %q", title, text)
+		}
+	})
+}
+
+// A copy goes as OSC 52, the whole text in base64, to the selection named, and one
+// past copyMost, or to no selection there is, sends nothing
+func TestACopyIsSentWholeOrNotAtAll(t *testing.T) {
+	longest := strings.Repeat("abc", copyMost/3)
+	for _, c := range []struct {
+		sel        Selection
+		text, want string
+	}{
+		{SelectionClipboard, "a\x1b\\\x07é", "\x1b]52;c;YRtcB8Op\x1b\\"},
+		{SelectionPrimary, "", "\x1b]52;p;\x1b\\"},
+		{SelectionPrimary, longest, "\x1b]52;p;" + strings.Repeat("YWJj", copyMost/3) + "\x1b\\"},
+		{SelectionClipboard, longest + "abc", ""},
+		{SelectionPrimary + 1, "a", ""},
+	} {
+		term := newTerm(&fakeBackend{}, ColorModeTrueColor)
+		term.initialized = true
+		if term.Copy(c.sel, c.text); string(term.queued) != c.want {
+			t.Errorf("%d bytes to selection %d were sent as %.60q, want %.60q", len(c.text), c.sel, term.queued, c.want)
+		}
+	}
+}
+
+// Fini, Suspend and EmergencyReset each put back the title and the cursor's shape
+// the terminal had where the program set its own, and send nothing for either where
+// it set none; the screen taken back from a suspend has both again
+func TestATitleAndAShapeAreGivenBackWhereTheProgramSetThem(t *testing.T) {
+	back := []string{string(csiTitlePop), string(appendCursorShape(nil, CursorDefault))}
+	own := []string{string(csiTitlePush) + "\x1b]0;mine\x1b\\", string(appendCursorShape(nil, CursorBar))}
+	emergency := func() string {
+		var out strings.Builder
+		EmergencyReset(&out)
+		return out.String()
+	}
+	for _, set := range []bool{false, true} {
+		b := &suspendBackend{}
+		term := newTerm(b, ColorModeTrueColor)
+		if err := term.Init(); err != nil {
+			t.Fatal(err)
+		}
+		if set {
+			term.SetTitle("mine")
+			term.SetCursorShape(CursorBar)
+			term.SetCursorVisible(true)
+		}
+		term.Flush([]Cell{{Rune: 'α'}}, 1, 1)
+		waitFor(t, "the frame", func() bool { return strings.Contains(b.written(), "α") })
+		crash := emergency()
+		if err := term.Suspend(); err != nil {
+			t.Fatal(err)
+		}
+		term.Fini()
+		out := b.written()
+		for i := range back {
+			for exit, sent := range map[string]string{"EmergencyReset": crash, "Suspend": b.before, "Fini": out} {
+				if strings.Contains(sent, back[i]) != set {
+					t.Errorf("set %v: %s sent %q; want %q in it %v", set, exit, sent, back[i], set)
+				}
+			}
+			if strings.Contains(out, own[i]) != set {
+				t.Errorf("set %v: the screen came back with %q; want %q in it %v", set, out, own[i], set)
+			}
+			if after := emergency(); strings.Contains(after, back[i]) {
+				t.Errorf("set %v: after Fini EmergencyReset sent %q again", set, back[i])
+			}
+		}
 	}
 }
 

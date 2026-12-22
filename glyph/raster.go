@@ -31,6 +31,19 @@ type Raster struct {
 	mix        [256]uint32      // a pixel of bg and fg at each level of coverage, indexed by a byte unchecked
 	exact      bool             // a cell is a whole multiple of the strike's: no pixel is covered in part
 	bgra       bool             // a pixel's bytes are B, G, R, A
+	cursor     terminal.Cursor  // drawn over its cells from the next Flush on
+	over       overlay          // the cursor in the picture
+}
+
+// overlay is the cursor as a picture has it: over the cells from the first up to
+// the second, none where they are one, as a kind of line or a block
+type overlay struct{ from, to, kind int }
+
+// mark adds the cells, by cells further on, to those of n that m marks
+func (o overlay) mark(m []uint64, by, n int) {
+	for i := max(o.from+by, 0); i < min(o.to+by, n); i++ {
+		m[i>>6] |= 1 << (i & 63)
+	}
 }
 
 // NewRaster draws with a, and with the faces of its font at its size, a cell
@@ -76,6 +89,11 @@ func (r *Raster) Cell() (width, height int) { return r.cw, r.ch }
 // ColorMode is truecolor: the raster paints RGB
 func (r *Raster) ColorMode() terminal.ColorMode { return terminal.ColorModeTrueColor }
 
+// SetCursor draws c over its cells from the next Flush on, whatever the frame: in
+// its shape, a blinking one steady. It is no part of the frame's cells, and the
+// cells it leaves are drawn again with those the frame changes.
+func (r *Raster) SetCursor(c terminal.Cursor) { r.cursor = c }
+
 // Sync forgets the frame drawn, so the next one is drawn whole
 func (r *Raster) Sync() { r.prev = r.prev[:0] }
 
@@ -100,23 +118,34 @@ func (r *Raster) Flush(cells []terminal.Cell, width, height int) {
 		r.prev = r.prev[:0]
 	}
 	cells = cells[:n]
+	was, over := r.over, r.overlay(cells)
+	r.over = over
 	if len(r.prev) != n {
 		for y := range height {
 			for x := range width {
 				r.draw(cells[y*width:(y+1)*width], x, y)
 			}
 		}
+		r.drawCursor(cells)
 		r.drawn = append(r.drawn, Rows{0, height})
 		r.prev = append(r.prev[:0], cells...)
 		return
 	}
 	r.diff = terminal.ChangedCells(r.diff, cells, r.prev)
 	i := nextSet(r.diff, 0)
-	if i >= n {
+	if i >= n && over == was {
 		return
 	}
-	if r.scroll(cells, i/width) {
+	// A scroll is the cells' alone, and takes along the cursor drawn over them, or
+	// covers it
+	moved := i < n && r.scroll(cells, i/width)
+	if moved {
 		r.diff = terminal.ChangedCells(r.diff, cells, r.prev)
+		was.mark(r.diff, -r.moved.By*width, n)
+	}
+	if moved || over != was {
+		was.mark(r.diff, 0, n)
+		over.mark(r.diff, 0, n)
 	}
 	y, end := 0, 0 // the row being drawn, and the cell past it
 	var row []terminal.Cell
@@ -144,6 +173,40 @@ func (r *Raster) Flush(cells []terminal.Cell, width, height int) {
 				r.draw(row, x+1, y)
 			}
 		}
+	}
+	r.drawCursor(cells)
+}
+
+// overlay is where the cursor lies in a frame of cells, and what it is drawn as
+func (r *Raster) overlay(cells []terminal.Cell) overlay {
+	from, to := r.cursor.Over(cells, r.cols, r.rows)
+	if from == to {
+		return overlay{}
+	}
+	switch r.cursor.Shape {
+	case terminal.CursorUnderline, terminal.CursorUnderlineBlink:
+		return overlay{from, to, lineCursor}
+	case terminal.CursorBar, terminal.CursorBarBlink:
+		return overlay{from, to, lineBar}
+	}
+	return overlay{from, to, cursorBlock}
+}
+
+// drawCursor draws the cursor over its cells, which a row drawn may have drawn
+// over: the same pixels again where it did not
+func (r *Raster) drawCursor(cells []terminal.Cell) {
+	for i := r.over.from; i < r.over.to; i++ {
+		x, y := i%r.cols, i/r.cols
+		fg, bg := terminal.CellColors(cells[i])
+		if r.over.kind == cursorBlock {
+			r.paint(cells[y*r.cols:(y+1)*r.cols], x, y, bg, fg)
+			continue
+		}
+		if r.bgra {
+			fg.R, fg.B = fg.B, fg.R
+		}
+		stride := r.cols * r.cw * 4
+		r.line(r.pix[y*r.ch*stride+x*r.cw*4:], stride, r.over.kind, pixel(fg))
 	}
 }
 
@@ -259,11 +322,16 @@ func (r *Raster) Frame(dst []byte, cells []terminal.Cell, cols, rows int, change
 // of it to shades for all: a power of two, so a mix is a shift
 const shades = 64
 
-// draw paints cell x of a row, the frame's row y: each pixel the cell's two colors
-// mixed by the coverage of the glyph it draws, the background alone where no face has
-// the glyph or it is blank, and the lines its attributes ask for over it
+// draw paints cell x of a row, the frame's row y, in its own colors
 func (r *Raster) draw(row []terminal.Cell, x, y int) {
 	fg, bg := terminal.CellColors(row[x])
+	r.paint(row, x, y, fg, bg)
+}
+
+// paint paints cell x of a row, the frame's row y: each pixel the two colors mixed
+// by the coverage of the glyph it draws, the background alone where no face has the
+// glyph or it is blank, and the lines its attributes ask for over it
+func (r *Raster) paint(row []terminal.Cell, x, y int, fg, bg color.RGB) {
 	ch, attrs := terminal.CellGlyph(row, x)
 	if r.bgra { // written as R, G, B from here, which lays them out B, G, R
 		fg.R, fg.B, bg.R, bg.B = fg.B, fg.R, bg.B, bg.R
@@ -398,15 +466,19 @@ func (r *Raster) cover(a *Atlas, i, cw int) int32 {
 	return int32(at + 1)
 }
 
-// The kinds of line a cell's attributes ask for: an underline by the two bits of its
-// shape, and a strikethrough
+// The kinds of line over a cell: those its attributes ask for, an underline by the
+// two bits of its shape and a strikethrough, and the cursor's, an underline and a
+// bar; cursorBlock is no line, but the cell with its colors swapped
 const (
 	lineSingle = iota
 	lineDouble
 	lineCurly
 	lineDotted
 	lineStrike
+	lineCursor
+	lineBar
 	lineKinds
+	cursorBlock = lineKinds
 )
 
 // bar is a rectangle of a cell's pixels
@@ -428,7 +500,8 @@ func (r *Raster) line(pix []byte, stride, kind int, fore uint32) {
 
 // lineBars is a kind of line in a cell of w by h pixels, on whole ones, joining the
 // next cell's: README.md gives the rule, and web/page.js draws by it too. An
-// underline lies in the rows under the letters, a wave one period to a cell.
+// underline lies in the rows under the letters, a wave one period to a cell; the
+// cursor's lines are an eighth of the cell, at its foot and down its left edge.
 func lineBars(kind, w, h int) (bars []bar) {
 	thick, under := max(1, (h+8)/16), max(2, h/5)
 	thin, y := max(1, under/3), h-under+(under-thick+1)/2
@@ -461,6 +534,11 @@ func lineBars(kind, w, h int) (bars []bar) {
 		}
 	case lineStrike:
 		add(0, (h*11/10-thick)/2, w, thick)
+	case lineCursor:
+		foot := max(1, (h+4)/8)
+		add(0, h-foot, w, foot)
+	case lineBar:
+		add(0, 0, max(1, (w+4)/8), h)
 	}
 	return bars
 }

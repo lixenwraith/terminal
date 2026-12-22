@@ -112,6 +112,20 @@ func (p *Page) SetCursor(c Cursor) {
 	p.present()
 }
 
+// SetTitle names the page's document
+func (p *Page) SetTitle(title string) { PagePost("title", map[string]any{"text": title}) }
+
+// Copy hands text to the browser's clipboard, which a browser allows a secure page
+// soon after a key or a press; it has no primary selection
+func (p *Page) Copy(sel Selection, text string) {
+	if sel == SelectionClipboard {
+		PagePost("copy", map[string]any{"text": text})
+	}
+}
+
+// Bell sounds a short tone, once the page has had a key or a press
+func (p *Page) Bell() { PagePost("bell", nil) }
+
 // SetKeyReport asks for each key's release, which the page's keyups give, and
 // for keys in full, for which the page takes the chords it leaves the browser
 // otherwise; a key the page has no keyup for, typed on a soft keyboard or the key

@@ -86,6 +86,7 @@ var (
 	procEmptyClipboard                = proc(user32, "EmptyClipboard")
 	procSetClipboardData              = proc(user32, "SetClipboardData")
 	procSetWindowTextW                = proc(user32, "SetWindowTextW")
+	procMessageBeep                   = proc(user32, "MessageBeep")
 	procGlobalAlloc                   = proc(kernel, "GlobalAlloc")
 	procGlobalFree                    = proc(kernel, "GlobalFree")
 	procGlobalLock                    = proc(kernel, "GlobalLock")
@@ -689,6 +690,9 @@ func (w *Window) setTitle(title string) {
 		procSetWindowTextW.Call(w.hwnd, uintptr(unsafe.Pointer(p)))
 	}
 }
+
+// ring sounds the system's default beep, MB_OK
+func (w *Window) ring() { procMessageBeep.Call(0) }
 
 // request posts the clipboard's text; Windows keeps no primary selection
 func (w *Window) request(sel Selection) {

@@ -25,21 +25,64 @@ type Host interface {
 	SetKeyReport(report KeyReport, allow KeySource) error
 }
 
-// Cursor is a Terminal's cursor as a host draws it: the cell at X, Y in reverse
-// video while Visible, as a terminal draws its block. A Terminal over a host with
-// a SetCursor(Cursor) method hands it the whole cursor at each SetCursorVisible
-// and MoveCursor.
+// CursorShape is a cursor's shape and whether it blinks, as DECSCUSR numbers
+// them; a number it has not is CursorDefault
+type CursorShape uint8
+
+const (
+	CursorDefault CursorShape = iota // the terminal's own; over a host, CursorBlock
+	CursorBlockBlink
+	CursorBlock
+	CursorUnderlineBlink
+	CursorUnderline
+	CursorBarBlink
+	CursorBar
+)
+
+// known is s, or CursorDefault for a number DECSCUSR has not
+func (s CursorShape) known() CursorShape {
+	if s > CursorBar {
+		return CursorDefault
+	}
+	return s
+}
+
+// blinks is whether s does: DECSCUSR numbers each shape blinking at an odd number
+// and steady at the next
+func (s CursorShape) blinks() bool { return s&1 != 0 }
+
+// steady is s without its blink, as a host draws it
+func (s CursorShape) steady() CursorShape { return max(s+s&1, CursorBlock) }
+
+// Cursor is a Terminal's cursor as a host draws it while Visible, over the cell at
+// X, Y: CursorBlock is the cell in reverse video, as a terminal draws its block,
+// CursorUnderline a line at its foot and CursorBar one down its left edge, both in
+// its foreground. It lies beside a frame's cells: to those a frame changes a host
+// adds the cells it drew the cursor over and those it is over now.
 type Cursor struct {
 	X, Y    int
 	Visible bool
+	Shape   CursorShape
 }
 
-// Reverse swaps the colors of the cursor's cell in a frame of width by height
-// cells where it is visible and within it; a second call puts them back
-func (c Cursor) Reverse(cells []Cell, width, height int) {
-	if c.Visible && c.X >= 0 && c.Y >= 0 && c.X < width && c.Y < height {
-		cells[c.Y*width+c.X].Attrs ^= AttrReverse
+// Over is the cells of a frame of width by height cells the cursor is drawn over,
+// from the first up to the second: its own, a wide rune's both but for a bar, which
+// stands on the first, and none while it is hidden or outside the frame
+func (c Cursor) Over(cells []Cell, width, height int) (from, to int) {
+	if !c.Visible || c.X < 0 || c.Y < 0 || c.X >= width || c.Y >= height {
+		return 0, 0
 	}
+	at := c.Y * width
+	from, to = c.X, c.X+1
+	if row := cells[at : at+width]; from > 0 && pairs(row, from-1) {
+		from--
+	} else if pairs(row, from) {
+		to++
+	}
+	if c.Shape.steady() == CursorBar {
+		to = from + 1
+	}
+	return at + from, at + to
 }
 
 // hostTerm is a Host as a Terminal: Size, ColorMode, Blocked, Flush, Sync and
@@ -58,12 +101,16 @@ type hostTerm struct {
 	mu        sync.Mutex
 	pumping   bool
 	finalized bool
-	cursor    Cursor
+	cursor    Cursor      // as the program has it
+	changed   time.Time   // when it last did, which a blink counts from
+	blinker   *time.Timer // wakes for a blink's next half
 }
 
-// NewWithHost creates a Terminal over h, open already: Init opens nothing, Fini
-// calls h's Close when it has one, and the cursor calls reach its SetCursor. Its
-// paste is one EventPaste whatever the paste mode
+// NewWithHost creates a Terminal over h, open already: Init opens nothing, and a
+// paste is one EventPaste whatever the paste mode. What else a host may have is found
+// on it: Close, for Fini, SetTitle(string), Copy(Selection, string), Bell(), and
+// SetCursor(Cursor), handed the whole cursor as it changes, in one of the three
+// steady shapes, and one that blinks shown and hidden in turn
 func NewWithHost(h Host) Terminal {
 	return &hostTerm{
 		Host:        h,
@@ -131,6 +178,9 @@ func (t *hostTerm) Fini() {
 	}
 	t.finalized = true
 	pumping := t.pumping
+	if t.blinker != nil {
+		t.blinker.Stop()
+	}
 	t.mu.Unlock()
 
 	close(t.quit)
@@ -153,27 +203,86 @@ func (t *hostTerm) Clear(bg color.RGB) {
 	t.Flush(slices.Repeat([]Cell{{Rune: ' ', Bg: bg}}, max(cols*rows, 0)), cols, rows)
 }
 
-// SetCursorVisible shows or hides the cursor of a host that draws one
 func (t *hostTerm) SetCursorVisible(visible bool) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.cursor.Visible = visible
-	t.setCursor()
+	t.setCursor(func(c *Cursor) { c.Visible = visible })
 }
 
-// MoveCursor places the cursor of a host that draws one, within its grid
+// MoveCursor places the cursor within the host's grid
 func (t *hostTerm) MoveCursor(x, y int) {
 	cols, rows := t.Size()
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.cursor.X, t.cursor.Y = max(min(x, cols-1), 0), max(min(y, rows-1), 0)
-	t.setCursor()
+	t.setCursor(func(c *Cursor) { c.X, c.Y = max(min(x, cols-1), 0), max(min(y, rows-1), 0) })
 }
 
-// setCursor hands the cursor to a host that draws one, until Fini; mu held
-func (t *hostTerm) setCursor() {
-	if c, ok := t.Host.(interface{ SetCursor(Cursor) }); ok && !t.finalized {
-		c.SetCursor(t.cursor)
+func (t *hostTerm) SetCursorShape(shape CursorShape) {
+	t.setCursor(func(c *Cursor) { c.Shape = shape.known() })
+}
+
+// A cursor that blinks is shown and hidden in turn, blinkTime each from its last
+// change on, and rests shown once blinkMost have passed, some 15 seconds, so a
+// screen left alone takes no wakeups
+const (
+	blinkTime = 530 * time.Millisecond
+	blinkMost = 28
+)
+
+// setCursor changes the program's cursor and shows the host what changed
+func (t *hostTerm) setCursor(set func(c *Cursor)) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	was := t.cursor
+	if set(&t.cursor); t.cursor != was {
+		t.changed = time.Now()
+		t.showCursor()
+	}
+}
+
+// showCursor hands a host that draws one the cursor, hidden in every other half of
+// a blink, and wakes for the half after this one; until Fini, mu held
+func (t *hostTerm) showCursor() {
+	h, ok := t.Host.(interface{ SetCursor(Cursor) })
+	if !ok || t.finalized {
+		return
+	}
+	c := t.cursor
+	c.Shape = c.Shape.steady()
+	half := time.Since(t.changed) / blinkTime
+	switch blinking := c.Visible && t.cursor.Shape.blinks() && half < blinkMost; {
+	case !blinking:
+		if t.blinker != nil {
+			t.blinker.Stop()
+		}
+	case t.blinker == nil:
+		t.blinker = time.AfterFunc(blinkTime, func() {
+			t.mu.Lock()
+			defer t.mu.Unlock()
+			t.showCursor()
+		})
+	default:
+		c.Visible = half%2 == 0
+		t.blinker.Reset(time.Until(t.changed.Add((half + 1) * blinkTime)))
+	}
+	h.SetCursor(c)
+}
+
+// SetTitle names a host that has a title
+func (t *hostTerm) SetTitle(title string) {
+	asked(t, func(h interface{ SetTitle(string) }) { h.SetTitle(titleText(title)) })
+}
+
+// Copy hands text to a host that has a clipboard
+func (t *hostTerm) Copy(sel Selection, text string) {
+	asked(t, func(h interface{ Copy(Selection, string) }) { h.Copy(sel, text) })
+}
+
+// Bell rings a host that has a bell
+func (t *hostTerm) Bell() { asked(t, func(h interface{ Bell() }) { h.Bell() }) }
+
+// asked has do ask the host, where it has T's method and until Fini
+func asked[T any](t *hostTerm, do func(T)) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if h, ok := t.Host.(T); ok && !t.finalized {
+		do(h)
 	}
 }
 

@@ -394,6 +394,12 @@ func (w *Window) setTitle(title string) {
 	xFlush(w.dpy)
 }
 
+// ring sounds the server's bell at the volume its user set
+func (w *Window) ring() {
+	xBell(w.dpy, 0)
+	xFlush(w.dpy)
+}
+
 // offer takes sel for the window, to answer its requestors with text
 func (w *Window) offer(sel Selection, text string) {
 	w.copied[sel] = &text

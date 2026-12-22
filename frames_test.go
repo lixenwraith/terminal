@@ -1,6 +1,7 @@
 package terminal
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"os"
@@ -71,42 +72,67 @@ func TestTheDrawerTakesTheNewestFrameAsChangesFromTheOneItHolds(t *testing.T) {
 	}
 }
 
-// TestTheCursorIsItsCellInReverseVideo: a visible cursor's cell is taken with its
-// colors swapped, as the program's frame and every frame after it; a move alone
-// makes a take of the cell it leaves and the one it lands on, and a cursor hidden
-// or outside the frame draws none
-func TestTheCursorIsItsCellInReverseVideo(t *testing.T) {
-	red, blue := color.RGB{R: 0xff}, color.RGB{B: 0xff}
-	f := NewFrames(nil)
-	f.Flush(slices.Repeat([]Cell{{Rune: 'x', Fg: red, Bg: blue}}, 3*2), 3, 2)
+// TestTheCursorLiesOverTheCellsOfAFrame: a take has the cursor in its cell's
+// record, or in both of a pair's but for a bar: a block as the colors swapped, a line
+// as its bit. A change of the cursor alone is a take of the cells it left and took,
+// and a frame new under it has it again. The cells handed to an encoder are the
+// program's own, and a frame that is not of records is left to it.
+func TestTheCursorLiesOverTheCellsOfAFrame(t *testing.T) {
+	const fg, bg, wide, spacer = 0xff0000, 0x0000ff, uint32(AttrWide) << 16, uint32(AttrSpacer) << 16
+	own := Cell{Rune: 'x', Fg: color.RGB{R: 0xff}, Bg: color.RGB{B: 0xff}}
+	cells := slices.Repeat([]Cell{own}, 4*2) // the pair is cells 5 and 6
+	cells[5].Rune, cells[5].Attrs, cells[6].Rune, cells[6].Attrs = '一', AttrWide, 0, AttrSpacer
+	f := NewFrames(func(dst []byte, given []Cell, cols, rows int, changed []uint64) []byte {
+		if !slices.Equal(given, cells) {
+			t.Errorf("the encoder was handed %+v, want the program's cells", given)
+		}
+		return RuneFrame(dst, given, cols, rows, changed)
+	})
+	f.Flush(cells, 4, 2)
 	f.Take()
-	// cells is a take's records as index and foreground
-	cells := func(frame []byte) (got [][2]uint32) {
-		for i := range records(t, frame) {
-			got = append(got, [2]uint32{binary.LittleEndian.Uint32(frame[12+16*i:]), binary.LittleEndian.Uint32(frame[20+16*i:])})
+	// taken is a take's records as index and the two colors under their attributes
+	taken := func() (got [][3]uint32) {
+		frame := f.Take()
+		for i := 12; i < len(frame); i += 16 {
+			le := binary.LittleEndian
+			got = append(got, [3]uint32{le.Uint32(frame[i:]), le.Uint32(frame[i+8:]), le.Uint32(frame[i+12:])})
 		}
 		return got
 	}
-	const fg, swapped = 0xff0000, 0x0000ff
+	const line, bar = 0x40 << 24, 0x80 << 24
 	for _, c := range []struct {
 		name   string
 		cursor Cursor
-		want   [][2]uint32
+		want   [][3]uint32
 	}{
-		{"shown", Cursor{X: 1, Y: 1, Visible: true}, [][2]uint32{{4, swapped}}},
-		{"moved", Cursor{X: 2, Y: 0, Visible: true}, [][2]uint32{{2, swapped}, {4, fg}}},
-		{"hidden", Cursor{X: 2, Y: 0}, [][2]uint32{{2, fg}}},
-		{"outside the frame", Cursor{X: 3, Y: 0, Visible: true}, nil},
+		{"a block", Cursor{X: 1, Visible: true}, [][3]uint32{{1, bg, fg}}},
+		{"in another shape", Cursor{X: 1, Visible: true, Shape: CursorUnderlineBlink}, [][3]uint32{{1, line | fg, bg}}},
+		{"over a pair", Cursor{X: 1, Y: 1, Visible: true, Shape: CursorUnderline},
+			[][3]uint32{{1, fg, bg}, {5, line | fg, wide | bg}, {6, line | fg, spacer | bg}}},
+		{"from its second half", Cursor{X: 2, Y: 1, Visible: true}, [][3]uint32{{5, bg, wide | fg}, {6, bg, spacer | fg}}},
+		{"a bar on the first", Cursor{X: 2, Y: 1, Visible: true, Shape: CursorBar}, [][3]uint32{{5, bar | fg, wide | bg}, {6, fg, spacer | bg}}},
+		{"hidden", Cursor{X: 2, Y: 1, Shape: CursorBar}, [][3]uint32{{5, fg, wide | bg}, {6, fg, spacer | bg}}},
+		{"outside the frame", Cursor{X: 4, Visible: true}, nil},
 	} {
-		f.SetCursor(c.cursor)
-		if got := f.Take(); c.want == nil && got != nil || c.want != nil && !slices.Equal(cells(got), c.want) {
-			t.Fatalf("%s: took %v, want %v", c.name, cells(got), c.want)
+		if f.SetCursor(c.cursor); !slices.Equal(taken(), c.want) {
+			f.Sync()
+			t.Fatalf("%s: not the records %#x; whole %#x", c.name, c.want, taken())
 		}
 	}
-	f.SetCursor(Cursor{X: 0, Y: 0, Visible: true})
-	f.Flush(slices.Repeat([]Cell{{Rune: 'y', Fg: red, Bg: blue}}, 3*2), 3, 2)
-	if got := cells(f.Take()); len(got) != 6 || got[0] != [2]uint32{0, swapped} || got[1] != [2]uint32{1, fg} {
-		t.Fatalf("a new frame under the cursor took %v, want every cell, the first swapped", got)
+	f.SetCursor(Cursor{X: 3, Visible: true, Shape: CursorBar})
+	f.Take()
+	cells[3].Rune, cells[4].Rune = 'y', 'y'
+	f.Flush(cells, 4, 2)
+	if got, want := taken(), [][3]uint32{{3, bar | fg, bg}, {4, fg, bg}}; !slices.Equal(got, want) {
+		t.Fatalf("a new frame under the cursor took %#x, want %#x", got, want)
+	}
+
+	pixels := bytes.Repeat([]byte{1, 2, 3, 0xff}, 12) // under a header of two words, as a raster's
+	f.SetEncoder(func(dst []byte, _ []Cell, cols, rows int, _ []uint64) []byte {
+		return append(appendWords(dst, uint32(cols), uint32(rows)), pixels...)
+	})
+	if got := f.Take(); !bytes.Equal(got[8:], pixels) {
+		t.Fatalf("a frame of pixels was drawn over: % x", got)
 	}
 }
 

@@ -427,6 +427,32 @@ techniques, a bullet each. Delete a note the code has since made impossible.
 - Android's Generic.kcm gives each keypad key with Num Lock off a fallback
   (`fallback MOVE_END`), the key the system sends on when a view refuses one.
 
+## Cursor, title and clipboard
+
+- xterm answers DECRQSS (`ESC P $ q SP q ESC \`) with its cursor's shape, and
+  `CSI 21 t` with its title once run with `-xrm 'XTerm*allowWindowOps: true'`. tmux
+  3.4 answers neither: `display -p '#{pane_title}'` reads its title.
+- OSC 52 under Xvfb: Alacritty takes a copy only while its window has the focus, so
+  a manager runs and `xdotool windowfocus` comes first; xterm needs
+  `allowWindowOps`, kitty `clipboard_control=write-clipboard`, tmux `set-clipboard
+  on`, whose `show-buffer` then holds it. The longest taken: tmux 786,425 bytes,
+  xterm between 99,000 and 150,000, Alacritty and kitty 2 MB and more.
+- `import` rings the bell three times a picture (`-silent` keeps it): a listener on
+  `XkbBellNotify` hears those too.
+- What an idle Go process wakes for settles in some fifteen seconds: 60 times in ten
+  seconds just started, 10 to 15 later. `voluntary_ctxt_switches` of each thread in
+  `/proc/self/task` counts them, read around a raw `nanosleep`, which is no timer of
+  Go's.
+- A terminal at hand answers a status request as late as a link only while it starts
+  or works: software GL at 1920x1080 kept kitty's answers past 98 ms under frames of
+  every cell, and one asked little after 100 ms of quiet came in 4. What tells a
+  local terminal from a link by time is tried in several at once, under load.
+- Playwright's `evaluate` is a user gesture to Chromium: what a page may do before
+  one, a sound above all, is tried by the page's own timers.
+- A drawer's cell frame and the raster are set against each other under every shape
+  in `glyph`'s tests, and a page's WebGL against its 2D in Chromium by screenshots,
+  which differ by 1 in 255 with no cursor too.
+
 ## The input wait
 
 - Go's poller asks epoll for writes as for reads, edge by edge, of every file
@@ -449,6 +475,9 @@ techniques, a bullet each. Delete a note the code has since made impossible.
 
 - A test over a host is deterministic with an unbuffered `Events` channel: a
   send returns once the Terminal is done with the event before it.
+- A test of time runs in a `testing/synctest` bubble: a Terminal over a fake backend
+  lives whole in one, its reader and writer too, if its `Fini` comes before the
+  bubble ends. `linkBackend` answers there a chosen round trip late.
 - A test that polls a Terminal's state under its `mu` while other goroutines
   loop on its calls reads it tens of milliseconds late: a backend's own method
   signaling from inside the call (its `Fini`, its `suspend`) is the cue.
