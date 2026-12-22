@@ -391,6 +391,11 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   buffer, and one that no longer fits is a NULL written through.
 - A server is killed under a window by `Process.Kill` on the `Xvfb` that `xvfb`
   returns; killed so, it leaves its socket and lock under `/tmp`.
+- Full screen is tried under a real manager with openbox on Xvfb, its `rc.xml` holding
+  one key bound to `ToggleFullscreen`, for the state changed behind the program's back;
+  `xprop -id` shows `_NET_WM_STATE`. A test plays the manager on a second connection of
+  its own thread, whose `XSync` and the window's put the events in order.
+- A window at rest is timed by scratch's `render-eval/idlewin`.
 - Xlib reads the locale by `setlocale` as `XOpenIM` runs and never after, and a
   plain C locale's compose table is Latin-1's alone. purego hands Go's `Setenv` on
   to C, so a test's `t.Setenv` steers `LC_ALL`, `XMODIFIERS` and, by `HOME`, the
@@ -510,6 +515,10 @@ techniques, a bullet each. Delete a note the code has since made impossible.
 
 ## Cursor, title and clipboard
 
+- A cursor call sent alone shows only in what a terminal was sent: scratch's
+  `render-eval/cursorout.py` nests alterm and counts them. A frame that changed no cell
+  is its cursor's move with no update around it, and ends with the pace's status request
+  as any frame does; a move with no request behind it is a call's.
 - xterm answers DECRQSS (`ESC P $ q SP q ESC \`) with its cursor's shape, and
   `CSI 21 t` with its title once run with `-xrm 'XTerm*allowWindowOps: true'`. tmux
   3.4 answers neither: `display -p '#{pane_title}'` reads its title.
@@ -556,6 +565,11 @@ techniques, a bullet each. Delete a note the code has since made impossible.
 
 - A test over a host is deterministic with an unbuffered `Events` channel: a
   send returns once the Terminal is done with the event before it.
+- Where termbench's rounds swing past what a change could cost, `Flush` itself is
+  counted: callgrind's `--toggle-collect` on a `go:noinline` function around it, over a
+  backend that drops, reads a frame to the instruction.
+- A mutant under `go test -overlay` that posts nothing leaves its test waiting on a
+  channel for ten minutes: `-timeout 20s`.
 - A test of time runs in a `testing/synctest` bubble: a Terminal over a fake backend
   lives whole in one, its reader and writer too, if its `Fini` comes before the
   bubble ends. `linkBackend` answers there a chosen round trip late.

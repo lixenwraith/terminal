@@ -383,8 +383,8 @@ passes it to `Flush`, which diffs it against the frame flushed before:
 frame. Made ahead of `Flush` they go in that frame's update, however soon it comes
 after the last, so the cursor is never seen anywhere else; one with no frame
 within a millisecond goes on its own. A program may place its cursor behind each
-frame instead: once a call right behind one had no frame come, the next ones there
-go at once.
+frame instead: the first such call waits that millisecond too, and from then on one
+right behind a frame goes at once.
 
 `Sync()` has the next frame clear the screen and draw over it, the clear
 inside that frame's synchronized update, so a terminal with the mode never shows

@@ -264,9 +264,9 @@ func (w *Window) release() {
 	}
 }
 
-// watch has a goroutine send on wake whenever the X connection has input, waiting on
-// that and on a pipe, which end writes: it returns once the goroutine is done with
-// the connection
+// watch has a goroutine send on wake whenever the X connection has input. It waits on
+// that and on a pipe with no limit; end closes the pipe, and returns once the
+// goroutine is done with the connection.
 func (w *Window) watch(wake chan<- struct{}) (end func(), err error) {
 	var pipe [2]int
 	if err := unix.Pipe2(pipe[:], unix.O_CLOEXEC); err != nil {

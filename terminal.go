@@ -286,8 +286,8 @@ type termImpl struct {
 
 	// The cursor's calls no frame has taken go out on their own at cursorDue, zero
 	// with none. flushed is when the last frame that ended at a shown cursor was
-	// rendered, and behind when the last call within cursorWait of one was made, zero
-	// where another frame came as soon behind the call. Guarded by mu.
+	// rendered, and behind when a call was last made within cursorWait of that, zero
+	// where another frame came as soon after the call. Guarded by mu.
 	cursorTimer *time.Timer
 	cursorDue   time.Time
 	flushed     time.Time
@@ -795,7 +795,8 @@ func (t *termImpl) SetCursorShape(shape CursorShape) {
 // setCursor changes the cursor frames end at. A frame held, the screen's return
 // from a suspend or a frame flushed within cursorWait takes it; else it goes out on
 // its own. One right behind a frame waits too, as it may be ahead of the next, but
-// goes at once where the last such call had none come: that program's are its frame's.
+// goes at once where no frame came for the last such call: the program places its
+// cursor behind its frames.
 func (t *termImpl) setCursor(set func(c *Cursor)) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
