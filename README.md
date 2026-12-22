@@ -548,9 +548,15 @@ frame rate, is `color`'s too: its README has each.
 
 How input is read:
 
-- A standalone ESC press is told from an escape sequence by input pausing 10 ms
-  after it. ESC ESC is Alt+Escape alone, Escape before a paste, and Alt with
-  the key that follows otherwise (rxvt's Alt+arrows).
+- A standalone ESC press is told from an escape sequence by input pausing after
+  it: 10 ms where the terminal answers at once, and behind a slow link the round
+  trip and 10 ms more, up to 100 ms, so a sequence the link cut after its ESC still
+  reads as its key. The round trip is what a terminal that had been quiet answers
+  its last frames in, so a program that draws without a pause keeps the 10 ms
+  ([doc/pacing.md](doc/pacing.md#a-lone-esc)). The key protocol sends no lone ESC
+  for a key, so under it there is no such wait. ESC ESC is Alt+Escape alone,
+  Escape before a paste, a mouse report or an answer of the terminal's, and Alt
+  with the key that follows otherwise (rxvt's Alt+arrows).
 - Otherwise the reader waits on input with no limit, so an idle terminal takes
   no wakeups, and only a lone ESC, a paste, a key protocol exchange or keys held
   on a console bound the wait. On Linux and FreeBSD the wait is Go's poller's,

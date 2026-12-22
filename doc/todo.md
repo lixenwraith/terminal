@@ -377,18 +377,6 @@ Terminal takes `os.Interrupt` on Windows as it takes a close, which would take
 a generated Ctrl+C too, the SIGINT Unix leaves to the program, and a run on
 Windows.
 
-## A lone ESC is Escape after 10 ms, or at any wake
-
-- Priority: P2
-- Affected files: `input.go` (`escapeWait`, `readLoop`), `keyprotocol.go`
-  (`askKeys`)
-
-An ESC with nothing after it is Escape as soon as a read returns empty: 10 ms
-on, or at once when `SetKeyReport` wakes the reader. A sequence a slow link
-cuts after its ESC then reads as Escape and the keys `[` and `A`. Closes with a
-wake told from a wait that passed, a longer wait, and none while the key
-protocol is confirmed, which sends no lone ESC for a key.
-
 ## A terminal that is gone is drawn to, and polled, for ever
 
 - Priority: P2

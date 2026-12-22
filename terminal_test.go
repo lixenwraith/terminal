@@ -17,6 +17,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -966,7 +967,8 @@ func TestAReaderWaitsOnlyForWhatIsPending(t *testing.T) {
 	unbounded := func(w time.Duration) bool { return w < 0 }
 	next("idle", unbounded)
 	s.in <- []byte("\x1b")
-	next("ESC", func(w time.Duration) bool { return w == escapeWait })
+	next("ESC", func(w time.Duration) bool { return w > 0 && w <= escapeWait })
+	time.Sleep(escapeWait)
 	s.in <- nil
 	next("Escape sent", unbounded)
 	s.in <- []byte("\x1b[200~ab")
@@ -984,8 +986,9 @@ func TestAReaderWaitsOnlyForWhatIsPending(t *testing.T) {
 }
 
 // ESC ESC is Escape before a paste, in one read or split after the second
-// ESC; before another sequence it is Alt and that key (rxvt's Alt+arrows);
-// alone, once input pauses, Alt+Escape
+// ESC, and before a report no key sends, a frame's answer or the pointer's; before
+// another sequence it is Alt and that key (rxvt's Alt+arrows); alone, once input
+// pauses, Alt+Escape
 func TestDoubleEscape(t *testing.T) {
 	esc := Event{Type: EventKey, Key: KeyEscape}
 	altEsc := Event{Type: EventKey, Key: KeyEscape, Modifiers: ModAlt}
@@ -994,8 +997,173 @@ func TestDoubleEscape(t *testing.T) {
 		"one read": {chunks: []string{"\x1b\x1b[200~hi\x1b[201~"}, want: []Event{esc, pasted}},
 		"split":    {chunks: []string{"\x1b\x1b", "[200~hi\x1b[201~"}, want: []Event{esc, pasted}},
 		"alt+up":   {chunks: []string{"\x1b\x1b[A"}, want: []Event{{Type: EventKey, Key: KeyUp, Modifiers: ModAlt}}},
+		"answer":   {chunks: []string{"\x1b", "\x1b[0n", "\x1b", "\x1b[?62;22c"}, want: []Event{esc, esc}},
+		"pointer":  {chunks: []string{"\x1b\x1b[<35;5;3M"}, want: []Event{esc, {Type: EventMouse, MouseX: 4, MouseY: 2, MouseAction: MouseActionMove}}},
 		"alone":    {chunks: []string{"\x1b\x1b"}, want: []Event{altEsc}},
 	})
+}
+
+// linkBackend is a terminal a round trip away that answers in order what is asked
+// of it, once it is up: over a heavy frame it is busy for over before it answers and
+// as long again, drawing it. What it sends waits in sent until it has arrived
+type linkBackend struct {
+	fakeBackend
+	trip, over time.Duration
+	free       time.Time // when it is up, or done with the last heavy frame
+	sent       []arrival
+	stirs      chan bool // something was sent, or true for a Wake
+}
+
+type arrival struct {
+	at   time.Time
+	data string
+}
+
+func (l *linkBackend) keySources() KeySource { return KeySourceProtocol }
+
+func (l *linkBackend) Write(p []byte) error {
+	l.fakeBackend.Write(p)
+	at := time.Now()
+	if at.Before(l.free) {
+		at = l.free
+	}
+	if len(p) > tripBytes {
+		at = at.Add(l.over)
+		l.free = at.Add(l.over)
+	}
+	at = at.Add(l.trip)
+	for i := range p {
+		for q, a := range map[string]string{string(csiDA1): "\x1b[?62c", string(csiStatus): "\x1b[0n"} {
+			if bytes.HasPrefix(p[i:], []byte(q)) {
+				l.send(at, a)
+			}
+		}
+	}
+	return nil
+}
+
+func (l *linkBackend) send(at time.Time, data string) {
+	l.mu.Lock()
+	l.sent = append(l.sent, arrival{at, data})
+	l.mu.Unlock()
+	l.stir(false)
+}
+
+func (l *linkBackend) stir(wake bool) {
+	select {
+	case l.stirs <- wake:
+	default:
+	}
+}
+
+func (l *linkBackend) Wake() { l.stir(true) }
+
+func (l *linkBackend) Read(wait time.Duration) ([]byte, error) {
+	var passed <-chan time.Time
+	if wait >= 0 {
+		passed = time.After(wait)
+	}
+	for {
+		var next <-chan time.Time
+		l.mu.Lock()
+		if len(l.sent) > 0 {
+			a := l.sent[0]
+			if left := time.Until(a.at); left > 0 {
+				next = time.After(left)
+			} else {
+				l.sent = l.sent[1:]
+				l.mu.Unlock()
+				return []byte(a.data), nil
+			}
+		}
+		l.mu.Unlock()
+		select {
+		case <-next:
+		case wake := <-l.stirs:
+			if wake {
+				return nil, nil
+			}
+		case <-passed:
+			return nil, nil
+		}
+	}
+}
+
+// A lone ESC is Escape once what may follow it is late by the link: 10 ms on where
+// the terminal answers at once, however slowly it starts, over heavy frames or while
+// it is drawn to without a pause, and until answers enough tell the round trip;
+// behind a link the trip and 10 ms more, up to 100. A wake ends no wait.
+func TestALoneEscapeWaitsByTheLink(t *testing.T) {
+	const ms = time.Millisecond
+	each := func(pause time.Duration, heavy bool) func(int) (bool, time.Duration) {
+		return func(int) (bool, time.Duration) { return heavy, pause }
+	}
+	behind := func(gap time.Duration) func(int) (bool, time.Duration) { // a little frame gap behind each heavy one
+		return func(i int) (bool, time.Duration) { return i%2 == 0, []time.Duration{gap, 400 * ms}[i%2] }
+	}
+	for _, c := range []struct {
+		name       string
+		trip, late time.Duration // late is how long the terminal takes to start
+		over       time.Duration // and what a heavy frame keeps it busy for, twice
+		frames     int
+		frame      func(i int) (heavy bool, pause time.Duration)
+		want       time.Duration
+	}{
+		{"local", 1 * ms, 0, 0, 9, each(1000*ms, false), 10 * ms},
+		{"local, a frame of its display behind", 17 * ms, 0, 0, 9, each(1000*ms, false), 10 * ms},
+		{"local, asked as it started", 1 * ms, 200 * ms, 0, 1, each(1000*ms, false), 10 * ms},
+		{"local, heavy frames alone", 1 * ms, 0, 100 * ms, 20, each(1000*ms, true), 10 * ms},
+		{"local, asked before it has taken a heavy one", 1 * ms, 0, 100 * ms, 40, behind(80 * ms), 10 * ms},
+		{"local, asked before it has drawn a heavy one", 1 * ms, 0, 100 * ms, 40, behind(150 * ms), 10 * ms},
+		{"a link drawn over without a pause", 60 * ms, 0, 0, 99, each(16*ms, false), 10 * ms},
+		{"a link not measured yet", 60 * ms, 0, 0, 8, each(1000*ms, false), 10 * ms},
+		{"a link", 60 * ms, 0, 0, 9, each(1000*ms, false), 70 * ms},
+		{"a long link", 400 * ms, 0, 0, 9, each(1000*ms, false), 100 * ms},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			l := &linkBackend{trip: c.trip, over: c.over, free: time.Now().Add(c.late), stirs: make(chan bool, 1)}
+			l.cols, l.rows = 100, 40
+			term := newTerm(l, ColorModeTrueColor)
+			if err := term.Init(); err != nil {
+				t.Fatal(err)
+			}
+			defer term.Fini()
+			cells := make([]Cell, l.cols*l.rows)
+			for i := range c.frames {
+				changed := cells[:1]
+				heavy, pause := c.frame(i)
+				if heavy {
+					changed = cells
+				}
+				for j := range changed {
+					changed[j] = Cell{Rune: 'a' + rune((i+j)%26), Fg: color.RGB{R: uint8(j), G: uint8(i)}}
+				}
+				term.Flush(cells, l.cols, l.rows)
+				time.Sleep(pause)
+			}
+			time.Sleep(time.Second) // the last answers are in
+			escape := func(rest string, after time.Duration) (Event, time.Duration) {
+				start := time.Now()
+				l.send(start, "\x1b")
+				time.Sleep(after)
+				l.Wake()
+				if rest != "" {
+					l.send(time.Now(), rest)
+				}
+				ev := term.PollEvent()
+				return ev, time.Since(start)
+			}
+			if ev, took := escape("", c.want/2); ev.Key != KeyEscape || took != c.want {
+				t.Errorf("%s: %v came after %v; want Escape after %v", c.name, ev.Key, took, c.want)
+			}
+			if ev, _ := escape("[A", c.want-ms); ev.Key != KeyUp {
+				t.Errorf("%s: a sequence cut for %v reads as %v, want Up", c.name, c.want-ms, ev.Key)
+			}
+		})
+	}
+	if left := (&inputReader{source: KeySourceProtocol}).escapeLeft(); left >= 0 {
+		t.Errorf("under the key protocol an ESC waits %v; want no limit, as one begins a sequence there", left)
+	}
 }
 
 func key(r rune) Event { return Event{Type: EventKey, Key: KeyRune, Rune: r} }

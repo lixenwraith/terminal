@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -243,6 +244,11 @@ type termImpl struct {
 	answered  chan struct{}
 	paceTimer *time.Timer
 
+	// The delays of the last answers that told the round trip, newest over oldest,
+	// and how many have. Guarded by mu.
+	trips [8]time.Duration
+	told  int
+
 	// The size of the last resize posted, width<<32 | height, zero before one, and
 	// the counts Stats reads, guarded by mu
 	resized atomic.Uint64
@@ -315,7 +321,7 @@ func (t *termImpl) Init() error {
 	t.input = newInputReader(t.backend)
 	t.input.sources = backendKeySources(t.backend)
 	t.input.write = t.keyWrite
-	t.input.status = t.paceAnswer
+	t.input.status, t.input.trip = t.answer, t.trip
 	if t.input.console = backendConsole(t.backend); t.input.console != nil {
 		t.input.keysRaw, t.input.keysCooked = t.keysRaw, t.keysCooked
 	}
@@ -641,6 +647,37 @@ func (t *termImpl) movedLocked() {
 		t.output.buf = appendCursorPos(t.output.buf, t.moveTo[0], t.moveTo[1])
 		t.sendLocked()
 	}
+}
+
+// An answer tells the round trip where the terminal had tripBytes at most to take for
+// it and had been quiet for tripQuiet: over a heavy frame, or while it still draws
+// the last, a terminal at hand is as late as one behind a link (doc/pacing.md)
+const (
+	tripBytes = 16 << 10
+	tripQuiet = 100 * time.Millisecond
+)
+
+// answer takes the terminal's answer to its oldest request out, for the input reader
+func (t *termImpl) answer() {
+	t.mu.Lock()
+	if p := &t.pace; p.n > 0 {
+		if f := &p.out[p.head]; f.took == p.took && f.bytes <= tripBytes && f.at.Sub(f.heard) >= tripQuiet {
+			t.trips[t.told%len(t.trips)] = time.Since(f.at)
+			t.told++
+		}
+	}
+	t.mu.Unlock()
+	t.paceAnswer()
+}
+
+// trip is the least the last answers told of the round trip, zero until enough have
+func (t *termImpl) trip() time.Duration {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.told < len(t.trips) {
+		return 0
+	}
+	return slices.Min(t.trips[:])
 }
 
 // Stats is what the terminal did with its frames so far, and its pace's measures
