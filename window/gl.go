@@ -74,6 +74,8 @@ var (
 	xMaxRequestSize         func(dpy uintptr) int64
 	xExtendedMaxRequestSize func(dpy uintptr) int64
 	xSetErrorHandler        func(handler uintptr) uintptr
+	xSetIOErrorHandler      func(handler uintptr) uintptr
+	xSetIOErrorExitHandler  func(dpy, handler, data uintptr) // nil before libX11 1.7
 	xFree                   func(data *byte) int32
 	xBell                   func(dpy uintptr, percent int32) int32
 	xSync                   func(dpy uintptr, discard int32) int32
@@ -186,7 +188,9 @@ var loaded struct {
 	gl     *glLib  // the GL library bound, nil where EGL or none loads
 	noGL   error   // why gl is nil
 	xError uintptr // the X error handler Xlib had
+	xGone  uintptr // and the one for a connection that broke
 	ended  uintptr // imEnded, as Xlib calls it
+	lost   uintptr // serverLost, as Xlib calls it
 }
 
 // xErrorEvent is XErrorEvent as 64-bit systems lay it out
@@ -211,6 +215,22 @@ func xError(dpy uintptr, e *xErrorEvent) uintptr {
 	return r
 }
 
+// windows are the windows open by their display
+var windows sync.Map
+
+// serverLost is the process's handler of a connection to an X server that broke, and
+// what a window's display then calls in place of ending the process: the window's
+// thread, whose call found it, tells the program once that returns. Another display's
+// loss, or any where Xlib has no such call, goes to the handler Xlib had, which exits.
+func serverLost(dpy, _ uintptr) uintptr {
+	if w, ok := windows.Load(dpy); ok && xSetIOErrorExitHandler != nil {
+		w.(*Window).lost = true
+		return 0
+	}
+	r, _, _ := purego.SyscallN(loaded.xGone, dpy)
+	return r
+}
+
 // load opens Xlib, and EGL and the first GL library that loads, and binds every
 // entry point, once whatever goroutines call it; Xlib missing is an error, GL
 // missing leaves the window the X server's own drawing, and neither is a panic
@@ -219,10 +239,12 @@ func load() error {
 	defer loaded.mu.Unlock()
 	if !loaded.done {
 		loaded.done, loaded.gl = true, nil
-		loaded.err = bindLib(libX11, xSyms, []symbol{{"XkbSetDetectableAutoRepeat", &xkbSetDetectableAutoRepeat}})
+		loaded.err = bindLib(libX11, xSyms, []symbol{{"XkbSetDetectableAutoRepeat", &xkbSetDetectableAutoRepeat},
+			{"XSetIOErrorExitHandler", &xSetIOErrorExitHandler}})
 		if loaded.err == nil {
 			loaded.xError = xSetErrorHandler(purego.NewCallback(xError))
-			loaded.ended = purego.NewCallback(imEnded)
+			loaded.ended, loaded.lost = purego.NewCallback(imEnded), purego.NewCallback(serverLost)
+			loaded.xGone = xSetIOErrorHandler(loaded.lost)
 			loaded.noGL = bindGL()
 		}
 	}
@@ -255,7 +277,7 @@ var xSyms = []symbol{
 	{"XConvertSelection", &xConvertSelection}, {"XGetWindowProperty", &xGetWindowProperty},
 	{"XSetSelectionOwner", &xSetSelectionOwner}, {"XSendEvent", &xSendEvent}, {"XChangeProperty", &xChangeBytes},
 	{"XMaxRequestSize", &xMaxRequestSize}, {"XExtendedMaxRequestSize", &xExtendedMaxRequestSize},
-	{"XSetErrorHandler", &xSetErrorHandler},
+	{"XSetErrorHandler", &xSetErrorHandler}, {"XSetIOErrorHandler", &xSetIOErrorHandler},
 	{"XFree", &xFree}, {"XBell", &xBell}, {"XSync", &xSync},
 	{"XDefaultVisual", &xDefaultVisual}, {"XDefaultDepth", &xDefaultDepth}, {"XDefaultGC", &xDefaultGC},
 	{"XCreateImage", &xCreateImage}, {"XPutImage", &xPutImage}, {"XCopyArea", &xCopyArea},

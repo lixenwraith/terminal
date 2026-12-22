@@ -497,13 +497,3 @@ each as the one before it closed and under its id, was gone in its first frames:
 process. Who destroyed it is not found; the manager's frame for the window before
 is suspected. Closes with the requests of both read as it happens (`xtrace`),
 and the window made again or the error posted as `EventClosed`.
-
-## The X window wakes ten times a second and ends with its server
-
-- Priority: P3
-- Affected files: `window/window_x11.go` (`watch`), `window/gl.go` (`load`)
-
-`watch` polls the X connection every 100 ms to notice `Close`, and no error
-handler is set, so a server that goes away ends the process inside Xlib with no
-`Fini`. Closes with a pipe polled beside the connection, and an exit handler
-(`XSetIOErrorExitHandler`) where libX11 has one, posting `EventClosed`.

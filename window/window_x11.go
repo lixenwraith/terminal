@@ -4,6 +4,7 @@ package window
 
 import (
 	"errors"
+	"fmt"
 	"runtime"
 	"time"
 	"unsafe"
@@ -18,6 +19,7 @@ type native struct {
 	deleteAtom uintptr
 	presenter  presenter
 	detectable bool // the server repeats a held key as presses alone
+	lost       bool // the server went: no call on dpy follows, as one more may fault in Xlib
 
 	// The input method keys are read through and the window's context there, 0 with
 	// none, whether it knows the keys are the window's, and the last press it took
@@ -41,9 +43,6 @@ type native struct {
 	targets, netName uintptr
 	most             int
 }
-
-// pollWake bounds how long the X watcher takes to notice Close
-const pollWake = 100 // ms
 
 // settleWait bounds Open's wait for the window manager to place the window, as the
 // page's fit is bounded; settleQuiet is how long the size must then hold, since a
@@ -115,14 +114,16 @@ func (w *Window) run(cfg Config, opened chan<- error) {
 	}
 	defer w.release()
 	w.settle(cfg.Fullscreen || cfg.Maximized)
+	wake := make(chan struct{})
+	end, err := w.watch(wake)
+	if err != nil {
+		opened <- err
+		return
+	}
+	defer end()
 	opened <- nil
 
-	wake := make(chan struct{})
-	go w.watch(int(xConnectionNumber(w.dpy)), wake)
-	for {
-		if !w.pump() {
-			return
-		}
+	for w.pump() {
 		select {
 		case <-w.stop:
 			return
@@ -137,6 +138,9 @@ func (w *Window) run(cfg Config, opened chan<- error) {
 		case <-w.told:
 			w.heed()
 		}
+	}
+	if w.lost && w.post(terminal.Event{Type: terminal.EventClosed}) {
+		<-w.stop
 	}
 }
 
@@ -158,6 +162,10 @@ func (w *Window) open(cfg Config) error {
 func (w *Window) create(cfg Config) error {
 	if w.dpy = xOpenDisplay(0); w.dpy == 0 {
 		return errors.New("window: cannot open the X display; is DISPLAY set?")
+	}
+	windows.Store(w.dpy, w)
+	if xSetIOErrorExitHandler != nil {
+		xSetIOErrorExitHandler(w.dpy, loaded.lost, 0)
 	}
 	screen := xDefaultScreen(w.dpy)
 	cw, ch := w.cell()
@@ -222,7 +230,7 @@ func (w *Window) settle(asked bool) {
 			}
 		}
 		left := time.Until(until)
-		if left <= 0 {
+		if left <= 0 || w.lost {
 			return
 		}
 		if _, err := unix.Poll(fds, int(left/time.Millisecond)+1); err != nil && err != unix.EINTR {
@@ -231,7 +239,14 @@ func (w *Window) settle(asked bool) {
 	}
 }
 
+// release closes the window and what draws in it. What Xlib and GL hold of a display
+// whose server went is left to them: a call on it may fault.
 func (w *Window) release() {
+	windows.Delete(w.dpy)
+	if w.lost {
+		imWindows.Delete(w.im)
+		return
+	}
 	if w.presenter != nil {
 		w.presenter.release()
 		w.presenter = nil
@@ -244,27 +259,37 @@ func (w *Window) release() {
 	}
 }
 
-// watch wakes the window's thread when the X connection has input
-func (w *Window) watch(fd int, wake chan<- struct{}) {
-	fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
-	for {
-		n, err := unix.Poll(fds, pollWake)
-		select {
-		case <-w.stop:
-			return
-		default:
-		}
-		if err != nil && err != unix.EINTR {
-			return
-		}
-		if n > 0 {
+// watch has a goroutine send on wake whenever the X connection has input, waiting on
+// that and on a pipe, which end writes: it returns once the goroutine is done with
+// the connection
+func (w *Window) watch(wake chan<- struct{}) (end func(), err error) {
+	var pipe [2]int
+	if err := unix.Pipe2(pipe[:], unix.O_CLOEXEC); err != nil {
+		return nil, fmt.Errorf("window: a pipe to wait on: %w", err)
+	}
+	fds := []unix.PollFd{{Fd: xConnectionNumber(w.dpy), Events: unix.POLLIN}, {Fd: int32(pipe[0]), Events: unix.POLLIN}}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			if _, err := unix.Poll(fds, -1); err != nil && err != unix.EINTR || fds[1].Revents != 0 {
+				return
+			}
+			if fds[0].Revents == 0 {
+				continue
+			}
 			select {
 			case wake <- struct{}{}:
 			case <-w.stop:
 				return
 			}
 		}
-	}
+	}()
+	return func() {
+		unix.Close(pipe[1]) // read as its end
+		<-done
+		unix.Close(pipe[0])
+	}, nil
 }
 
 // present shows the newest frame posted, by what it changed: a frame that changed
@@ -329,16 +354,16 @@ func lookup(ev *xEvent, state uint32) uint64 {
 func (w *Window) recell() { w.presenter.cell(w) }
 
 // pump handles every X event queued; false once the window was told to stop
-// while posting
+// while posting, or its server went
 func (w *Window) pump() bool {
 	var ev xEvent
-	for xPending(w.dpy) > 0 {
+	for !w.lost && xPending(w.dpy) > 0 {
 		xNextEvent(w.dpy, &ev)
 		if !w.handle(&ev) {
 			return false
 		}
 	}
-	return true
+	return !w.lost
 }
 
 func (w *Window) handle(ev *xEvent) bool {

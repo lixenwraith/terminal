@@ -789,6 +789,86 @@ func TestARequestorThatIsGoneEndsNothing(t *testing.T) {
 	}
 }
 
+// TestAServerKilledUnderAWindowIsItsClose: a program whose X server goes, its window
+// at rest or drawing, is told by an EventClosed and ends by its own Fini; whatever
+// shows a window's frames, its thread finds the server gone and calls it no more
+func TestAServerKilledUnderAWindowIsItsClose(t *testing.T) {
+	xvfb(t)
+	if xSetIOErrorExitHandler == nil {
+		t.Skip("this Xlib ends the process as a server goes")
+	}
+	cfg := Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 10}
+	kill := func(server *os.Process) {
+		server.Kill()
+		number := strings.TrimPrefix(os.Getenv("DISPLAY"), ":")
+		os.Remove("/tmp/.X11-unix/X" + number) // left behind, as its lock is
+		os.Remove("/tmp/.X" + number + "-lock")
+	}
+	within := func(what string, do func()) {
+		t.Helper()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			runtime.LockOSThread() // for GL, whose context goes with the thread
+			do()
+		}()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s: the program was not told, or its window did not close", what)
+		}
+	}
+	for what, draws := range map[string]bool{"at rest": false, "drawing": true} {
+		server := xvfb(t)
+		w, err := Open(cfg)
+		if err != nil {
+			t.Skip(err)
+		}
+		term, p := terminal.NewWithHost(w), newPlayer(cfg)
+		term.Init()
+		ended := make(chan struct{})
+		go func() {
+			for k := 0; draws; k++ {
+				select {
+				case <-ended:
+					return
+				default:
+					p.step(k)
+					term.Flush(p.cells, cfg.Cols, cfg.Rows)
+				}
+			}
+		}()
+		time.Sleep(20 * time.Millisecond)
+		kill(server)
+		within(what, func() {
+			for term.PollEvent().Type != terminal.EventClosed {
+			}
+			term.Fini()
+		})
+		close(ended)
+	}
+	for _, with := range presenters {
+		server := xvfb(t)
+		within(with, func() {
+			w, err := openWith(cfg, with)
+			if err != nil {
+				t.Logf("%s: not run: %v", with, err)
+				return
+			}
+			p := newPlayer(cfg)
+			for k := 0; w.pump(); k++ {
+				if k == 10 {
+					kill(server)
+				}
+				p.step(k)
+				w.Flush(p.cells, cfg.Cols, cfg.Rows)
+				w.present()
+			}
+			w.release()
+		})
+	}
+}
+
 // TestTheTitleSetIsTheWindowsName: a title set while the window is open is the
 // name a window manager reads, in UTF-8
 func TestTheTitleSetIsTheWindowsName(t *testing.T) {
@@ -1277,7 +1357,7 @@ func screen(t *testing.T) {
 
 // xvfb starts an X server of the test's own, with no window manager, and makes it
 // the display; a machine with none to start, or no Xlib, skips
-func xvfb(t *testing.T) {
+func xvfb(t *testing.T) *os.Process {
 	t.Helper()
 	path, err := exec.LookPath("Xvfb")
 	if err != nil {
@@ -1314,6 +1394,7 @@ func xvfb(t *testing.T) {
 	t.Setenv("XMODIFIERS", "")
 	t.Setenv("LC_ALL", "C")
 	t.Setenv("HOME", "/nonexistent")
+	return cmd.Process
 }
 
 // presenters are what a benchmark or a test shows frames by: GL drawing the cells

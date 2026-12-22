@@ -378,6 +378,14 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   same way with time 0, and ibus sends every character past ASCII so, a plain ф or
   ü among them. As a server dies Xlib frees the method and its contexts itself:
   the destroy callback has to let go of both.
+- Xlib's own I/O error handler exits by itself: a display's exit handler
+  (`XSetIOErrorExitHandler`) is reached only past a handler of the program's
+  (`XSetIOErrorHandler`) that returns. Xlib finds a server gone where it reads
+  (`XPending`, a reply) and never where it writes: `_XSend` waits for an
+  `xcb_writev` below 0, which returns 0. After it, requests stay in Xlib's 16 KB
+  buffer, and one that no longer fits is a NULL written through.
+- A server is killed under a window by `Process.Kill` on the `Xvfb` that `xvfb`
+  returns; killed so, it leaves its socket and lock under `/tmp`.
 - Xlib reads the locale by `setlocale` as `XOpenIM` runs and never after, and a
   plain C locale's compose table is Latin-1's alone. purego hands Go's `Setenv` on
   to C, so a test's `t.Setenv` steers `LC_ALL`, `XMODIFIERS` and, by `HOME`, the
