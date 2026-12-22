@@ -316,16 +316,37 @@ that go at once.
 
 Closes with `lxt_waits` beside `lxt_blocked_ns`, in the headers and the crate.
 
-## The X window types no legacy keysym past Latin-1
+## An input method's candidates are not at the cursor
 
 - Priority: P2
-- Affected files: `window/keys.go` (`keysymRune`)
+- Affected files: `window/`
 
-A keysym is a character where it is Latin-1, the keypad's or in the Unicode
-block; the legacy keysyms of other scripts (Cyrillic's 0x6xx, Greek's 0x7xx,
-which xkb's ru and gr layouts use) type nothing, so the window posts none of
-their keys but their Ctrl chords, which Xlib names by a Latin first group.
-Closes with keysymdef.h's legacy keysyms read as their Unicode characters.
+No window tells an input method where the program's cursor is, so on X11 ibus
+shows its candidates under the window's lower left corner. Closes with the
+cursor's cell handed on, from the window's thread, as `SetCursor` moves it and as
+a zoom or a resize moves the grid: on X11 the context's `XNSpotLocation`
+(`XSetICValues`), which ibus and fcitx5 both followed in the style the window
+asks for, and on Windows `ImmSetCandidateWindow`.
+
+## An active input method takes a game's letters
+
+- Priority: P3
+- Affected files: `window/`
+
+A program that reads keys and no text gets none of the letters a Chinese or a
+Japanese method composes with, on X11 as on Windows, until its player turns the
+method off. Closes with a call or a `Config` field that keeps the window's keys
+from the method: `XUnsetICFocus` on X11, `ImmAssociateContext` on Windows.
+
+## An input method started after the X window is not read
+
+- Priority: P3
+- Affected files: `window/keys.go` (`openIM`)
+
+The window opens the method `XMODIFIERS` names as it opens itself, and Xlib's own
+where that one has no server or its server goes: one started later, or started
+again, is read by the next window alone. Closes with the one named tried again as
+focus comes in.
 
 ## A wide rune has no glyph in a window or a view
 

@@ -117,8 +117,12 @@ a key as far as it knows it:
 - The X window: the keysym with Shift and Lock cleared, with Shift for
   `Shifted`, and the first group's with no modifier for `Base`; Mod4 as Super,
   Lock and Mod2 as the locks. With Ctrl Xlib names a key by the first group
-  where the active group's character has no control byte, as xterm reads it. A
-  dead key reports nothing.
+  where the active group's character has no control byte, as xterm reads it. The
+  input method has each key first, and one it takes reports nothing, a dead key
+  or another of a sequence. A character Xlib composes is the `Text` of the key
+  that ends the sequence, held until that key comes up; so is what a method's
+  server (ibus, fcitx) sends where the key it took types just that, and its other
+  text is of no key. With no input method a dead key alone reports nothing.
 - The Windows window: a letter key by its virtual key, as its Ctrl chords go,
   another by its unshifted character; `WM_CHAR` is its text, and `Shifted` while
   Shift is held; `Base` by the virtual key; the Windows keys as Super, the

@@ -186,6 +186,9 @@ built for other targets too opens the window in a file under that constraint.
   and kernel32 alone, with no purego in the binary; `-ldflags=-H=windowsgui`
   builds a program with no console. A cell is `Config.Scale` times the
   display's scale, and F11 and Alt+Enter toggle a borderless full screen.
+- On X11 text is typed through the input method `XMODIFIERS` names (ibus, fcitx)
+  or else Xlib's own, which reads dead keys and Compose sequences by the locale's
+  table. Where none opens, a layout's own characters are typed all the same.
 - Ctrl with `=`, `-` or the wheel zooms once `Config.Zoom` names a range with a
   step, as `glyph.Zoom{Least: 4, Most: 40, Step: 0.5}` does, and Ctrl with `0`
   goes back to the font's own size. Ctrl-Shift-V and Shift-Insert post the

@@ -293,12 +293,7 @@ func TestCtrlShiftVOrShiftInsertPastesTheClipboard(t *testing.T) {
 	if err != nil {
 		t.Skip("no xclip to own the clipboard")
 	}
-	lib, err := purego.Dlopen(libX11, purego.RTLD_NOW|purego.RTLD_GLOBAL)
-	if err != nil {
-		t.Skip(err)
-	}
-	var xKeysymToKeycode func(dpy uintptr, keysym uint64) uint8
-	purego.RegisterLibFunc(&xKeysymToKeycode, lib, "XKeysymToKeycode")
+	keycode := keycodes(t)
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	cfg := Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 10}
@@ -307,16 +302,6 @@ func TestCtrlShiftVOrShiftInsertPastesTheClipboard(t *testing.T) {
 		t.Skip(err)
 	}
 	defer w.release()
-	// chord hands the window a press and a release of keysym's key, as the server would
-	chord := func(keysym uint64, state uint32) {
-		for _, kind := range []int32{xKeyPress, xKeyRelease} {
-			var ev xEvent
-			at := func(off uintptr) unsafe.Pointer { return unsafe.Add(unsafe.Pointer(&ev), off) }
-			*(*int32)(at(0)), *(*uintptr)(at(24)), *(*uintptr)(at(32)) = kind, w.dpy, w.win
-			*(*uint32)(at(80)), *(*uint32)(at(84)) = state, uint32(xKeysymToKeycode(w.dpy, keysym))
-			w.handle(&ev)
-		}
-	}
 	for _, c := range []struct {
 		name   string
 		keysym uint64
@@ -335,7 +320,7 @@ func TestCtrlShiftVOrShiftInsertPastesTheClipboard(t *testing.T) {
 		var got []terminal.Event
 		for until := time.Now().Add(10 * time.Second); time.Now().Before(until); {
 			got = got[:0]
-			chord(c.keysym, c.state)
+			stroke(w, keycode(w.dpy, c.keysym), c.state)
 			for wait := time.Now().Add(time.Second); len(got) == 0 && time.Now().Before(wait); time.Sleep(10 * time.Millisecond) {
 				w.pump()
 				for len(w.events) > 0 {
@@ -363,19 +348,8 @@ func TestCtrlShiftVOrShiftInsertPastesTheClipboard(t *testing.T) {
 // character has no control byte, as xterm reads it
 func TestAKeyIsReportedInFullAsTheServersKeymapHasIt(t *testing.T) {
 	xvfb(t)
-	setxkbmap, err := exec.LookPath("setxkbmap")
-	if err != nil {
-		t.Skip("no setxkbmap to give the server a second layout")
-	}
-	if out, err := exec.Command(setxkbmap, "-layout", "us,de").CombinedOutput(); err != nil {
-		t.Skipf("setxkbmap: %v %s", err, out)
-	}
-	lib, err := purego.Dlopen(libX11, purego.RTLD_NOW|purego.RTLD_GLOBAL)
-	if err != nil {
-		t.Skip(err)
-	}
-	var xKeysymToKeycode func(dpy uintptr, keysym uint64) uint8
-	purego.RegisterLibFunc(&xKeysymToKeycode, lib, "XKeysymToKeycode")
+	layout(t, "us,de")
+	keycode := keycodes(t)
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	cfg := Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 10}
@@ -392,7 +366,7 @@ func TestAKeyIsReportedInFullAsTheServersKeymapHasIt(t *testing.T) {
 		return terminal.Event{Type: terminal.EventKey, Key: k, Rune: r, Shifted: shifted, Base: base, Text: text,
 			Modifiers: m, Report: terminal.KeyReportFull}
 	}
-	const second = 1 << 13 // the second group, German
+	const second, altGr = 1 << 13, 1 << 7 // the second group, German, and its third level
 	for _, c := range []struct {
 		name   string
 		keysym uint64 // of the key in the first group, US
@@ -405,14 +379,11 @@ func TestAKeyIsReportedInFullAsTheServersKeymapHasIt(t *testing.T) {
 		{"German y on the US z", 'z', second, full(terminal.KeyRune, 'y', 0, 'z', "y", 0)},
 		{"ü on the US [", '[', second, full(terminal.KeyRune, 'ü', 0, '[', "ü", 0)},
 		{"ctrl+ü, the US [", '[', second | stateControl, full(terminal.KeyRune, '[', 0, 0, "", terminal.ModCtrl)},
+		{"€ on the German e", 'e', second | altGr, full(terminal.KeyRune, '€', 0, 'e', "€", 0)},
 		{"keypad 1, num lock on", 0xffb1, stateMod2, full(terminal.KeyKP1, 0, 0, 0, "1", terminal.ModNumLock)},
 		{"left shift going down", 0xffe1, 0, full(terminal.KeyLeftShift, 0, 0, 0, "", terminal.ModShift)},
 	} {
-		var ev xEvent
-		at := func(off uintptr) unsafe.Pointer { return unsafe.Add(unsafe.Pointer(&ev), off) }
-		*(*int32)(at(0)), *(*uintptr)(at(24)), *(*uintptr)(at(32)) = xKeyPress, w.dpy, w.win
-		*(*uint32)(at(80)), *(*uint32)(at(84)) = c.state, uint32(xKeysymToKeycode(w.dpy, c.keysym))
-		go w.handle(&ev)
+		go w.handle(keyEvent(w, xKeyPress, keycode(w.dpy, c.keysym), c.state, 0))
 		select {
 		case got := <-w.events:
 			if got != c.want {
@@ -420,6 +391,251 @@ func TestAKeyIsReportedInFullAsTheServersKeymapHasIt(t *testing.T) {
 			}
 		case <-time.After(2 * time.Second):
 			t.Errorf("%s: no event", c.name)
+		}
+	}
+}
+
+// TestAKeyTypesWhatItsLayoutAndTheInputMethodMakeOfIt: a letter of a layout of
+// legacy keysyms, and the one a dead key or a Compose sequence ends in, posts the
+// character typed: as its key at presses, and in full as the text of the key that
+// typed it, with its release; the keys before it in a sequence post nothing
+func TestAKeyTypesWhatItsLayoutAndTheInputMethodMakeOfIt(t *testing.T) {
+	xvfb(t)
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	// row is the keys from one keycode to another, on every layout a row of letters
+	row := func(from, to uint32) (codes []uint32) {
+		for ; from <= to; from++ {
+			codes = append(codes, from)
+		}
+		return codes
+	}
+	const deadAcute, compose = "\u0301", 108 // the right Alt
+	for _, c := range []struct {
+		name   string
+		layout []string
+		codes  []uint32
+		types  string
+		keys   string // the characters of the keys that type them
+	}{
+		{"Russian", []string{"ru"}, slices.Concat(row(24, 35), row(38, 48), row(52, 60)),
+			"йцукенгшщзхъфывапролджэячсмитьбю", "йцукенгшщзхъфывапролджэячсмитьбю"},
+		{"Greek", []string{"gr"}, slices.Concat(row(25, 33), row(38, 46), row(52, 58)),
+			"ςερτυθιοπασδφγηξκλζχψωβνμ", "ςερτυθιοπασδφγηξκλζχψωβνμ"},
+		{"a Greek tonos, then α and ω", []string{"gr"}, []uint32{47, 38, 47, 55}, "άώ", "αω"},
+		{"a Spanish dead acute, then e, then e alone", []string{"es"}, []uint32{48, 26, 26}, "ée", "ee"},
+		{"a dead acute, then the space that types it", []string{"es"}, []uint32{48, 65}, "'", " "},
+		{"a dead acute pressed twice", []string{"es"}, []uint32{48, 48}, "´", "\x00"},
+		{"Compose, o, c", []string{"us", "-option", "compose:ralt"}, []uint32{compose, 32, 54}, "©", "c"},
+	} {
+		layout(t, c.layout...)
+		cfg := Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 10}
+		w := newWindow(cfg)
+		if err := w.open(cfg); err != nil {
+			t.Skip(err)
+		}
+		for _, report := range []terminal.KeyReport{terminal.KeyReportPresses, terminal.KeyReportFull | terminal.KeyReportReleases} {
+			var want []terminal.Event
+			keys := []rune(c.keys)
+			for i, r := range []rune(c.types) {
+				ev := terminal.Event{Type: terminal.EventKey, Key: terminal.KeyRune, Rune: r}
+				if report != terminal.KeyReportPresses {
+					ev.Rune, ev.Text, ev.Report = keys[i], string(r), terminal.KeyReportFull
+					release := ev
+					release.Action = terminal.KeyRelease
+					want = append(want, ev, release)
+					continue
+				}
+				want = append(want, ev)
+			}
+			w.keys.Ask(report, terminal.KeySourceHost, true)
+			// Focus leaves, and the keys come back with no word of it, as with no window manager
+			w.handle(keyEvent(w, xFocusIn, 0, 0, 0))
+			w.handle(keyEvent(w, xFocusOut, 0, 0, 0))
+			posted(w)
+			for _, code := range c.codes {
+				stroke(w, code, 0)
+			}
+			if got := posted(w); !slices.Equal(got, want) {
+				t.Errorf("%s, %v: posted %+v, want %+v", c.name, report, got, want)
+			}
+		}
+		w.release()
+	}
+	if now := setlocale(lcCType, nil); now != "C" {
+		t.Errorf("the windows left the process the locale %q, want its own, C", now)
+	}
+}
+
+// TestACtrlChordAfterADeadKeyIsTheChord: Ctrl with a letter the dead key before it
+// would mark types nothing and is the chord it is alone
+func TestACtrlChordAfterADeadKeyIsTheChord(t *testing.T) {
+	xvfb(t)
+	layout(t, "es")
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	cfg := Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 10}
+	w := newWindow(cfg)
+	if err := w.open(cfg); err != nil {
+		t.Skip(err)
+	}
+	defer w.release()
+	for report, want := range map[terminal.KeyReport]terminal.Event{
+		terminal.KeyReportPresses: {Type: terminal.EventKey, Key: terminal.KeyCtrlC},
+		terminal.KeyReportFull: {Type: terminal.EventKey, Key: terminal.KeyRune, Rune: 'c', Modifiers: terminal.ModCtrl,
+			Report: terminal.KeyReportFull},
+	} {
+		w.keys.Ask(report, terminal.KeySourceHost, true)
+		posted(w)
+		stroke(w, 48, 0) // the dead acute, then C
+		stroke(w, 54, stateControl)
+		if got := posted(w); !slices.Equal(got, []terminal.Event{want}) {
+			t.Errorf("%v: posted %+v, want %+v", report, got, want)
+		}
+	}
+}
+
+// TestWithNoInputMethodTheLayoutTypes: where no input method opens, neither the one
+// XMODIFIERS names nor Xlib's own, a layout's letters are typed all the same, and
+// a dead key alone types nothing; where the one named has no server, Xlib's own
+// composes
+func TestWithNoInputMethodTheLayoutTypes(t *testing.T) {
+	xvfb(t)
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	open := xOpenIM
+	t.Cleanup(func() { xOpenIM = open })
+	for _, c := range []struct {
+		name, layout string
+		named        string
+		none         bool
+		codes        []uint32
+		types        string
+	}{
+		{"none, Russian", "ru", "", true, []uint32{38, 39, 40}, "фыв"},
+		{"none, Spanish", "es", "", true, []uint32{48, 26}, "e"},
+		{"one with no server, Spanish", "es", "@im=none-such", false, []uint32{48, 26}, "é"},
+	} {
+		t.Setenv("XMODIFIERS", c.named)
+		if xOpenIM = open; c.none {
+			xOpenIM = func(dpy, db, name, class uintptr) uintptr { return 0 }
+		}
+		layout(t, c.layout)
+		cfg := Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 10}
+		w := newWindow(cfg)
+		if err := w.open(cfg); err != nil {
+			t.Skip(err)
+		}
+		posted(w)
+		for _, code := range c.codes {
+			stroke(w, code, 0)
+		}
+		var typed []rune
+		for _, ev := range posted(w) {
+			typed = append(typed, ev.Rune)
+		}
+		if string(typed) != c.types {
+			t.Errorf("%s: typed %q, want %q", c.name, string(typed), c.types)
+		}
+		w.release()
+	}
+}
+
+// TestWhatAnInputMethodsServerDoesWithAKey: a key a server takes posts nothing
+// until it hands the key back or types it, and is then held until it comes up,
+// whether or not the server keeps the release; other text it sends is of no key; and
+// as the server goes the window reads its keys through another method
+func TestWhatAnInputMethodsServerDoesWithAKey(t *testing.T) {
+	xvfb(t)
+	layout(t, "ru")
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	cfg := Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 10}
+	w := newWindow(cfg)
+	if err := w.open(cfg); err != nil {
+		t.Skip(err)
+	}
+	defer w.release()
+	if w.im == 0 {
+		t.Skip("no input method to stand in for")
+	}
+	filter, read := xFilterEvent, xutf8LookupString
+	defer func() { xFilterEvent, xutf8LookupString = filter, read }()
+	// The server is the test: whether it keeps the next event, and the text it sent
+	var keeps, goes bool
+	var sent string
+	xFilterEvent = func(ev *xEvent, win uintptr) int32 {
+		if goes {
+			imEnded(w.im, 0, 0)
+		}
+		if keeps {
+			return 1
+		}
+		return 0
+	}
+	xutf8LookupString = func(ic uintptr, ev *xEvent, buf *byte, size int32, _ *uint64, _ uintptr) int32 {
+		if len(sent) <= int(size) {
+			copy(unsafe.Slice(buf, size), sent)
+		}
+		return int32(len(sent))
+	}
+	w.keys.Ask(terminal.KeyReportReleases, terminal.KeySourceHost, true)
+	posted(w)
+	const f = 38 // ф
+	take := func(kind int32, time uint64) { keeps = true; w.handle(keyEvent(w, kind, f, 0, time)) }
+	back := func(kind int32, time uint64) { keeps = false; w.handle(keyEvent(w, kind, f, 0, time)) }
+	// text is what a server sends, at no time, or Xlib composes, at the time of the press it took
+	text := func(s string, time uint64) { keeps, sent = false, s; w.handle(keyEvent(w, xKeyPress, 0, 0, time)) }
+	key := func(r rune, a terminal.KeyAction, lost bool) terminal.Event {
+		return terminal.Event{Type: terminal.EventKey, Key: terminal.KeyRune, Rune: r, Action: a, Lost: lost}
+	}
+	const press, repeat, release = terminal.KeyPress, terminal.KeyRepeat, terminal.KeyRelease
+	long := strings.Repeat("你", 50) // past the first buffer
+	var typed []terminal.Event
+	for _, r := range long {
+		typed = append(typed, key(r, press, false), key(r, release, true))
+	}
+	long += "\n" // which is no character a key types
+	for _, c := range []struct {
+		name string
+		do   func()
+		want []terminal.Event
+	}{
+		{"it takes a key", func() { take(xKeyPress, 10) }, nil},
+		{"and hands it back", func() { back(xKeyPress, 10) }, []terminal.Event{key('ф', press, false)}},
+		{"it takes the release", func() { take(xKeyRelease, 20) }, []terminal.Event{key('ф', release, false)}},
+		{"and hands it back", func() { back(xKeyRelease, 20) }, nil},
+		{"it types a key it took", func() { take(xKeyPress, 30); text("ф", 0) }, []terminal.Event{key('ф', press, false)}},
+		{"and repeats it", func() { take(xKeyPress, 40); text("ф", 0) }, []terminal.Event{key('ф', repeat, false)}},
+		{"and has a repeat as the key comes up", func() { take(xKeyPress, 50); take(xKeyRelease, 60) }, nil},
+		{"and types that first", func() { text("ф", 0); back(xKeyRelease, 60) },
+			[]terminal.Event{key('ф', repeat, false), key('ф', release, false)}},
+		{"it sends other text", func() { take(xKeyPress, 70); text(long, 0); back(xKeyRelease, 80) }, typed},
+		{"Xlib composes two characters", func() { take(xKeyPress, 90); text("а\u0301", 90); back(xKeyRelease, 100) },
+			[]terminal.Event{key('а', press, false), key('а', release, true), key('\u0301', press, false), key('\u0301', release, false)}},
+		{"it keeps the release of the paste's chord", func() {
+			const insert = 118
+			keeps = false
+			w.handle(keyEvent(w, xKeyPress, insert, stateShift, 110))
+			keeps = true
+			w.handle(keyEvent(w, xKeyRelease, insert, stateShift, 120))
+			if w.pasteKey != 0 {
+				t.Error("the chord's next press would be a repeat, which pastes nothing")
+			}
+		}, nil},
+		{"it goes", func() {
+			was := w.im
+			goes = true
+			take(xKeyPress, 130)
+			if goes, xFilterEvent, xutf8LookupString = false, filter, read; w.im == 0 || w.im == was {
+				t.Error("its server gone, the window opened no other method")
+			}
+			stroke(w, f, 0)
+		}, []terminal.Event{key('ф', press, false), key('ф', release, false)}},
+	} {
+		c.do()
+		if got := posted(w); !slices.Equal(got, c.want) {
+			t.Errorf("%s: posted %+v, want %+v", c.name, got, c.want)
 		}
 	}
 }
@@ -739,6 +955,61 @@ func holds(t *testing.T, w *Window, frame []terminal.Cell, cols, rows, k int, ov
 	}
 }
 
+// keyEvent is a key going down or coming up on the window, as the server sends it
+func keyEvent(w *Window, kind int32, code, state uint32, time uint64) *xEvent {
+	var ev xEvent
+	at := func(off uintptr) unsafe.Pointer { return unsafe.Add(unsafe.Pointer(&ev), off) }
+	*(*int32)(at(0)), *(*uintptr)(at(24)), *(*uintptr)(at(32)) = kind, w.dpy, w.win
+	*(*uint64)(at(56)), *(*uint32)(at(80)), *(*uint32)(at(84)) = time, state, code
+	return &ev
+}
+
+// stroke hands the window a press and a release of a key, and takes what an input
+// method put back in the queue for each
+func stroke(w *Window, code, state uint32) {
+	for _, kind := range []int32{xKeyPress, xKeyRelease} {
+		w.handle(keyEvent(w, kind, code, state, 0))
+		w.pump()
+	}
+}
+
+// posted is the keys the window has posted since last read
+func posted(w *Window) (keys []terminal.Event) {
+	for {
+		select {
+		case ev := <-w.events:
+			if ev.Type == terminal.EventKey {
+				keys = append(keys, ev)
+			}
+		default:
+			return keys
+		}
+	}
+}
+
+// keycodes finds a keysym's key on a server
+func keycodes(t *testing.T) func(dpy uintptr, keysym uint64) uint32 {
+	lib, err := purego.Dlopen(libX11, purego.RTLD_NOW|purego.RTLD_GLOBAL)
+	if err != nil {
+		t.Skip(err)
+	}
+	var xKeysymToKeycode func(dpy uintptr, keysym uint64) uint8
+	purego.RegisterLibFunc(&xKeysymToKeycode, lib, "XKeysymToKeycode")
+	return func(dpy uintptr, keysym uint64) uint32 { return uint32(xKeysymToKeycode(dpy, keysym)) }
+}
+
+// layout gives the test's X server a keyboard layout, named as setxkbmap takes it
+func layout(t *testing.T, name ...string) {
+	t.Helper()
+	setxkbmap, err := exec.LookPath("setxkbmap")
+	if err != nil {
+		t.Skip("no setxkbmap to give the server a layout")
+	}
+	if out, err := exec.Command(setxkbmap, append([]string{"-option", "", "-layout"}, name...)...).CombinedOutput(); err != nil {
+		t.Skipf("setxkbmap: %v %s", err, out)
+	}
+}
+
 // xvfb starts an X server of the test's own, with no window manager, and makes it
 // the display; a machine with none to start, or no Xlib, skips
 func xvfb(t *testing.T) {
@@ -774,6 +1045,10 @@ func xvfb(t *testing.T) {
 	}
 	t.Setenv("DISPLAY", ":"+strings.TrimSpace(number))
 	t.Setenv("LIBGL_ALWAYS_SOFTWARE", "1")
+	// Xlib's own input method and compose table, not the user's, in a plain C locale
+	t.Setenv("XMODIFIERS", "")
+	t.Setenv("LC_ALL", "C")
+	t.Setenv("HOME", "/nonexistent")
 }
 
 // presenters are what a benchmark or a test shows frames by: GL, whatever its

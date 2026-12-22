@@ -85,6 +85,19 @@ var (
 
 	xkbSetDetectableAutoRepeat func(dpy uintptr, detectable int32, supported *int32) int32
 
+	// The input method's. Two of them take a list of names and values, a 0 to end it.
+	setlocale           func(category int32, locale *byte) string // the C library's
+	xSetLocaleModifiers func(modifiers string) uintptr
+	xOpenIM             func(dpy, db, name, class uintptr) uintptr
+	xCloseIM            func(im uintptr) int32
+	xSetIMValues        func(im uintptr, name string, ended *ximCallback, end uintptr) uintptr
+	xCreateIC           func(im uintptr, style string, how uint64, client string, win uintptr, focus string, keys, end uintptr) uintptr
+	xDestroyIC          func(ic uintptr)
+	xSetICFocus         func(ic uintptr)
+	xUnsetICFocus       func(ic uintptr)
+	xFilterEvent        func(ev *xEvent, win uintptr) int32
+	xutf8LookupString   func(ic uintptr, ev *xEvent, buf *byte, size int32, keysym *uint64, status uintptr) int32
+
 	eglGetDisplay          func(native uintptr) uintptr
 	eglGetPlatformDisplay  func(platform uint32, native uintptr, attribs uintptr) uintptr
 	eglInitialize          func(dpy uintptr, major, minor *int32) uint32
@@ -157,12 +170,13 @@ type symbol struct {
 }
 
 var loaded struct {
-	mu     sync.Mutex // held while load binds, so a call that comes meanwhile waits
+	mu     sync.Mutex // held while load binds, so a call that comes meanwhile waits, and by openIM and closeIM
 	done   bool
 	err    error
 	gl     *glLib  // the GL library bound, nil where EGL or none loads
 	noGL   error   // why gl is nil
 	xError uintptr // the X error handler Xlib had
+	ended  uintptr // imEnded, as Xlib calls it
 }
 
 // xErrorEvent is XErrorEvent as 64-bit systems lay it out
@@ -198,6 +212,7 @@ func load() error {
 		loaded.err = bindLib(libX11, xSyms, []symbol{{"XkbSetDetectableAutoRepeat", &xkbSetDetectableAutoRepeat}})
 		if loaded.err == nil {
 			loaded.xError = xSetErrorHandler(purego.NewCallback(xError))
+			loaded.ended = purego.NewCallback(imEnded)
 			loaded.noGL = bindGL()
 		}
 	}
@@ -235,6 +250,11 @@ var xSyms = []symbol{
 	{"XDefaultVisual", &xDefaultVisual}, {"XDefaultDepth", &xDefaultDepth}, {"XDefaultGC", &xDefaultGC},
 	{"XCreateImage", &xCreateImage}, {"XPutImage", &xPutImage}, {"XCopyArea", &xCopyArea},
 	{"XClearArea", &xClearArea},
+	{"setlocale", &setlocale}, {"XSetLocaleModifiers", &xSetLocaleModifiers},
+	{"XOpenIM", &xOpenIM}, {"XCloseIM", &xCloseIM}, {"XSetIMValues", &xSetIMValues},
+	{"XCreateIC", &xCreateIC}, {"XDestroyIC", &xDestroyIC},
+	{"XSetICFocus", &xSetICFocus}, {"XUnsetICFocus", &xUnsetICFocus},
+	{"XFilterEvent", &xFilterEvent}, {"Xutf8LookupString", &xutf8LookupString},
 }
 
 // bindGL binds EGL and the first GL library that loads; its error is why neither
