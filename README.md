@@ -366,9 +366,11 @@ passes it to `Flush`, which diffs it against the frame flushed before:
   that is `r` itself, for a host that escapes or replaces the others its own way.
 
 `SetCursorVisible`, `MoveCursor` and `SetCursorShape` are kept from frame to
-frame. Made ahead of `Flush` they go in that frame's update, so the cursor is
-never seen anywhere else; one made right behind a frame goes at once after it,
-and one with no frame within a millisecond on its own.
+frame. Made ahead of `Flush` they go in that frame's update, however soon it comes
+after the last, so the cursor is never seen anywhere else; one with no frame
+within a millisecond goes on its own. A program may place its cursor behind each
+frame instead: once a call right behind one had no frame come, the next ones there
+go at once.
 
 `Sync()` has the next frame clear the screen and draw over it, the clear
 inside that frame's synchronized update, so a terminal with the mode never shows

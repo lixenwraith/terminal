@@ -280,12 +280,14 @@ type termImpl struct {
 	trips [8]time.Duration
 	told  int
 
-	// The cursor's calls no frame has taken go out as cursorTimer fires, which it is
-	// due to; flushed is when the last frame that ended at a shown cursor was
-	// rendered. Guarded by mu.
+	// The cursor's calls no frame has taken go out on their own at cursorDue, zero
+	// with none. flushed is when the last frame that ended at a shown cursor was
+	// rendered, and behind when the last call within cursorWait of one was made, zero
+	// where another frame came as soon behind the call. Guarded by mu.
 	cursorTimer *time.Timer
-	cursorDue   bool
+	cursorDue   time.Time
 	flushed     time.Time
+	behind      time.Time
 
 	// The size of the last resize posted, width<<32 | height, zero before one, and
 	// the counts Stats reads, guarded by mu
@@ -610,6 +612,11 @@ func (t *termImpl) Flush(cells []Cell, width, height int) {
 	if !t.initialized || t.finalized {
 		return
 	}
+	// The frame the cursor's last calls were made ahead of takes them, held or not
+	if !t.cursorDue.IsZero() || !t.behind.IsZero() && time.Since(t.behind) < cursorWait {
+		t.cursorDue, t.behind = time.Time{}, time.Time{}
+		t.cursorTimer.Stop()
+	}
 
 	if t.holding {
 		t.stats.Replaced++
@@ -637,21 +644,19 @@ func (t *termImpl) waitsLocked() (waits, paced bool) {
 
 // renderLocked diffs one frame into the queue. Caller MUST hold mu.
 func (t *termImpl) renderLocked(cells []Cell, width, height int) {
-	// A frame of a size the terminal no longer has would draw over the wrong rows:
-	// it is dropped, and a program no resize told of the size is told it once
+	// A frame of a size the terminal no longer has would draw over the wrong rows: it
+	// is dropped, the cursor's calls it took go without it, and a program no resize
+	// told of the size is told it once
 	currW, currH := t.backend.Size()
 	if currW != width || currH != height {
 		t.stats.Stale++
 		if t.resized.Load() != uint64(currW)<<32|uint64(uint32(currH)) {
 			t.postSize(currW, currH)
 		}
+		t.cursorLocked()
 		return
 	}
 	t.stats.Drawn++
-	if t.cursorDue { // the frame takes it
-		t.cursorDue = false
-		t.cursorTimer.Stop()
-	}
 	if t.output.cursor.Visible {
 		t.flushed = time.Now()
 	}
@@ -759,8 +764,7 @@ func (t *termImpl) Clear(bg color.RGB) {
 	t.cursorLocked()
 }
 
-// cursorWait is how long a cursor call waits for the frame it was made ahead of;
-// one so soon behind a frame is that frame's, and goes at once
+// cursorWait is how long a cursor call waits for the frame it was made ahead of
 const cursorWait = time.Millisecond
 
 // cursorShaped and titlePushed are whether a Terminal gave the terminal a cursor's
@@ -781,7 +785,8 @@ func (t *termImpl) SetCursorShape(shape CursorShape) {
 
 // setCursor changes the cursor frames end at. A frame held, the screen's return
 // from a suspend or a frame flushed within cursorWait takes it; else it goes out on
-// its own.
+// its own. One right behind a frame waits too, as it may be ahead of the next, but
+// goes at once where the last such call had none come: that program's are its frame's.
 func (t *termImpl) setCursor(set func(c *Cursor)) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -791,22 +796,33 @@ func (t *termImpl) setCursor(set func(c *Cursor)) {
 	was := t.output.cursor
 	set(&t.output.cursor)
 	t.shapedLocked()
-	switch {
-	case t.output.cursor == was, t.cursorDue, t.holding, t.suspended:
-	case time.Since(t.flushed) < cursorWait:
-		t.cursorLocked()
-	default:
-		t.cursorDue = true
-		if t.cursorTimer != nil {
-			t.cursorTimer.Reset(cursorWait)
+	if t.output.cursor == was || !t.cursorDue.IsZero() || t.holding || t.suspended {
+		return
+	}
+	now := time.Now()
+	if now.Sub(t.flushed) < cursorWait {
+		last := t.behind
+		if t.behind = now; !last.IsZero() {
+			t.cursorLocked()
 			return
 		}
-		t.cursorTimer = time.AfterFunc(cursorWait, func() {
-			t.mu.Lock()
-			defer t.mu.Unlock()
-			t.cursorDue = false
-			t.cursorLocked()
-		})
+	}
+	t.cursorDue = now.Add(cursorWait)
+	if t.cursorTimer == nil {
+		t.cursorTimer = time.AfterFunc(cursorWait, t.cursorAlone)
+		return
+	}
+	t.cursorTimer.Reset(cursorWait)
+}
+
+// cursorAlone sends the cursor's calls no frame took in cursorWait. A timer that
+// waited for mu while a frame took them may find newer ones, which wait yet.
+func (t *termImpl) cursorAlone() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if !t.cursorDue.IsZero() && !time.Now().Before(t.cursorDue) {
+		t.cursorDue = time.Time{}
+		t.cursorLocked()
 	}
 }
 

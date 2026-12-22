@@ -1973,13 +1973,24 @@ func waitFor(t *testing.T, what string, ok func() bool) {
 	}
 }
 
-// The cursor calls made ahead of a frame go in its update, which ends at the
-// cursor; one made right behind a frame goes at once, and with no frame to come on
-// its own; a call that changes nothing sends nothing
-func TestACursorCallGoesWithItsFrame(t *testing.T) {
+// slowBackend takes a time over each write
+type slowBackend struct {
+	*fakeBackend
+	takes time.Duration
+}
+
+func (b slowBackend) Write(p []byte) error {
+	time.Sleep(b.takes)
+	return b.fakeBackend.Write(p)
+}
+
+// cursorBubble runs do in a synctest bubble, on a Terminal of 4 by 2 cells whose
+// writes take a time: frame flushes one rune in every cell, and sent is what was
+// written since it was last asked, once wait has passed
+func cursorBubble(t *testing.T, takes time.Duration, do func(t *testing.T, term *termImpl, frame func(r rune), sent func(wait time.Duration) string)) {
 	synctest.Test(t, func(t *testing.T) {
 		f := &fakeBackend{cols: 4, rows: 2}
-		term := newTerm(f, ColorModeTrueColor)
+		term := newTerm(slowBackend{f, takes}, ColorModeTrueColor)
 		if err := term.Init(); err != nil {
 			t.Fatal(err)
 		}
@@ -1992,37 +2003,122 @@ func TestACursorCallGoesWithItsFrame(t *testing.T) {
 			defer func() { read = len(all) }()
 			return all[read:]
 		}
-		frame := func(r rune) { term.Flush(slices.Repeat([]Cell{{Rune: r}}, 8), 4, 2) }
 		sent(time.Second)
+		do(t, term, func(r rune) { term.Flush(slices.Repeat([]Cell{{Rune: r}}, 8), 4, 2) }, sent)
+	})
+}
 
-		term.MoveCursor(1, 1)
-		term.SetCursorShape(CursorBar)
+// The cursor calls made ahead of a frame go in its update, which ends at the
+// cursor, however soon after the last frame it comes, within cursorWait of them, and
+// however long the terminal takes one: none is ever sent outside an update
+func TestACursorCallGoesWithItsFrame(t *testing.T) {
+	for _, takes := range []time.Duration{0, cursorWait / 3, 3 * cursorWait} {
+		cursorBubble(t, takes, func(t *testing.T, term *termImpl, frame func(rune), sent func(time.Duration) string) {
+			v, rng := newVT(4, 2), rand.New(rand.NewPCG(1, 2))
+			term.SetCursorShape(CursorBar)
+			term.SetCursorVisible(true)
+			for i := range 400 {
+				term.MoveCursor(i%4, i%2)
+				time.Sleep(rng.N(cursorWait))
+				frame('a' + rune(i%26))
+				got := sent(time.Duration(rng.IntN(3)) * rng.N(3*cursorWait))
+				for update := range strings.SplitAfterSeq(got, string(csiSyncEnd)) {
+					if v.play(t, update); update != "" && (!strings.HasPrefix(update, string(csiSyncBegin)) || !strings.HasSuffix(update, string(csiSyncEnd))) {
+						t.Fatalf("a write taking %v, frame %d: %q was sent outside an update", takes, i, update)
+					}
+				}
+				if takes == 0 && (got == "" || v.x != i%4 || v.y != i%2 || v.shape != CursorBar || !v.shown) {
+					t.Fatalf("frame %d sent %q, which leaves the cursor at %d,%d; want a bar at %d,%d", i, got, v.x, v.y, i%4, i%2)
+				}
+			}
+		})
+	}
+}
+
+// A cursor call with no frame to come goes on its own once it has waited for one,
+// a frame of a size the terminal has not being none; one that changes nothing sends
+// nothing
+func TestACursorCallWithNoFrameGoesAlone(t *testing.T) {
+	cursorBubble(t, 0, func(t *testing.T, term *termImpl, frame func(rune), sent func(time.Duration) string) {
 		term.SetCursorVisible(true)
 		frame('x')
-		got, v := sent(time.Second), newVT(4, 2)
-		if v.play(t, got); !strings.HasPrefix(got, string(csiSyncBegin)) || strings.Index(got, string(csiSyncEnd)) != len(got)-len(csiSyncEnd) ||
-			!v.shown || v.shape != CursorBar || v.x != 1 || v.y != 1 {
-			t.Errorf("sent %q, the cursor at %d,%d; want one update that ends at the bar at 1,1", got, v.x, v.y)
-		}
-		frame('y')
-		term.MoveCursor(2, 0)
-		if got := sent(0); !strings.HasSuffix(got, "\x1b[1;3H") {
-			t.Errorf("a move behind its frame sent %q at once, want it last", got)
-		}
 		sent(time.Second)
-		if term.MoveCursor(3, 0); sent(0) != "" || sent(cursorWait) != "\x1b[C" {
+		term.MoveCursor(3, 0)
+		term.cursorAlone() // the timer of calls a frame took, late
+		if sent(0) != "" || sent(cursorWait) != "\x1b[3C" {
 			t.Error("a move with no frame to come did not go on its own once it had waited for one")
 		}
 		if term.MoveCursor(3, 0); sent(time.Second) != "" {
 			t.Error("a move to where the cursor is was sent")
 		}
-		for i := range 8 { // faster than one waits, and no frame
+		for i := range 8 { // faster than one waits
 			time.Sleep(cursorWait * 3 / 4)
 			term.MoveCursor(i%4, 1)
 		}
 		if got := sent(0); strings.Count(got, "\x1b[") < 3 {
 			t.Errorf("moves coming faster than one waits sent %q, want each wait's last", got)
 		}
+		sent(time.Second)
+		term.MoveCursor(0, 1)
+		if term.Flush(make([]Cell, 3), 3, 1); sent(cursorWait) != "\r" {
+			t.Error("a move ahead of a frame dropped for its size was not sent")
+		}
+	})
+}
+
+// A cursor placed behind each frame goes at once, once one such call found no frame
+// to go with; from there on a call ahead of its frame, or between two that come
+// without a pause, goes with a frame again
+func TestACursorPlacedBehindEachFrameGoesAtOnce(t *testing.T) {
+	cursorBubble(t, 0, func(t *testing.T, term *termImpl, frame func(rune), sent func(time.Duration) string) {
+		v := newVT(4, 2)
+		// moved is whether got moved the cursor to x, y past its last update
+		moved := func(got string, x, y int) bool {
+			t.Helper()
+			v.play(t, got)
+			return got != "" && !strings.HasSuffix(got, string(csiSyncEnd)) && v.x == x && v.y == y
+		}
+		behind := func(what string, r rune, x, y int, waits bool) {
+			t.Helper()
+			frame(r)
+			term.MoveCursor(x, y)
+			if got := sent(0); moved(got, x, y) == waits {
+				t.Errorf("%s: a move behind its frame sent %q at once, want it to wait %v", what, got, waits)
+			}
+			if got := sent(cursorWait); moved(got, x, y) != waits {
+				t.Errorf("%s: a move behind its frame sent %q within its wait, want it to wait %v", what, got, waits)
+			}
+			sent(time.Second)
+		}
+		between := func(what string, r rune, x, y int) {
+			t.Helper()
+			if term.MoveCursor(x, y); sent(0) != "" {
+				t.Errorf("%s: a move ahead of the next frame did not wait for it", what)
+			}
+			frame(r)
+			if got := sent(0); got == "" || moved(got, x, y) || v.x != x || v.y != y {
+				t.Errorf("%s: the frame did not take the move ahead of it: %q", what, got)
+			}
+			sent(time.Second)
+		}
+		term.SetCursorVisible(true)
+		v.play(t, sent(time.Second))
+		behind("the first", 'a', 1, 0, true)
+		behind("the second", 'b', 2, 1, false)
+		behind("the third", 'c', 0, 1, false)
+
+		frame('d')
+		term.MoveCursor(3, 0)
+		frame('e')
+		v.play(t, sent(0))
+		between("frames with no pause", 'f', 1, 1)
+		behind("the first since", 'g', 2, 0, true)
+		behind("the second since", 'h', 3, 1, false)
+
+		term.MoveCursor(0, 0)
+		frame('i')
+		v.play(t, sent(0))
+		between("a frame that took one", 'j', 2, 1)
 	})
 }
 
