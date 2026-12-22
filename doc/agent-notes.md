@@ -453,6 +453,9 @@ techniques, a bullet each. Delete a note the code has since made impossible.
 - On a shared VM two binaries compare only run in turn: alternate them five
   times, each pinned to one core (`taskset -c 1`), and take the median of the
   medians. One after the other, a 10 % change is noise.
+- A cloud VM may run a pinned binary at two speeds, half again apart, minutes at
+  a time: twenty rounds' medians then swing by 30 % for one build, and the least
+  of them agrees between two copies of it within 4 %.
 - ncurses' `setcchar` clears its target before it reads the characters, so a
   `cchar_t` cannot take its own `chars`: set `ext_color` and the pair bits of
   `attr` by hand, as `setpair` in `native/ncurses.c` does.
@@ -615,6 +618,17 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   An encoder change is proven by mutants of `output.go` under `go test -overlay`
   run against the fuzz's seeds, which alone reach every line of `scroll`,
   `moveCursorTo` and `appendDelta`.
+- An SGR of colors is stored through `room`'s pointer with no bounds check, so a
+  longer one (another form of color, a third color) raises `sgrRoom` first.
+  `TestAnSGRIsStoredWithinTheBuffer` holds each store to the buffer at every
+  capacity left, and `go test -gcflags=all=-d=checkptr` throws at one past the
+  buffer's allocation. A number goes as a `[4]byte`, one move where a port has
+  unaligned ones and bytes where it has none, which a `uint32` there would fault on.
+- An encoder's bytes are set against a tag's by one overlay test run in both
+  checkouts, which hashes what `flush` writes over random frames and what
+  `appendStyle` writes over random pens, in each mode. It reaches what no test
+  here does: `clear` with an RGB color in 16 and in 256 colors, and palette
+  indexes 8 and 15 at `appendColor`'s edges, whose mutants pass the package's tests.
 - Work an encoder does on every frame is measured on `idle` and `sparse`, not only
   `plasma`: three sampled row compares a frame cost `idle` 9 %, and a move pricing
   every form where a forward along the row always wins cost `sparse` 7 %. termbench

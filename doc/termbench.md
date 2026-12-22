@@ -279,3 +279,32 @@ either. Plasma at 120x40 in 256 colors read 1.9 % slower, and over thirty rounds
 its own no change: 114.8 µs, 115.7 and the control's 116.4. Counted by `irbench.sh`
 at 240x66, `flush` runs 0.1 % fewer instructions on sparse sprites and as many, to
 0.1 %, on plasma in both modes, `text` and pal256.
+
+v0.33.1 against v0.33.0, one slower VM of that kind, three builds in turn twenty
+times, pinned, medians of `-runs 7`: v0.33.0, a second copy of it as a control,
+and v0.33.1, which stores an SGR of colors into room kept for it, with no bounds
+check a byte. That VM ran every build at two speeds, half again apart, minutes at
+a time, so a row is the least of its twenty medians, which the control met within
+4 %. No row's bytes moved and no frame allocated. A frame in microseconds:
+
+```
+                     v0.33.0  control  v0.33.1
+plasma 120x40 tc       168.7    169.7    136.0
+plasma 240x66 tc       575.0    566.0    473.7
+plasma 120x40 256      130.2    131.7    120.2
+plasma 240x66 256      428.3    418.0    400.4
+pal256 120x40 256       85.9     85.7     80.7
+pal256 240x66 256      300.2    292.1    282.4
+sparse 120x40 tc        52.2     51.1     46.1
+sparse 240x66 tc       178.6    182.8    169.1
+sparse 240x66 256      188.6    189.2    182.9
+```
+
+`idle` and `text` read no change over thirty rounds of their own. Over sixteen
+rounds `render-eval/encvar.sh` read the encoder alone 17 % faster on plasma in
+truecolor and 5 to 8 % on its 256-color rows, by benchstat on that VM's medians,
+and `text` and a flash the same. Counted by `irbench.sh` at 240x66, `flush` runs
+20.6 % fewer instructions on plasma in truecolor, 4.4 % fewer in 256 colors, 6.8 %
+fewer on pal256, 2.3 % and 1.3 % fewer on sparse sprites, 3.8 % and 0.9 % fewer on
+text restyled word by word, and as many on `text`, a flash, a scrolling log and a
+frame that changed nothing.
