@@ -332,10 +332,11 @@ passes it to `Flush`, which diffs it against the frame flushed before:
   has had one, as a flash or a fill draws many: a row with none costs a compare
   every 16 cells. `Init` asks on a Unix tty other than a console, on the
   alternate screen before the first frame and the clear that wipes the question:
-  a space at the top left, `CSI 1 b` and a cursor report, which puts the cursor
-  at column 3 where the terminal repeated the space, read as such only until
-  DA1's answer after it. tmux and mosh, which keep a screen of their own, answer
-  for themselves.
+  a blank rune past ASCII at the top left (U+2800), `CSI 1 b` and a cursor
+  report, which puts the cursor at column 3 where the terminal repeated it, read
+  as such only until DA1's answer after it. tmux and mosh, which keep a screen of
+  their own, answer for themselves: a tmux before 3.5 repeats ASCII alone, and is
+  sent no repeat.
 - A frame that writes is sent as one synchronized update (DEC mode 2026, 16
   bytes): a terminal that has the mode (Alacritty 0.13 and later, kitty,
   WezTerm, foot, Ghostty) draws the frame whole, never the rows a read cut it

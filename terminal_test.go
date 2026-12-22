@@ -1430,20 +1430,23 @@ func TestTheProbesReportIsReadInItsExchangeAlone(t *testing.T) {
 }
 
 // answeringBackend is a terminal that answers what is asked of it, in order: a
-// cursor report at column 3 where it repeats and at 2 where it does not, DA1's
-// reply, and a status report
+// cursor report at column 3 where it repeated the rune before it and at 2 where
+// it did not, as it does of the runes up to repeats, DA1's reply, and a status report
 type answeringBackend struct {
 	fakeBackend
-	repeats bool
+	repeats rune
 }
 
 func (a *answeringBackend) keySources() KeySource { return KeySourceProtocol }
 
 func (a *answeringBackend) Write(p []byte) error {
 	a.fakeBackend.Write(p)
-	report := map[bool]string{true: "\x1b[1;3R", false: "\x1b[1;2R"}[a.repeats]
+	report := "\x1b[1;2R"
 	a.mu.Lock()
 	for i := range p {
+		if r, _ := utf8.DecodeLastRune(p[:i]); r <= a.repeats && bytes.HasPrefix(p[i:], []byte("\x1b[1b")) {
+			report = "\x1b[1;3R"
+		}
 		for _, qa := range [...][2]string{{"\x1b[6n", report}, {"\x1b[c", "\x1b[?62;22c"}, {"\x1b[5n", "\x1b[0n"}} {
 			if bytes.HasPrefix(p[i:], []byte(qa[0])) {
 				a.chunks = append(a.chunks, qa[1])
@@ -1456,11 +1459,12 @@ func (a *answeringBackend) Write(p []byte) error {
 }
 
 // A terminal whose answer to the REP probe puts the cursor at column 3 repeats:
-// a run of like cells goes to it as CSI n b, and to one that answers column 2
-// cell by cell. The probe goes on the alternate screen, ahead of the clear that
-// wipes it, and its answers reach the program as no event.
+// a run of like cells goes to it as CSI n b, and cell by cell to one that repeats
+// ASCII alone, as tmux before 3.5, or nothing. The probe goes on the alternate
+// screen, ahead of the clear that wipes it, and its answers reach the program as
+// no event.
 func TestTheProbeFindsATerminalThatRepeats(t *testing.T) {
-	for _, repeats := range []bool{true, false} {
+	for repeats, want := range map[rune]string{unicode.MaxRune: "─\x1b[19b", unicode.MaxASCII: strings.Repeat("─", 20), 0: strings.Repeat("─", 20)} {
 		a := &answeringBackend{repeats: repeats}
 		a.cols = 20
 		term := newTerm(a, ColorModeTrueColor)
@@ -1470,17 +1474,16 @@ func TestTheProbeFindsATerminalThatRepeats(t *testing.T) {
 		waitFor(t, "the answers", func() bool { term.mu.Lock(); defer term.mu.Unlock(); return term.pace.state == paceOn })
 		init := a.written()
 		if probe := strings.Index(init, string(csiRepProbe)); probe < strings.Index(init, string(csiAltScreenEnter)) || probe > strings.Index(init, "\x1b[2J") {
-			t.Errorf("repeats %v: the probe is not between the alternate screen and the clear in %q", repeats, init)
+			t.Errorf("repeats to %U: the probe is not between the alternate screen and the clear in %q", repeats, init)
 		}
-		term.Flush(slices.Repeat([]Cell{{Rune: 'x'}}, 20), 20, 1)
-		waitFor(t, "the frame", func() bool { return strings.Contains(a.written()[len(init):], "x") })
-		want := map[bool]string{true: "x\x1b[19b", false: strings.Repeat("x", 20)}[repeats]
+		term.Flush(slices.Repeat([]Cell{{Rune: '─'}}, 20), 20, 1)
+		waitFor(t, "the frame", func() bool { return strings.Contains(a.written()[len(init):], "─") })
 		if got := a.written()[len(init):]; !strings.Contains(got, want) {
-			t.Errorf("repeats %v: drew %q, want %q in it", repeats, got, want)
+			t.Errorf("repeats to %U: drew %q, want %q in it", repeats, got, want)
 		}
 		select {
 		case ev := <-term.input.events():
-			t.Errorf("repeats %v: an answer reached the program as %+v", repeats, ev)
+			t.Errorf("repeats to %U: an answer reached the program as %+v", repeats, ev)
 		case <-time.After(20 * time.Millisecond):
 		}
 		term.Fini()
