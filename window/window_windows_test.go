@@ -27,7 +27,8 @@ var (
 // keyboard is what a test types on w with. hold holds the modifiers named and lets
 // go of any other. down is a key going down at a scan code, the characters queued
 // behind it handled after it, as the window's loop would, and up its coming up.
-// posted is the keys the window has posted since last read.
+// posted is the keys the window has posted since last read. What opening the window
+// brings is handled first: focus given and taken again would end a hold.
 func keyboard(w *Window) (hold func(modifiers ...int), down func(message uint32, vk, scan uintptr, chars ...rune),
 	up func(vk, scan uintptr), posted func() []terminal.Event) {
 	hold = func(modifiers ...int) {
@@ -59,6 +60,17 @@ func keyboard(w *Window) (hold func(modifiers ...int), down func(message uint32,
 			default:
 				return keys
 			}
+		}
+	}
+	for quiet := time.Now(); time.Since(quiet) < 100*time.Millisecond; time.Sleep(time.Millisecond) {
+		var m msg
+		if r, _, _ := procPeekMessageW.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0, 1); r != 0 {
+			procDispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
+			quiet = time.Now()
+		}
+		for len(w.events) > 0 {
+			<-w.events
+			quiet = time.Now()
 		}
 	}
 	return hold, down, up, posted
