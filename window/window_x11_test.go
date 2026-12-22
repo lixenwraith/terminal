@@ -5,7 +5,9 @@ package window
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/binary"
+	"fmt"
 	"image"
 	"math/bits"
 	"os"
@@ -820,35 +822,40 @@ func TestTheTitleSetIsTheWindowsName(t *testing.T) {
 }
 
 // TestTheWindowDrawsWithEachGLLibraryThatLoads: desktop OpenGL takes the context
-// and the shaders GLES 2 takes, so the window draws with GL on a system that has it
-// and no GLES, as a Steam Linux Runtime
+// and the shaders GLES 2 takes, the cells' and the picture's, so the window draws
+// with GL on a system that has it and no GLES, as a Steam Linux Runtime
 func TestTheWindowDrawsWithEachGLLibraryThatLoads(t *testing.T) {
-	xvfb(t)
+	screen(t)
 	all := glLibs
 	t.Cleanup(func() { glLibs, loaded.done = all, false }) // the next test binds the first again
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	cfg := Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 10}
+	frame := newPlayer(cfg).cells
 	for i := range all {
 		glLibs, loaded.done = all[i:i+1], false
 		if load(); loaded.gl == nil {
 			t.Logf("not on this system: %v", loaded.noGL)
 			continue
 		}
-		w, err := openWith(cfg, "gl")
-		if err != nil {
-			t.Errorf("%s: %v", all[i].path, err)
-			continue
+		for _, with := range []string{"cells", "gl"} {
+			w, err := openWith(cfg, with)
+			if err != nil {
+				t.Errorf("%s, %s: %v", all[i].path, with, err)
+				continue
+			}
+			w.Flush(frame, cfg.Cols, cfg.Rows)
+			w.present()
+			holds(t, w, frame, cfg.Cols, cfg.Rows, 0, image.Rectangle{})
+			w.release()
 		}
-		w.Flush(make([]terminal.Cell, cfg.Cols*cfg.Rows), cfg.Cols, cfg.Rows)
-		w.present()
-		w.release()
 	}
 }
 
 // TestTheServerCopiesTheFramesWhereGLRunsOnTheCPUOrNotAtAll: a GL renderer of a
-// GPU's draws, but where the renderer is the CPU's, as Xvfb's llvmpipe, or no GL
-// library loads, the window opens all the same and the X server copies its frames
+// GPU's draws, the cells on a display the run named that has one, but where the
+// renderer is the CPU's, as Xvfb's llvmpipe, or no GL library loads, the window
+// opens all the same and the X server copies its frames
 func TestTheServerCopiesTheFramesWhereGLRunsOnTheCPUOrNotAtAll(t *testing.T) {
 	for renderer, cpu := range map[string]bool{
 		"llvmpipe (LLVM 19.1.1, 256 bits)": true,
@@ -863,7 +870,7 @@ func TestTheServerCopiesTheFramesWhereGLRunsOnTheCPUOrNotAtAll(t *testing.T) {
 			t.Errorf("%q runs on the CPU: %v, want %v", renderer, !cpu, cpu)
 		}
 	}
-	xvfb(t)
+	screen(t)
 	all := glLibs
 	t.Cleanup(func() { glLibs, loaded.done = all, false })
 	runtime.LockOSThread()
@@ -876,8 +883,12 @@ func TestTheServerCopiesTheFramesWhereGLRunsOnTheCPUOrNotAtAll(t *testing.T) {
 		if err := w.open(cfg); err != nil {
 			t.Fatalf("with %d GL libraries to try: %v", len(libs), err)
 		}
-		if _, ok := w.presenter.(*ximage); !ok {
+		d, drawn := w.presenter.(*drawer)
+		if _, ok := w.presenter.(*ximage); !ok && (!drawn || !managed() || software(d.renderer)) {
 			t.Errorf("with %d GL libraries to try, %v, the window shows frames by %T", len(libs), loaded.noGL, w.presenter)
+		}
+		if drawn {
+			t.Logf("%s draws the cells", d.renderer)
 		}
 		w.release()
 	}
@@ -889,7 +900,7 @@ func TestTheServerCopiesTheFramesWhereGLRunsOnTheCPUOrNotAtAll(t *testing.T) {
 // leaves black what a frame a zoom shrank leaves of the window, and follows a new
 // raster
 func TestTheWindowShowsTheRastersPixels(t *testing.T) {
-	xvfb(t)
+	screen(t)
 	for _, with := range presenters {
 		t.Run(with, func(t *testing.T) {
 			runtime.LockOSThread() // a subtest's goroutine is its own, and so is GL's thread
@@ -914,7 +925,7 @@ func TestTheWindowShowsTheRastersPixels(t *testing.T) {
 					scrolled++
 				}
 			}
-			if scrolled != 8 {
+			if scrolled != 8 && with != "cells" { // which draw with no raster
 				t.Errorf("%d frames moved rows, want the 8 that a step moved them in", scrolled)
 			}
 			if with == "gl" { // which filters a zoomed cell the raster draws at the strike's
@@ -930,6 +941,157 @@ func TestTheWindowShowsTheRastersPixels(t *testing.T) {
 			show(26)
 		})
 	}
+}
+
+// TestAGPUDrawsACellAsTheRasterDoes: the probe's cells, every glyph of each face
+// under each color rule and line, a pair among them, and the cursor in each shape
+// over a pair and a glyph, are the raster's pixels at each strike's own cell, at
+// cells between, which scale a glyph, and at twice the largest
+func TestAGPUDrawsACellAsTheRasterDoes(t *testing.T) {
+	screen(t)
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	cfg := Config{Title: "test", Font: atlas.HackFamily(), Cols: 52, Rows: 19, Zoom: glyph.Zoom{Least: 4, Most: 48, Step: 0.5}}
+	w, err := openWith(cfg, "cells")
+	if err != nil {
+		t.Skip(err)
+	}
+	defer w.release()
+	for _, dp := range []float64{24, 22, 16, 13, 12, 9.5, 31, 48} {
+		w.zoom(dp / cmp.Or(w.Cell(), w.own))
+		cols, rows := w.Size()
+		cells, _, lines := glyph.NewProbe(glyph.NewTexture(w.atlas), cols).Cells()
+		for page := 0; page*rows < lines; page++ {
+			frame := cells[page*rows*cols : min((page+1)*rows, lines)*cols]
+			w.SetCursor(terminal.Cursor{})
+			w.Flush(frame, cols, len(frame)/cols)
+			w.present()
+			holds(t, w, frame, cols, len(frame)/cols, page, image.Rectangle{})
+			if page > 0 {
+				continue
+			}
+			for i, shape := range []terminal.CursorShape{terminal.CursorBlock, terminal.CursorUnderline, terminal.CursorBar} {
+				for _, x := range []int{0, 3, cols - 1 - i} { // a pair's left half, another's right, a glyph
+					w.SetCursor(terminal.Cursor{X: x, Y: i, Visible: true, Shape: shape})
+					w.present()
+					holds(t, w, frame, cols, len(frame)/cols, page, image.Rectangle{})
+				}
+			}
+		}
+		if t.Failed() {
+			t.Fatalf("at %v dp, a %dx%d cell of the strike %d high", dp, w.cw, w.ch, w.atlas.Height)
+		}
+	}
+}
+
+// TestTheCellsTakeTheRowsAFrameChanged: a frame's changed rows of cells are
+// uploaded, a row a plane and no other, with the rows the cursor left and came to;
+// a frame that changed nothing uploads and draws nothing
+func TestTheCellsTakeTheRowsAFrameChanged(t *testing.T) {
+	screen(t)
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	cfg := Config{Title: "test", Font: atlas.Hack(), Cols: 8, Rows: 9}
+	w, err := openWith(cfg, "cells")
+	if err != nil {
+		t.Skip(err)
+	}
+	defer w.release()
+	sub, swap := glTexSubImage2D, eglSwapBuffers
+	defer func() { glTexSubImage2D, eglSwapBuffers = sub, swap }()
+	var rows []int32 // the rows of each upload, first and count
+	swaps := 0
+	glTexSubImage2D = func(target uint32, level, x, y, w, h int32, format, kind uint32, pix unsafe.Pointer) {
+		rows = append(rows, y, h)
+		sub(target, level, x, y, w, h, format, kind, pix)
+	}
+	eglSwapBuffers = func(dpy, surface uintptr) uint32 { swaps++; return swap(dpy, surface) }
+	p := newPlayer(cfg)
+	show := func(what string, drawn int, want ...int32) {
+		t.Helper()
+		rows, swaps = rows[:0], 0
+		w.Flush(p.cells, cfg.Cols, cfg.Rows)
+		w.present()
+		if !slices.Equal(rows, want) || swaps != drawn {
+			t.Errorf("%s uploaded rows %v and drew %d times, want %v and %d", what, rows, swaps, want, drawn)
+		}
+		holds(t, w, p.cells, cfg.Cols, cfg.Rows, 0, image.Rectangle{})
+	}
+	w.Flush(p.cells, cfg.Cols, cfg.Rows)
+	w.present()
+	show("a frame that changed nothing", 0)
+	p.paint(p.cells[2*cfg.Cols+3:][:1])
+	show("a cell", 1, 2, 1, 2, 1, 2, 1)
+	p.paint(p.cells[4*cfg.Cols:][:2*cfg.Cols])
+	p.paint(p.cells[8*cfg.Cols:][:1])
+	show("two rows and one apart", 1, 4, 2, 4, 2, 4, 2, 8, 1, 8, 1, 8, 1)
+	w.SetCursor(terminal.Cursor{X: 1, Y: 7, Visible: true})
+	show("the cursor", 1, 7, 1, 7, 1, 7, 1)
+	w.SetCursor(terminal.Cursor{X: 1, Y: 1, Visible: true})
+	show("the cursor moved", 1, 1, 1, 1, 1, 1, 1, 7, 1, 7, 1, 7, 1)
+	p.step(4)
+	show("rows moved up by one", 1, 0, 9, 0, 9, 0, 9)
+}
+
+// TestAResizeAndALostContextLeaveTheCellsWhole: the frame held is drawn in a window
+// of another size and a frame of another grid after it, and a context that is gone
+// is made again with all it held, the frame that found it gone drawn in it
+func TestAResizeAndALostContextLeaveTheCellsWhole(t *testing.T) {
+	screen(t)
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	lib, err := purego.Dlopen(libX11, purego.RTLD_NOW|purego.RTLD_GLOBAL)
+	if err != nil {
+		t.Skip(err)
+	}
+	var xResizeWindow func(dpy, win uintptr, w, h uint32) int32
+	purego.RegisterLibFunc(&xResizeWindow, lib, "XResizeWindow")
+	cfg := Config{Title: "test", Font: atlas.HackFamily(), Cols: 30, Rows: 12}
+	w, err := openWith(cfg, "cells")
+	if err != nil {
+		t.Skip(err)
+	}
+	defer w.release()
+	cells, cols, _ := glyph.NewProbe(glyph.NewTexture(w.atlas), cfg.Cols).Cells()
+	show := func(k, cols, rows int) {
+		t.Helper()
+		w.Flush(cells[k*cols:], cols, rows)
+		w.present()
+		holds(t, w, cells[k*cols:][:cols*rows], cols, rows, k, image.Rectangle{})
+	}
+	show(0, cols, cfg.Rows)
+	// A manager sizes the window by whole cells, with no margin around them
+	width, height := w.winW, w.winH
+	xResizeWindow(w.dpy, w.win, uint32(width+5*w.cw+7), uint32(height-2*w.ch-5))
+	for until := time.Now().Add(time.Second); w.winW == width && time.Now().Before(until); time.Sleep(time.Millisecond) {
+		xSync(w.dpy, 0)
+		w.pump()
+	}
+	if w.winW == width || w.winH == height {
+		t.Fatalf("the window stayed %dx%d", w.winW, w.winH)
+	}
+	holds(t, w, cells[:cols*cfg.Rows], cols, cfg.Rows, 0, image.Rectangle{})
+	show(1, cols, cfg.Rows-2)
+	show(2, cols, cfg.Rows-2)
+
+	g, swap, failed := context(w.presenter), eglSwapBuffers, 0
+	defer func() { eglSwapBuffers = swap }()
+	eglSwapBuffers = func(dpy, surface uintptr) uint32 {
+		ok := swap(dpy, surface)
+		if ok == 0 {
+			failed++
+		}
+		return ok
+	}
+	eglMakeCurrent(g.display, 0, 0, 0)
+	eglDestroyContext(g.display, g.context)
+	show(3, cols, cfg.Rows-2)
+	show(4, cols, cfg.Rows-2)
+	if failed != 1 {
+		t.Errorf("%d swaps failed, want the one that found the context gone", failed)
+	}
+	w.zoom(0.5)
+	show(0, cols, cfg.Rows-2)
 }
 
 // TestRowsMovedFromUnderAnotherWindowAreDrawn: rows the X server moves from where
@@ -979,7 +1141,7 @@ func shown(t *testing.T, w *Window) (rgb []byte) {
 	var xDestroyImage func(img *xImage) int32
 	purego.RegisterLibFunc(&xGetImage, lib, "XGetImage")
 	purego.RegisterLibFunc(&xDestroyImage, lib, "XDestroyImage")
-	if _, ok := w.presenter.(*gpu); ok {
+	if context(w.presenter) != nil {
 		glFinish()
 		xSync(w.dpy, 0)
 	}
@@ -1005,25 +1167,38 @@ func shown(t *testing.T, w *Window) (rgb []byte) {
 }
 
 // holds compares what the window shows, but for what over covers, with what an RGBA
-// raster draws of frame at the window's cell, centered, and black around it
+// raster draws of frame at the window's cell under the window's cursor, centered,
+// and black around it. A GPU's swap reaches a desktop's server when its compositor
+// takes it, so a display the run named is read until it holds the frame.
 func holds(t *testing.T, w *Window, frame []terminal.Cell, cols, rows, k int, over image.Rectangle) {
 	t.Helper()
 	ref := glyph.NewRaster(w.atlas)
 	ref.SetCell(w.cw, w.ch)
+	ref.SetCursor(w.cursor)
 	ref.Flush(frame, cols, rows)
 	pw, ph := ref.Bounds()
 	fx, fy := (w.winW-pw)/2, (w.winH-ph)/2
-	got := shown(t, w)
-	for y := range w.winH {
-		for x := range w.winW {
-			want := []byte{0, 0, 0}
-			if x >= fx && x < fx+pw && y >= fy && y < fy+ph {
-				want = ref.Pix()[((y-fy)*pw+x-fx)*4:][:3]
-			}
-			if at := (y*w.winW + x) * 3; !bytes.Equal(got[at:at+3], want) && !image.Pt(x, y).In(over) {
-				t.Fatalf("frame %d: pixel %d,%d is %v, want %v", k, x, y, got[at:at+3], want)
+	differs := func() string {
+		got := shown(t, w)
+		for y := range w.winH {
+			for x := range w.winW {
+				want := []byte{0, 0, 0}
+				if x >= fx && x < fx+pw && y >= fy && y < fy+ph {
+					want = ref.Pix()[((y-fy)*pw+x-fx)*4:][:3]
+				}
+				if at := (y*w.winW + x) * 3; !bytes.Equal(got[at:at+3], want) && !image.Pt(x, y).In(over) {
+					return fmt.Sprintf("frame %d: pixel %d,%d is %v, want %v", k, x, y, got[at:at+3], want)
+				}
 			}
 		}
+		return ""
+	}
+	wrong := differs()
+	for until := time.Now().Add(time.Second); wrong != "" && managed() && time.Now().Before(until); wrong = differs() {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if wrong != "" {
+		t.Fatal(wrong)
 	}
 }
 
@@ -1082,6 +1257,21 @@ func layout(t *testing.T, name ...string) {
 	}
 }
 
+// screen is the display a test that only draws opens its window on: the one the
+// run named, as it is, or else an Xvfb of the test's own
+func screen(t *testing.T) {
+	t.Helper()
+	display := os.Getenv(realDisplay)
+	if display == "" {
+		xvfb(t)
+		return
+	}
+	if err := load(); err != nil {
+		t.Skip(err)
+	}
+	t.Setenv("DISPLAY", display)
+}
+
 // xvfb starts an X server of the test's own, with no window manager, and makes it
 // the display; a machine with none to start, or no Xlib, skips
 func xvfb(t *testing.T) {
@@ -1123,12 +1313,19 @@ func xvfb(t *testing.T) {
 	t.Setenv("HOME", "/nonexistent")
 }
 
-// presenters are what a benchmark or a test shows frames by: GL, whatever its
-// renderer, and the X server's copy
-var presenters = []string{"gl", "ximage"}
+// presenters are what a benchmark or a test shows frames by: GL drawing the cells
+// or the raster's picture, whatever its renderer, and the X server's copy
+var presenters = []string{"cells", "gl", "ximage"}
+
+// realDisplay names the display a run has the tests that only draw open their
+// windows on: a desktop's, whose GL is a GPU's and whose manager places each
+const realDisplay = "WINDOW_TEST_DISPLAY"
+
+// managed reports whether the display is the one the run named
+func managed() bool { return os.Getenv("DISPLAY") == os.Getenv(realDisplay) }
 
 // openWith opens a window that shows its frames by the presenter named, whatever
-// GL's renderer
+// GL's renderer, and waits for a manager to place it on a display the run named
 func openWith(cfg Config, with string) (*Window, error) {
 	w := newWindow(cfg)
 	if err := w.create(cfg); err != nil {
@@ -1145,9 +1342,19 @@ func openWith(cfg Config, with string) (*Window, error) {
 		err = loaded.noGL
 	default:
 		var g *gpu
-		if g, err = newGPU(w.dpy); err == nil {
-			w.presenter = g
-			err = g.attach(w.win)
+		if g, err = newGPU(w.dpy); err != nil {
+			break
+		}
+		w.presenter = g
+		if err = g.attach(w.win); err != nil {
+			break
+		}
+		if with == "gl" {
+			err = g.setup()
+		} else if d, failed := newDrawer(g, cfg.Font); failed == nil {
+			w.presenter = d
+		} else {
+			err = failed
 		}
 	}
 	if err != nil {
@@ -1155,13 +1362,27 @@ func openWith(cfg Config, with string) (*Window, error) {
 		return nil, err
 	}
 	w.recell()
+	if managed() {
+		w.settle(false)
+	}
 	return w, nil
+}
+
+// context is the GL context a presenter draws in, nil for the server's copy
+func context(p presenter) *gpu {
+	switch p := p.(type) {
+	case *gpu:
+		return p
+	case *drawer:
+		return p.gpu
+	}
+	return nil
 }
 
 // benchWindow opens the window a benchmark draws in, showing frames by the
 // presenter named and never waiting on the display's refresh, and how a frame is
 // finished: on the GPU, or held by the server, the copy's own wait. Under a
-// compositor the swap still waits.
+// compositor the swap still waits, which swapWait keeps apart.
 func benchWindow(b *testing.B, cfg Config, with string) (*Window, func()) {
 	if os.Getenv("DISPLAY") == "" {
 		b.Skip("no X display")
@@ -1173,8 +1394,15 @@ func benchWindow(b *testing.B, cfg Config, with string) (*Window, func()) {
 	if err != nil {
 		b.Skip(err)
 	}
-	if g, ok := w.presenter.(*gpu); ok {
+	if g := context(w.presenter); g != nil {
 		eglSwapInterval(g.display, 0)
+		swap := eglSwapBuffers
+		b.Cleanup(func() { eglSwapBuffers = swap })
+		eglSwapBuffers = func(dpy, surface uintptr) uint32 {
+			glFinish()
+			defer func(from time.Time) { swapWait += time.Since(from) }(time.Now())
+			return swap(dpy, surface)
+		}
 		return w, glFinish
 	}
 	return w, func() {}

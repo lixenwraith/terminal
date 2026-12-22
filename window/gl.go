@@ -3,14 +3,19 @@
 package window
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
+	"github.com/lixenwraith/color"
+	"github.com/lixenwraith/terminal"
 	"github.com/lixenwraith/terminal/glyph"
 )
 
@@ -126,6 +131,10 @@ var (
 	glUseProgram              func(program uint32)
 	glGetUniformLocation      func(program uint32, name string) int32
 	glUniform1i               func(location, v int32)
+	glUniform2f               func(location int32, x, y float32)
+	glUniform3f               func(location int32, x, y, z float32)
+	glGetIntegerv             func(pname uint32, out *int32)
+	glActiveTexture           func(unit uint32)
 	glGenTextures             func(n int32, out *uint32)
 	glBindTexture             func(target, texture uint32)
 	glTexParameteri           func(target, pname uint32, param int32)
@@ -161,7 +170,8 @@ const (
 	glUnpackAlignment                             = 0x0CF5
 	glArrayBuffer, glStaticDraw                   = 0x8892, 0x88E4
 	glColorBufferBit, glTriangleStrip             = 0x4000, 0x0005
-	glRenderer                                    = 0x1F01
+	glRenderer, glMaxTextureSize                  = 0x1F01, 0x0D33
+	glAlpha, glTexture0                           = 0x1906, 0x84C0
 )
 
 type symbol struct {
@@ -285,7 +295,9 @@ func bindGL() error {
 			{"glAttachShader", &glAttachShader}, {"glBindAttribLocation", &glBindAttribLocation},
 			{"glLinkProgram", &glLinkProgram}, {"glGetProgramiv", &glGetProgramiv},
 			{"glUseProgram", &glUseProgram}, {"glGetUniformLocation", &glGetUniformLocation},
-			{"glUniform1i", &glUniform1i}, {"glGenTextures", &glGenTextures},
+			{"glUniform1i", &glUniform1i}, {"glUniform2f", &glUniform2f},
+			{"glUniform3f", &glUniform3f}, {"glGetIntegerv", &glGetIntegerv},
+			{"glActiveTexture", &glActiveTexture}, {"glGenTextures", &glGenTextures},
 			{"glBindTexture", &glBindTexture}, {"glTexParameteri", &glTexParameteri},
 			{"glPixelStorei", &glPixelStorei}, {"glTexImage2D", &glTexImage2D},
 			{"glTexSubImage2D", &glTexSubImage2D}, {"glGenBuffers", &glGenBuffers},
@@ -326,10 +338,9 @@ type gpu struct {
 	display, surface, context uintptr
 	config                    uintptr
 	renderer                  string // GL_RENDERER, empty where EGL makes no context current without a surface
-	texture                   uint32
-	texW, texH                int  // the texture's allocated size, 0 before the first frame
-	cw, ch, tw, th            int  // a cell's window pixels and its texels
-	stale                     bool // the cell changed since the last draw
+	texW, texH                int    // the texture's allocated size, 0 before the first frame
+	cw, ch, tw, th            int    // a cell's window pixels and its texels
+	stale                     bool   // the cell changed since the last draw
 }
 
 // The quad covers the viewport; the texture's first row is the frame's top row.
@@ -384,7 +395,8 @@ func newGPU(xdpy uintptr) (*gpu, error) {
 	return g, nil
 }
 
-// attach makes the context that draws to win, current on the calling thread
+// attach makes the context that draws to win, current on the calling thread and
+// holding nothing yet
 func (g *gpu) attach(win uintptr) error {
 	if g.surface = eglCreateWindowSurface(g.display, g.config, win, nil); g.surface == 0 {
 		return eglErr("eglCreateWindowSurface")
@@ -396,18 +408,31 @@ func (g *gpu) attach(win uintptr) error {
 		return eglErr("eglMakeCurrent")
 	}
 	eglSwapInterval(g.display, 1)
-	return g.setup()
+	return nil
 }
 
+// setup has the context draw a frame as a texture
 func (g *gpu) setup() error {
+	program, err := shade(fragmentSource)
+	if err != nil {
+		return err
+	}
+	glUniform1i(glGetUniformLocation(program, "frame\x00"), 0)
+	newTexture(0)
+	return nil
+}
+
+// shade makes the quad and the program that draws it through a fragment shader,
+// and makes them current
+func shade(fragment string) (uint32, error) {
 	program := glCreateProgram()
 	for _, s := range []struct {
 		kind uint32
 		src  string
-	}{{glVertexShader, vertexSource}, {glFragmentShader, fragmentSource}} {
+	}{{glVertexShader, vertexSource}, {glFragmentShader, fragment}} {
 		shader, err := compile(s.kind, s.src)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		glAttachShader(program, shader)
 	}
@@ -415,10 +440,9 @@ func (g *gpu) setup() error {
 	glLinkProgram(program)
 	var ok int32
 	if glGetProgramiv(program, glLinkStatus, &ok); ok == 0 {
-		return errors.New("window: the frame shader does not link")
+		return 0, errors.New("window: the frame shader does not link")
 	}
 	glUseProgram(program)
-	glUniform1i(glGetUniformLocation(program, "frame\x00"), 0)
 
 	var vbo uint32
 	glGenBuffers(1, &vbo)
@@ -426,16 +450,22 @@ func (g *gpu) setup() error {
 	glBufferData(glArrayBuffer, len(quad)*4, quad, glStaticDraw)
 	glVertexAttribPointer(0, 2, glFloat, 0, 0, 0)
 	glEnableVertexAttribArray(0)
+	glPixelStorei(glUnpackAlignment, 1)
+	glClearColor(0, 0, 0, 1)
+	return program, nil
+}
 
-	glGenTextures(1, &g.texture)
-	glBindTexture(glTexture2D, g.texture)
+// newTexture makes a texture whose texels are read as they are, the one a unit
+// draws from and the one an upload with that unit active goes to
+func newTexture(unit uint32) {
+	var texture uint32
+	glGenTextures(1, &texture)
+	glActiveTexture(glTexture0 + unit)
+	glBindTexture(glTexture2D, texture)
 	for _, p := range [][2]uint32{{glTextureMinFilter, glNearest}, {glTextureMag, glNearest},
 		{glTextureWrapS, glClampToEdge}, {glTextureWrapT, glClampToEdge}} {
 		glTexParameteri(glTexture2D, p[0], int32(p[1]))
 	}
-	glPixelStorei(glUnpackAlignment, 1)
-	glClearColor(0, 0, 0, 1)
-	return nil
 }
 
 func compile(kind uint32, src string) (uint32, error) {
@@ -490,47 +520,47 @@ func (g *gpu) upload(r *glyph.Raster) bool {
 	return moved.By != 0 || len(drawn) > 0
 }
 
-// cell has the raster draw RGBA at the strike's own cell, tw by th texels, and
-// sets the window pixels such a cell is drawn over: a whole multiple keeps each
-// texel a block of whole pixels, and any other is filtered
-func (g *gpu) cell(r *glyph.Raster, cw, ch, tw, th int) {
-	r.SetCell(tw, th)
-	r.SetBGRA(false)
-	g.cw, g.ch, g.tw, g.th, g.stale = cw, ch, tw, th, true
+// cell has the raster draw RGBA at the strike's own cell and sets the window pixels
+// such a cell is drawn over: a whole multiple keeps each texel a block of whole
+// pixels, and any other is filtered
+func (g *gpu) cell(w *Window) {
+	tw, th := w.atlas.Width, w.atlas.Height
+	w.raster.SetCell(tw, th)
+	w.raster.SetBGRA(false)
+	g.cw, g.ch, g.tw, g.th, g.stale = w.cw, w.ch, tw, th, true
 	filter := int32(glLinear)
-	if cw%tw == 0 && ch%th == 0 {
+	if g.cw%tw == 0 && g.ch%th == 0 {
 		filter = glNearest
 	}
 	glTexParameteri(glTexture2D, glTextureMinFilter, filter)
 	glTexParameteri(glTexture2D, glTextureMag, filter)
 }
 
-// show takes what the raster's last frame changed into the texture, and draws it
-// where that took any or the cell changed
-func (g *gpu) show(r *glyph.Raster, winW, winH int) {
-	if g.upload(r) || g.stale {
-		g.draw(r, winW, winH)
+// show has the raster draw the newest frame posted, takes what that changed into
+// the texture, and draws it where that took any or the cell changed
+func (g *gpu) show(w *Window) {
+	w.rasterize()
+	if g.upload(w.raster) || g.stale {
+		g.draw(w)
 	}
 }
 
 // draw clears the window and draws the texture at its cell's size, centered
-func (g *gpu) draw(_ *glyph.Raster, winW, winH int) {
+func (g *gpu) draw(w *Window) {
 	g.stale = false
-	glViewport(0, 0, int32(winW), int32(winH))
+	glViewport(0, 0, int32(w.winW), int32(w.winH))
 	glClear(glColorBufferBit)
 	if g.texW > 0 {
-		w, h := g.texW/g.tw*g.cw, g.texH/g.th*g.ch
-		x, y := (winW-w)/2, (winH-h)/2
-		glViewport(int32(x), int32(winH-y-h), int32(w), int32(h))
+		fw, fh := g.texW/g.tw*g.cw, g.texH/g.th*g.ch
+		x, y := (w.winW-fw)/2, (w.winH-fh)/2
+		glViewport(int32(x), int32(w.winH-y-fh), int32(fw), int32(fh))
 		glDrawArrays(glTriangleStrip, 0, 4)
 	}
 	eglSwapBuffers(g.display, g.surface)
 }
 
-func (g *gpu) release() {
-	if g.display == 0 {
-		return
-	}
+// detach lets go of the context and the window's surface, and all they held
+func (g *gpu) detach() {
 	eglMakeCurrent(g.display, 0, 0, 0)
 	if g.context != 0 {
 		eglDestroyContext(g.display, g.context)
@@ -538,10 +568,334 @@ func (g *gpu) release() {
 	if g.surface != 0 {
 		eglDestroySurface(g.display, g.surface)
 	}
+	g.context, g.surface = 0, 0
+}
+
+func (g *gpu) release() {
+	if g.display == 0 {
+		return
+	}
+	g.detach()
 	eglTerminate(g.display)
 	g.display = 0
 }
 
 func eglErr(call string) error {
 	return fmt.Errorf("window: %s failed, EGL error 0x%x", call, eglGetError())
+}
+
+// drawer draws a frame's cells on a GPU, where gpu shows a picture of them drawn on
+// the CPU: one quad over the frame, each pixel finding its cell in three textures,
+// a texel a cell, and its glyph in the strike's mask, as web/page.js draws a page.
+// A frame takes the rows of texels it changed.
+type drawer struct {
+	*gpu
+	strikes    map[*glyph.Atlas]*glyph.Texture // each strike of the font as its mask
+	tex        *glyph.Texture                  // the one the GPU holds, nil for none yet
+	frames     *terminal.Frames                // what a frame changed, in records of tex's slots
+	planes     [texMask][]byte                 // the frame held, a cell four bytes in each
+	cols, rows int                             // its size
+	whole      bool                            // the planes' textures are not of that size
+	limit      int32                           // the pixels a side a texture holds
+	at         [uniforms]int32                 // where the shader's uniforms are
+}
+
+// The textures by their unit. A cell's foreground and background are a record's of
+// terminal.CellFrame: B, G, R and a byte of its attributes. Its slot is the mask's
+// and 1, in three bytes, 0 for none. The mask's slots lie below each other in
+// columns, and the lines, a cell each, are at the window's cell.
+const (
+	texFore = iota
+	texBack
+	texSlot
+	texMask
+	texLines
+	textures
+)
+
+const (
+	uGrid = iota
+	uCell
+	uStrike
+	uSheet
+	uniforms
+)
+
+var (
+	samplerNames = [textures]string{"fore\x00", "back\x00", "slots\x00", "mask\x00", "lines\x00"}
+	uniformNames = [uniforms]string{"grid\x00", "cell\x00", "strike\x00", "sheet\x00"}
+)
+
+// The kinds of line in the lines' texture, in the order of a strike's first slots:
+// an underline by its shape, a strikethrough, the cursor's underline and its bar
+const lineCursor, lineKinds = 5, 7
+
+// A pixel is the window's, counted from the frame's corner, so no cell is scaled
+// but its glyph. Every number is whole and under 1<<24, exact in the floats of 32
+// bits GLES is asked for, a texel's among them, and a division is taken a half
+// past a whole one, so no rounding of a GPU's moves it: the pixels are
+// glyph.Raster's. A GPU with no such float fails the compile.
+const cellSource = `#ifdef GL_ES
+precision highp float;
+precision highp sampler2D;
+#endif
+varying vec2 uv;
+uniform sampler2D fore, back, slots, mask, lines;
+uniform vec2 grid, cell, strike;
+uniform vec3 sheet;
+
+// How much of pixel at, of a box wide by a cell high, a slot's glyph covers, in
+// 64ths: the raster's cover, the strike's pixels stretched over the box.
+float level(float slot, vec2 at, float wide) {
+	float column = floor((slot + 0.5) / sheet.z);
+	vec2 corner = vec2(column, slot - column * sheet.z) * strike;
+	vec2 box = vec2(wide, cell.y), from = at * strike, to = from + strike;
+	float sum = 0.0, sy = floor((from.y + 0.5) / box.y);
+	for (int j = 0; j < 2; j++) {
+		float tall = min(to.y, (sy + 1.0) * box.y) - max(from.y, sy * box.y);
+		if (tall <= 0.0) break;
+		float sx = floor((from.x + 0.5) / box.x);
+		for (int i = 0; i < 33; i++) {
+			float span = min(to.x, (sx + 1.0) * box.x) - max(from.x, sx * box.x);
+			if (span <= 0.0) break;
+			sum += tall * span * texture2D(mask, (corner + vec2(sx, sy) + 0.5) / sheet.xy).a;
+			sx += 1.0;
+		}
+		sy += 1.0;
+	}
+	float area = strike.x * strike.y;
+	return floor((sum * 64.0 + floor(area / 2.0) + 0.5) / area);
+}
+
+float flag(float bits, float bit) { return mod(floor(bits / bit), 2.0); }
+
+float lined(float kind, vec2 at) {
+	return texture2D(lines, (vec2(kind * cell.x, 0.0) + at + 0.5) / vec2(7.0 * cell.x, cell.y)).a;
+}
+
+void main() {
+	vec2 at = floor(uv * grid * cell);
+	vec2 c = floor((at + 0.5) / cell);
+	at -= c * cell;
+	vec2 its = (c + 0.5) / grid;
+	vec4 f = floor(texture2D(fore, its) * 255.0 + 0.5), b = floor(texture2D(back, its) * 255.0 + 0.5);
+	float slot = dot(floor(texture2D(slots, its).rgb * 255.0 + 0.5), vec3(1.0, 256.0, 65536.0)) - 1.0;
+	float side = mod(floor(b.a / 32.0), 4.0); // 1 for a pair's left half, 2 for its right
+	float m = 0.0, line = 0.0;
+	if (slot >= 0.0) {
+		if (side > 0.0) m = level(slot, vec2(at.x + (side - 1.0) * cell.x, at.y), 2.0 * cell.x);
+		else m = level(slot, at, cell.x);
+	}
+	if (flag(f.a, 8.0) > 0.0) line += lined(mod(floor(b.a / 8.0), 4.0), at);
+	if (flag(b.a, 4.0) > 0.0) line += lined(4.0, at);
+	if (flag(f.a, 64.0) > 0.0) line += lined(5.0, at);
+	if (flag(f.a, 128.0) > 0.0) line += lined(6.0, at);
+	vec3 rgb = floor(((64.0 - m) * b.bgr + m * f.bgr + 32.5) / 64.0);
+	if (line > 0.0) rgb = f.bgr;
+	gl_FragColor = vec4(rgb / 255.0, 1.0);
+}` + "\x00"
+
+// newDrawer draws cells in g's context, attached, where its shader compiles and one
+// texture holds each strike of the font, its slots few enough to count in a float
+func newDrawer(g *gpu, font *glyph.Font) (*drawer, error) {
+	d := &drawer{gpu: g, strikes: map[*glyph.Atlas]*glyph.Texture{}, frames: terminal.NewFrames(nil)}
+	glGetIntegerv(glMaxTextureSize, &d.limit)
+	for _, a := range font.Strikes() {
+		tex := glyph.NewTexture(a)
+		if n := slots(tex); n >= 1<<22 || sheet(n, a.Width, a.Height, int(d.limit)) == 0 {
+			return nil, fmt.Errorf("window: no texture of the GPU's, %d pixels a side, holds the font's %dx%d strike",
+				d.limit, a.Width, a.Height)
+		}
+		d.strikes[a] = tex
+	}
+	return d, d.build()
+}
+
+// build makes the shader and the textures in a context that holds neither
+func (d *drawer) build() error {
+	program, err := shade(cellSource)
+	if err != nil {
+		return err
+	}
+	for unit, name := range samplerNames {
+		glUniform1i(glGetUniformLocation(program, name), int32(unit))
+		newTexture(uint32(unit))
+	}
+	for i, name := range uniformNames {
+		d.at[i] = glGetUniformLocation(program, name)
+	}
+	d.tex, d.whole = nil, true
+	return nil
+}
+
+// slots is how many slots a texture's mask has
+func slots(tex *glyph.Texture) int { return int(binary.LittleEndian.Uint32(tex.Bytes()[8:])) }
+
+// sheet is how many of a mask's n slots, a strike's cell each, lie in a column of
+// its texture, as near a square as limit pixels a side let it be: 0 where no such
+// texture has room for them
+func sheet(n, tw, th, limit int) int {
+	per := min(max(int(math.Ceil(math.Sqrt(float64(n*tw)/float64(th)))), 1), limit/th)
+	if per == 0 || (n+per-1)/per*tw > limit {
+		return 0
+	}
+	return per
+}
+
+// cell takes the mask of the window's strike where the GPU holds another, each
+// column of slots as the texture's bytes have it, and the lines at the window's
+// cell, to which the shader scales a glyph and no line
+func (d *drawer) cell(w *Window) {
+	a := w.atlas
+	if tex := d.strikes[a]; tex != d.tex {
+		d.tex = tex
+		d.frames.SetEncoder(tex.Frame)
+		mask, n, size := tex.Bytes()[12:], slots(tex), a.Width*a.Height
+		per := sheet(n, a.Width, a.Height, int(d.limit))
+		columns := (n + per - 1) / per
+		glActiveTexture(glTexture0 + texMask)
+		glTexImage2D(glTexture2D, 0, glAlpha, int32(columns*a.Width), int32(per*a.Height), 0, glAlpha, glUnsignedByte, nil)
+		for k := range columns {
+			glTexSubImage2D(glTexture2D, 0, int32(k*a.Width), 0, int32(a.Width), int32(min(per, n-k*per)*a.Height),
+				glAlpha, glUnsignedByte, unsafe.Pointer(&mask[k*per*size]))
+		}
+		glUniform2f(d.at[uStrike], float32(a.Width), float32(a.Height))
+		glUniform3f(d.at[uSheet], float32(columns*a.Width), float32(per*a.Height), float32(per))
+	}
+	d.cw, d.ch, d.stale = w.cw, w.ch, true
+	lines := lineMask(a, d.cw, d.ch)
+	glActiveTexture(glTexture0 + texLines)
+	glTexImage2D(glTexture2D, 0, glAlpha, int32(lineKinds*d.cw), int32(d.ch), 0, glAlpha, glUnsignedByte, unsafe.Pointer(&lines[0]))
+	glUniform2f(d.at[uCell], float32(d.cw), float32(d.ch))
+}
+
+// lineMask is each kind of line in a cell of cw by ch pixels, 255 where it is set:
+// glyph.Raster's own picture of them, which has a line on the cell's whole pixels
+// at any size
+func lineMask(a *glyph.Atlas, cw, ch int) []byte {
+	r := glyph.NewRaster(a)
+	r.SetCell(cw, ch)
+	row := make([]terminal.Cell, lineKinds)
+	for i := range row {
+		row[i] = terminal.Cell{Rune: ' ', Fg: color.RGB{R: 0xff}}
+	}
+	for i, line := range [...]terminal.Attr{terminal.AttrUnderline, terminal.AttrUnderlineDouble,
+		terminal.AttrUnderlineCurly, terminal.AttrUnderlineDotted, terminal.AttrStrikethrough} {
+		row[i].Attrs = line
+	}
+	mask := make([]byte, lineKinds*cw*ch)
+	for i, shape := range [...]terminal.CursorShape{terminal.CursorUnderline, terminal.CursorBar} {
+		r.SetCursor(terminal.Cursor{X: lineCursor + i, Visible: true, Shape: shape})
+		r.Flush(row, lineKinds, 1)
+		for p, pix := 0, r.Pix(); p < len(mask); p++ {
+			mask[p] |= pix[4*p]
+		}
+	}
+	return mask
+}
+
+// show takes the newest frame posted into the cells' textures, the rows its cells
+// or the cursor over them changed, and draws where that took any or the cell
+// changed
+func (d *drawer) show(w *Window) {
+	w.mu.Lock()
+	d.frames.Flush(w.frame, w.frameW, w.frameH)
+	if w.sync {
+		d.frames.Sync()
+	}
+	d.frames.SetCursor(w.cursor)
+	w.posted, w.sync = time.Time{}, false
+	w.mu.Unlock()
+	if d.take(d.frames.Take()) || d.stale {
+		d.draw(w)
+	}
+}
+
+// take brings the planes to a frame's records, which come in the cells' order,
+// and uploads each run of rows they changed; false for a frame that changed none
+func (d *drawer) take(frame []byte) bool {
+	if frame == nil {
+		return false
+	}
+	le := binary.LittleEndian
+	cols, rows := int(le.Uint32(frame)), int(le.Uint32(frame[4:]))
+	if cols != d.cols || rows != d.rows {
+		d.cols, d.rows, d.whole = cols, rows, true
+		for p := range d.planes {
+			d.planes[p] = make([]byte, 4*cols*rows)
+		}
+	}
+	first, last, end := 0, 0, 0 // the run of rows being taken, and the cell past its last row
+	for rec := frame[12:]; len(rec) >= 16; rec = rec[16:] {
+		i := int(le.Uint32(rec))
+		if i >= end {
+			y := i / cols
+			if y > last && !d.whole { // a row left as it was ends the run
+				d.upload(first, last)
+				first = y
+			}
+			last, end = y+1, (y+1)*cols
+		}
+		copy(d.planes[texFore][4*i:], rec[8:12])
+		copy(d.planes[texBack][4*i:], rec[12:16])
+		le.PutUint32(d.planes[texSlot][4*i:], le.Uint32(rec[4:])+1)
+	}
+	if d.whole {
+		first, last = 0, rows
+	}
+	d.upload(first, last)
+	return true
+}
+
+// upload takes rows of the planes into their textures, made at the frame's size
+// where they are of another
+func (d *drawer) upload(first, last int) {
+	if first == last {
+		return
+	}
+	for unit, pix := range d.planes {
+		glActiveTexture(glTexture0 + uint32(unit))
+		if at := unsafe.Pointer(&pix[4*first*d.cols]); d.whole {
+			glTexImage2D(glTexture2D, 0, glRGBA, int32(d.cols), int32(d.rows), 0, glRGBA, glUnsignedByte, at)
+		} else {
+			glTexSubImage2D(glTexture2D, 0, 0, int32(first), int32(d.cols), int32(last-first), glRGBA, glUnsignedByte, at)
+		}
+	}
+	d.whole = false
+}
+
+// draw draws the frame held, and where the swap fails, as a lost context's does,
+// once more in a context made again
+func (d *drawer) draw(w *Window) {
+	if !d.paint(w) && d.restore(w) {
+		d.paint(w)
+	}
+}
+
+// paint clears the window and draws the frame's cells over it, centered; false
+// where the swap failed
+func (d *drawer) paint(w *Window) bool {
+	d.stale = false
+	glViewport(0, 0, int32(w.winW), int32(w.winH))
+	glClear(glColorBufferBit)
+	if d.cols > 0 && d.rows > 0 {
+		fw, fh := d.cols*d.cw, d.rows*d.ch
+		x, y := (w.winW-fw)/2, (w.winH-fh)/2
+		glViewport(int32(x), int32(w.winH-y-fh), int32(fw), int32(fh))
+		glUniform2f(d.at[uGrid], float32(d.cols), float32(d.rows))
+		glDrawArrays(glTriangleStrip, 0, 4)
+	}
+	return eglSwapBuffers(d.display, d.surface) != 0
+}
+
+// restore makes the context and the window's surface again, with the mask, the
+// lines and the frame the lost ones held; false where none starts
+func (d *drawer) restore(w *Window) bool {
+	d.detach()
+	if d.attach(w.win) != nil || d.build() != nil {
+		return false
+	}
+	d.cell(w)
+	d.upload(0, d.rows)
+	return true
 }
