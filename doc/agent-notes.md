@@ -16,6 +16,11 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   zip. A version the public proxy has fetched never changes there, so a root
   edit after that takes the next version, never a moved tag;
   `proxy.golang.org/cached-only/<module>/@v/<version>.info` says what it holds.
+- The module proxy lists a v0.40.0 of the root and of `window/`, v0.26.0's code
+  under a tag since deleted, which `@latest` and `-u` take: name every version
+  fetched. Go reads a `retract` from the highest version alone, so the one in both
+  `go.mod` files holds from v0.40.1 on, a second pair of tags on v0.33.0's commit.
+  The releases to come pass both numbers by, v0.41.0 after v0.39.
 - The root's hash before its tag exists: `zip.CreateFromVCS` of
   `golang.org/x/mod` at the commit, `dirhash.HashZip` of that zip, and
   `dirhash.Hash1` of the one file `go.mod`. The zip, its `.mod` and an `.info`
