@@ -96,10 +96,11 @@ nothing it sent before can be late to, ends it at once.
 The pace's least answer cannot carry that wait: a terminal at hand answers as late
 as one behind a link while it starts (kitty's first came after 18 to 206 ms, VTE's
 after 26 to 29), over a heavy frame, and while it draws the last. So the round trip
-is told by answers alone to a request with 16 KB at most to take and none ahead of
-it, of a terminal quiet for 100 ms: the least of the last eight, 10 ms until then.
-The most each measure came to, the pace's once eight answers had, in four terminals
-at once, each 1920x1080 drawn by software GL on a shared 4-vCPU VM, in milliseconds:
+is the least of the last eight answers of a terminal that had been quiet for 100 ms,
+each to a request with 16 KB at most to take and none ahead of it; until eight have
+come an ESC waits 10 ms. The most each measure came to, the pace's once eight answers
+had, in four terminals at once, each 1920x1080 drawn by software GL on a shared
+4-vCPU VM, in milliseconds:
 
 ```
                      the pace's least                    the least of eight

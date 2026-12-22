@@ -270,3 +270,12 @@ by `irbench.sh` at 240x66, `flush` runs 0.47 % fewer instructions on plasma in
 truecolor, 0.45 % fewer in 256 colors, 0.06 % more on `text`, 0.2 % more on
 pal256, and on render-eval's workloads 0.6 % fewer on sparse sprites and 2.8 %
 fewer on text restyled word by word.
+
+v0.30.0 against v0.29.0, one VM of that kind, three builds in turn twelve times,
+pinned, medians of `-runs 7`; benchstat's n=12: v0.29.0, a second copy of it as a
+control, and v0.30.0, whose Terminal keeps the cursor each frame ends at. No row's
+bytes moved, no frame allocated, and nineteen of the twenty rows found no change in
+either. Plasma at 120x40 in 256 colors read 1.9 % slower, and over thirty rounds of
+its own no change: 114.8 µs, 115.7 and the control's 116.4. Counted by `irbench.sh`
+at 240x66, `flush` runs 0.1 % fewer instructions on sparse sprites and as many, to
+0.1 %, on plasma in both modes, `text` and pal256.
