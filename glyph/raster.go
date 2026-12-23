@@ -18,6 +18,8 @@ type Raster struct {
 	cols, rows int
 	pix        []byte           // RGBA, cols*cw by rows*ch
 	prev       []terminal.Cell  // the frame drawn, so an unchanged cell is skipped
+	under      []uint32         // its underlines' colors, as underlines has them
+	next       []uint32         // the frame's being drawn, until it draws
 	diff       []uint64         // the cells a frame changes from prev
 	moved      Scroll           // the rows the last Flush moved
 	drawn      []Rows           // the runs of rows it drew then, in room for as many as a frame can have
@@ -28,6 +30,8 @@ type Raster struct {
 	pair       int32            // the same for U+FFFD across a pair
 	fallback   [4][]Face        // the faces asked for a rune no strike holds, by a cell's bold and twice its italic
 	runes      [1]rune          // what a face is asked for, here so that no call allocates
+	clusters   map[rune]cluster // by the number a cell holds
+	renamed    map[rune]bool    // those named since the last Flush
 	glyph      []byte           // the glyph being scaled, at the strike's size, a byte a pixel in shades
 	row        []int            // a row of what it covers, scaled
 	lines      [lineKinds][]bar // each line in the cell, nil until drawn
@@ -39,6 +43,10 @@ type Raster struct {
 	cursor     terminal.Cursor  // drawn over its cells from the next Flush on
 	over       overlay          // the cursor in the picture
 }
+
+// cluster is the runes a face is asked for in two columns and in one, which has no
+// U+FE0F: it asks for an emoji, two columns wide
+type cluster struct{ two, one []rune }
 
 // overlay is the cursor as a picture has it: over the cells from the first up to
 // the second, none where they are one, as a kind of line or a block
@@ -99,6 +107,17 @@ func (r *Raster) ColorMode() terminal.ColorMode { return terminal.ColorModeTrueC
 // cells it leaves are drawn again with those the frame changes.
 func (r *Raster) SetCursor(c terminal.Cursor) { r.cursor = c }
 
+// SetCluster has n draw runes, "" for none, from the next Flush on, which draws anew the
+// cells that hold it: all of them where one face has them all, else the first alone
+func (r *Raster) SetCluster(n rune, runes string) {
+	if r.clusters == nil {
+		r.clusters, r.renamed = map[rune]cluster{}, map[rune]bool{}
+	}
+	two := []rune(runes)
+	r.clusters[n] = cluster{two, slices.DeleteFunc(slices.Clone(two), func(r rune) bool { return r == '\ufe0f' })}
+	r.renamed[n] = true
+}
+
 // Sync forgets the frame drawn, so the next one is drawn whole
 func (r *Raster) Sync() { r.prev = r.prev[:0] }
 
@@ -109,9 +128,71 @@ func (r *Raster) Pix() []byte { return r.pix }
 // Bounds is the framebuffer size in pixels
 func (r *Raster) Bounds() (width, height int) { return r.cols * r.cw, r.rows * r.ch }
 
-// Flush draws a frame of width by height cells, row-major; a frame short of its
-// own size is dropped, as a terminal drops one
+// underlines is the pixel each cell's underline is drawn in where it has a color of its
+// own, else 0: empty where every cell's is
+func (r *Raster) underlines(dst []uint32, cells []terminal.Cell, extras [][]terminal.Extra) []uint32 {
+	dst = dst[:0]
+	for y, row := range extras[:min(len(extras), r.rows)] {
+		for x, e := range row[:min(len(row), r.cols)] {
+			if cells[y*r.cols+x].Attrs&terminal.AttrUnderline == 0 {
+				continue
+			}
+			c := e.Under
+			switch e.Kind {
+			case terminal.UnderRGB:
+			case terminal.UnderIndex:
+				c = color.Xterm256(c.R)
+			default:
+				continue
+			}
+			if len(dst) == 0 {
+				dst = slices.Grow(dst, len(cells))[:len(cells)]
+				clear(dst)
+			}
+			if r.bgra {
+				c.R, c.B = c.B, c.R
+			}
+			dst[y*r.cols+x] = pixel(c)
+		}
+	}
+	return dst
+}
+
+// at is cell i's of the colors underlines gives
+func at(colors []uint32, i int) uint32 {
+	if len(colors) == 0 {
+		return 0
+	}
+	return colors[i]
+}
+
+// differ marks in diff the cells to draw: those that differ from the picture's, in their
+// underline's color too, and those of a cluster named since
+func (r *Raster) differ(cells []terminal.Cell) {
+	r.diff = terminal.ChangedCells(r.diff, cells, r.prev)
+	for i := range max(len(r.next), len(r.under)) {
+		if at(r.next, i) != at(r.under, i) {
+			r.diff[i>>6] |= 1 << (i & 63)
+		}
+	}
+	if len(r.renamed) > 0 {
+		for i, c := range cells {
+			if c.Rune >= terminal.ClusterFirst && r.renamed[c.Rune] {
+				r.diff[i>>6] |= 1 << (i & 63)
+			}
+		}
+	}
+}
+
+// Flush is FlushExtras with no plane
 func (r *Raster) Flush(cells []terminal.Cell, width, height int) {
+	r.FlushExtras(cells, nil, width, height)
+}
+
+// FlushExtras draws a frame of width by height cells, row-major, and the underlines in the
+// colors of the plane beside it, which no reverse nor dim changes; a frame short of its own
+// size is dropped, as a terminal drops one
+func (r *Raster) FlushExtras(cells []terminal.Cell, extras [][]terminal.Extra, width, height int) {
 	r.moved, r.drawn = Scroll{}, r.drawn[:0]
 	n := width * height
 	if width < 0 || height < 0 || len(cells) < n {
@@ -125,7 +206,10 @@ func (r *Raster) Flush(cells []terminal.Cell, width, height int) {
 	cells = cells[:n]
 	was, over := r.over, r.overlay(cells)
 	r.over, r.exact = over, r.whole
+	r.next = r.underlines(r.next, cells, extras)
+	defer clear(r.renamed)
 	if len(r.prev) != n {
+		r.under, r.next = r.next, r.under
 		for y := range height {
 			for x := range width {
 				r.draw(cells[y*width:(y+1)*width], x, y)
@@ -136,7 +220,7 @@ func (r *Raster) Flush(cells []terminal.Cell, width, height int) {
 		r.prev = append(r.prev[:0], cells...)
 		return
 	}
-	r.diff = terminal.ChangedCells(r.diff, cells, r.prev)
+	r.differ(cells)
 	i := nextSet(r.diff, 0)
 	if i >= n && over == was {
 		return
@@ -145,13 +229,14 @@ func (r *Raster) Flush(cells []terminal.Cell, width, height int) {
 	// covers it
 	moved := i < n && r.scroll(cells, i/width)
 	if moved {
-		r.diff = terminal.ChangedCells(r.diff, cells, r.prev)
+		r.differ(cells)
 		was.mark(r.diff, -r.moved.By*width, n)
 	}
 	if moved || over != was {
 		was.mark(r.diff, 0, n)
 		over.mark(r.diff, 0, n)
 	}
+	r.under, r.next = r.next, r.under
 	y, end := 0, 0 // the row being drawn, and the cell past it
 	var row []terminal.Cell
 	for w, word := range r.diff {
@@ -305,6 +390,9 @@ func (r *Raster) scroll(cells []terminal.Cell, top int) bool {
 			line := w * r.cw * r.ch * 4
 			copy(r.pix[run.First*line:run.Last*line], r.pix[(run.First+by)*line:])
 			copy(r.prev[run.First*w:run.Last*w], r.prev[(run.First+by)*w:])
+			if len(r.under) > 0 {
+				copy(r.under[run.First*w:run.Last*w], r.under[(run.First+by)*w:])
+			}
 			r.moved = Scroll{run, by}
 			return true
 		}
@@ -362,7 +450,11 @@ func (r *Raster) paint(row []terminal.Cell, x, y int, fg, bg color.RGB) {
 		stamp(pix, mask, &r.mix, r.cw, r.ch, stride, wide)
 	}
 	if attrs&terminal.AttrUnderline != 0 {
-		r.line(pix, stride, int(attrs&terminal.AttrUnderlineShape>>11), fore)
+		under := at(r.under, y*r.cols+x)
+		if under == 0 {
+			under = fore
+		}
+		r.line(pix, stride, int(attrs&terminal.AttrUnderlineShape>>11), under)
 	}
 	if attrs&terminal.AttrStrikethrough != 0 {
 		r.line(pix, stride, lineStrike, fore)
@@ -417,9 +509,26 @@ func (r *Raster) mask(ch rune, attrs terminal.Attr) (mask []byte, wide int) {
 		if style, i, ok := find(&r.faces, ch, attrs); ok {
 			return r.covered(&r.placed[style][i], r.faces[style], i, r.cw), r.cw
 		}
-		return r.asked(ch, attrs, 1), r.cw
+		if ch >= terminal.ClusterFirst {
+			return r.narrow(r.clusters[ch].one, attrs)
+		}
+		r.runes[0] = ch
+		return r.asked(r.runes[:], attrs, 1), r.cw
 	}
-	if mask = r.asked(ch, attrs, 2); mask == nil {
+	r.runes[0] = ch
+	runes := r.runes[:]
+	if ch >= terminal.ClusterFirst {
+		if runes = r.clusters[ch].two; len(runes) == 0 || terminal.RuneWidth(runes[0]) != 2 {
+			return r.narrow(runes, attrs)
+		}
+	}
+	if len(runes) > 1 { // a cluster that is not drawn whole is its first rune
+		mask = r.asked(runes, attrs, 2)
+	}
+	if mask == nil {
+		mask = r.asked(runes[:1], attrs, 2)
+	}
+	if mask == nil {
 		if i, ok := r.atlas.font.index(utf8.RuneError); ok {
 			mask = r.covered(&r.pair, r.atlas, i, 2*r.cw)
 		}
@@ -430,16 +539,37 @@ func (r *Raster) mask(ch rune, attrs terminal.Attr) (mask []byte, wide int) {
 	return mask, 2 * r.cw
 }
 
-// asked is the coverage of so many columns' pixels by the glyph the first face that has
-// ch gives it, at the strike's size and scaled as a strike's is, nil where none has. It
+// narrow is mask for a cluster in one column, or in a pair its first rune fills half of:
+// what a face that has all its runes gives them, else the first's own glyph in the left
+// half. One of no rune, or a wide one in one column, is U+FFFD there.
+func (r *Raster) narrow(runes []rune, attrs terminal.Attr) (mask []byte, wide int) {
+	columns, side, first := 1, attrs&(terminal.AttrWide|terminal.AttrSpacer), utf8.RuneError
+	if side != 0 {
+		columns = 2
+	}
+	if len(runes) > 0 && terminal.RuneWidth(runes[0]) == 1 {
+		if first = terminal.CellRune(runes[0]); len(runes) > 1 {
+			mask = r.asked(runes, attrs, columns)
+		}
+	}
+	switch {
+	case mask == nil && side != terminal.AttrSpacer:
+		return r.mask(first, attrs&^terminal.AttrWide)
+	case mask != nil && side == terminal.AttrSpacer:
+		mask = mask[r.cw:]
+	}
+	return mask, columns * r.cw
+}
+
+// asked is the coverage of so many columns' pixels by what the first face that has runes
+// gives them, at the strike's size and scaled as a strike's is, nil where none has. It
 // lies past the masks until the next is scaled, kept for no later draw. A pixel covered
 // in part needs the levels an exact raster has not mixed, so its colors are mixed again.
-func (r *Raster) asked(ch rune, attrs terminal.Attr, columns int) []byte {
+func (r *Raster) asked(runes []rune, attrs terminal.Attr, columns int) []byte {
 	width, height := columns*r.atlas.Width, r.atlas.Height
 	for _, face := range r.fallback[styled(attrs)] {
-		r.runes[0] = ch
 		r.glyph = slices.Grow(r.glyph[:0], width*height)[:width*height]
-		if !face.Cover(r.glyph, r.runes[:], width, height, r.atlas.baseline()) {
+		if !face.Cover(r.glyph, runes, width, height, r.atlas.baseline()) {
 			continue
 		}
 		for i, share := range r.glyph {

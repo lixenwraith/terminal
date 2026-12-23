@@ -42,11 +42,15 @@ call a raster makes of it.
 
 - `Cover(mask, runes, width, height, baseline)` lays out a cell's runes together, a
   base and its marks, and writes how much of each pixel they cover, a byte a pixel,
-  255 for all of it, over the last glyph, which `mask` still holds. A cell holds one
-  rune today, so `runes` is of one.
+  255 for all of it, over the last glyph, which `mask` still holds. `runes` is a
+  [cluster](../README.md#clusters-links-and-underlines-in-a-color)'s, whole, or of one.
 - The faces are asked in order, those of the cell's own style (`Font.Bold`'s
   `Fallback`) before the regular's, until one draws all the runes. Where none does a
   cell is what it is with no faces: its background, or U+FFFD across a pair.
+- A cluster (`Raster.SetCluster`) is asked for whole where it has more than one rune, in
+  one column less U+FE0F, and where no face has it is its first rune, as a cell draws
+  that alone: from the strike, or from a face. A first rune of one column is so in a
+  pair's left half, the right one blank.
 - A face is asked at the strike's size, two columns wide for a pair, whatever the cell
   a raster draws: its bytes are taken in the raster's 64 shades and scaled as a
   strike's pixels are. `baseline` is the rows above the line the strike's letters stand
@@ -54,8 +58,8 @@ call a raster makes of it.
 - A raster keeps nothing a face drew: every draw of such a cell asks again, each half
   of a pair for itself.
 - A texture holds no face's glyph, nor does a probe: what paints cells from one, a
-  GPU's window or a phone's view, still has U+FFFD across a pair and nothing for a rune
-  no strike holds.
+  GPU's window or a phone's view, still has U+FFFD across a pair, nothing for a rune
+  no strike holds, and a cluster's first rune.
 
 ## The texture
 
@@ -92,6 +96,9 @@ offset  size  field
               the glyph a terminal's cell draws (`terminal.CellGlyph`),
               0xffffffff for background only; its foreground and its
               background as 0xRRGGBB, the top byte of each its attributes
+..      8*u   for each of those cells whose underline has a color of its own,
+              in the same order, two words: its index and that color as
+              0xRRGGBB; u is what the frame's length leaves
 ```
 
 The attributes are `terminal.Attr`'s own bits, its low byte over the foreground
@@ -114,7 +121,8 @@ over the foreground        over the background
 
 A drawer paints the background, then the slot in the foreground, which is the
 glyph in its face already, then the lines over it: the slot of the underline's
-shape, 0 to 3, slot 4, and the cursor's, 5 and 6. A wide rune is two records, a
+shape, 0 to 3, in its own color where the frame gives it one, then in the foreground
+slot 4 and the cursor's, 5 and 6. A wide rune is two records, a
 change to either half sending both, in the slot of U+FFFD, as no strike holds one:
 the left half takes the slot's left half and the right one its right, each column
 twice as wide. A blink is drawn steady here, its bit there for a drawer that would
@@ -139,7 +147,9 @@ at the strike's size is `Probe.Pixels`, the raster's picture of it.
 ## Lines
 
 An underline, a strikethrough and the cursor's lines are drawn in code, on whole
-pixels, and all but the cursor's bar join from cell to cell. In a cell `w` by `h`,
+pixels, and all but the cursor's bar join from cell to cell. An underline of a color of
+its own (`Raster.FlushExtras`) keeps it whatever reverse and dim make of the cell's, and
+the other lines lie over it in the foreground. In a cell `w` by `h`,
 every division whole, a line is `thick = max(1, (h+8)/16)` rows and lies in the
 `under = max(2, h/5)` rows at the cell's foot, `thin = max(1, under/3)`:
 
