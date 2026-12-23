@@ -305,6 +305,15 @@ techniques, a bullet each. Delete a note the code has since made impossible.
 - `BenchmarkRasterFlush` swings by 15 % from run to run on a shared machine:
   compare two builds in turn, pinned (`taskset -c 2`, `-cpu 1`), fifteen runs
   each, and read the minimum.
+- It draws glyphs already scaled. What a first draw costs, which a zoom pays for each
+  glyph in sight, is timed on `cover` alone.
+- A frame of it is counted to the instruction by callgrind over the test binary at two
+  lengths (`-test.benchtime 8x`, then `40x`), the self cost of `glyph`'s and the root's
+  functions summed (`callgrind_annotate --auto=no --threshold=100`), one taken from the
+  other. `--toggle-collect` on `Flush` loses its place as Go moves a stack.
+- A raster's pixels are set against a tag's by one overlay test run in both checkouts,
+  which hashes every glyph of the four faces at some ten cells. It reads `atlas/*.bin`
+  by path, as a test in `glyph` cannot import `atlas`.
 - A sub-benchmark's name is split at each `/`, and so is `-bench`: `-bench
   'Present/.*/cell=18x36'`, not `'Present/.*18x36'`.
 - v0.19.0 against v0.18.2, Xvfb with llvmpipe on two threads, the two builds and

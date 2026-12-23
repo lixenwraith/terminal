@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"unicode/utf8"
 
 	"github.com/lixenwraith/terminal"
@@ -21,9 +22,24 @@ type Font struct {
 	// The face in bold, in italic and in both, nil for none, which a program sets: a
 	// styled cell of a rune one lacks, or at a size it lacks, is drawn regular
 	Bold, Italic, BoldItalic *Font
+	// Fallback draws a rune no strike holds, the first that has it. A program sets it on
+	// the font itself, whose strikes a copy still draws with, before a window, a view or a
+	// raster is made of it; a styled cell asks its own face's, then the regular's.
+	Fallback []Face
 
 	runes   []byte   // a little-endian word a glyph, ascending
 	strikes []*Atlas // smallest first
+}
+
+// Face is a face read at run time, lixenwraith/font's for one. A raster keeps nothing a
+// face drew and asks it at each draw; rasters on different goroutines may ask one at once.
+type Face interface {
+	// Cover lays a cell's runes out together, a base and its marks, and writes over whatever
+	// mask held how much of each pixel they cover, 0 to 255, a byte a pixel in rows of width,
+	// the top one first; a wide rune's width is its two columns. Letters stand on the line
+	// under the first baseline rows, and what would pass the cell is drawn smaller. It reports
+	// whether the face draws them all, mask left as it was where not, and keeps neither slice.
+	Cover(mask []byte, runes []rune, width, height, baseline int) bool
 }
 
 // Atlas is one strike of a Font. A glyph's rows are whole bytes each, the leftmost
@@ -146,7 +162,7 @@ func (f *Font) Cell(density, dp float64) (strike *Atlas, width, height int) {
 	return f.Strike(height), width, height
 }
 
-// Has is whether the font holds a glyph for r, blank or not
+// Has is whether the strikes hold a glyph for r, blank or not
 func (a *Atlas) Has(r rune) bool {
 	_, ok := a.font.index(r)
 	return ok
@@ -186,10 +202,27 @@ func (a *Atlas) faces() (faces [4]*Atlas) {
 	return faces
 }
 
+// fallbacks is the faces a cell asks for a rune no strike holds, by its bold and twice
+// its italic: its own face's and then the regular's
+func (f *Font) fallbacks() (faces [4][]Face) {
+	faces[0] = f.Fallback
+	for i, own := range [...]*Font{f.Bold, f.Italic, f.BoldItalic} {
+		if faces[i+1] = f.Fallback; own != nil {
+			faces[i+1] = slices.Concat(own.Fallback, f.Fallback)
+		}
+	}
+	return faces
+}
+
+// styled is the face a cell asks for: its bold and twice its italic
+func styled(attrs terminal.Attr) int {
+	return int(attrs&terminal.AttrBold | attrs&terminal.AttrItalic>>1)
+}
+
 // find is where the glyph of r is, in the face attrs asks for or, where that has
 // none, in the regular one
 func find(faces *[4]*Atlas, r rune, attrs terminal.Attr) (style, i int, ok bool) {
-	style = int(attrs&terminal.AttrBold | attrs&terminal.AttrItalic>>1)
+	style = styled(attrs)
 	if style != 0 && faces[style] != nil {
 		if i, ok = faces[style].font.index(r); ok {
 			return style, i, true
@@ -197,6 +230,30 @@ func find(faces *[4]*Atlas, r rune, attrs terminal.Attr) (style, i int, ok bool)
 	}
 	i, ok = faces[0].font.index(r)
 	return 0, i, ok
+}
+
+// pixels appends a glyph a byte a pixel, set where it sets one and 0 elsewhere
+func (a *Atlas) pixels(dst, glyph []byte, set byte) []byte {
+	for y := range a.Height {
+		bits := a.bits(glyph, y)
+		for shift := 31; shift > 31-a.Width; shift-- {
+			dst = append(dst, set*byte(bits>>shift&1))
+		}
+	}
+	return dst
+}
+
+// baseline is the rows above the line the strike's letters stand on: down to the foot of
+// its H, or four fifths of the cell where it has none
+func (a *Atlas) baseline() int {
+	if i, ok := a.font.index('H'); ok {
+		for y := a.Height; y > 0; y-- {
+			if a.bits(a.glyph(i), y-1) != 0 {
+				return y
+			}
+		}
+	}
+	return (8*a.Height + 5) / 10
 }
 
 // bits is row y of a glyph as a word, its leftmost column the highest bit
@@ -224,8 +281,8 @@ func (z Zoom) Scale(f *Font, density, dp, by float64) float64 {
 
 // Texture is a strike as a cell drawer takes it: slots of a mask, one byte a pixel,
 // the kinds of line over a cell and then every glyph with a set bit, in each face
-// the strike's font has. A blank glyph has no slot and is painted as
-// background.
+// the strike's font has. A blank glyph has no slot and is painted as background, and
+// none is taken from the font's Fallback.
 type Texture struct {
 	atlas *Atlas
 	faces [4]*Atlas // the strike in each of its font's faces
@@ -263,12 +320,7 @@ func NewTexture(a *Atlas) *Texture {
 			}
 			t.slots[style][i] = int32(n)
 			n++
-			for y := range a.Height {
-				bits := face.bits(glyph, y)
-				for shift := 31; shift > 31-a.Width; shift-- {
-					t.bytes = append(t.bytes, byte(0xff*(bits>>shift&1)))
-				}
-			}
+			t.bytes = face.pixels(t.bytes, glyph, 0xff)
 		}
 	}
 	binary.LittleEndian.PutUint32(t.bytes[8:], uint32(n))

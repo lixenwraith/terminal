@@ -1,9 +1,10 @@
 # glyph
 
 A bitmap font at several cell sizes, its strikes, with a bold and italics or
-without; the software raster that draws a cell grid with one; and what a drawer in
-another runtime (a Java view, a shader) paints from: a strike as one texture, and
-frames encoded for it. Every number below is little-endian.
+without, and faces read at run time for what it lacks; the software raster that
+draws a cell grid with one; and what a drawer in another runtime (a Java view, a
+shader) paints from: a strike as one texture, and frames encoded for it. Every
+number below is little-endian.
 
 ## The font file
 
@@ -31,6 +32,30 @@ A bold, an italic and a bold italic are each a file of its own, which a program
 sets as the regular's `Font.Bold`, `Italic` and `BoldItalic`. Its strikes are at
 the regular's sizes, and it holds the runes it draws otherwise alone: a cell draws
 any other, or one in a face its font has not, as the regular has it.
+
+## A face read at run time
+
+`Font.Fallback` lists the faces that draw what no strike holds, a wide rune or one
+the font lacks: a program opens them from files, with
+[lixenwraith/font](https://github.com/lixenwraith/font), and a `Face` is the one
+call a raster makes of it.
+
+- `Cover(mask, runes, width, height, baseline)` lays out a cell's runes together, a
+  base and its marks, and writes how much of each pixel they cover, a byte a pixel,
+  255 for all of it, over the last glyph, which `mask` still holds. A cell holds one
+  rune today, so `runes` is of one.
+- The faces are asked in order, those of the cell's own style (`Font.Bold`'s
+  `Fallback`) before the regular's, until one draws all the runes. Where none does a
+  cell is what it is with no faces: its background, or U+FFFD across a pair.
+- A face is asked at the strike's size, two columns wide for a pair, whatever the cell
+  a raster draws: its bytes are taken in the raster's 64 shades and scaled as a
+  strike's pixels are. `baseline` is the rows above the line the strike's letters stand
+  on, down to the foot of its H, or four fifths of the cell in a font with none.
+- A raster keeps nothing a face drew: every draw of such a cell asks again, each half
+  of a pair for itself.
+- A texture holds no face's glyph, nor does a probe: what paints cells from one, a
+  GPU's window or a phone's view, still has U+FFFD across a pair and nothing for a rune
+  no strike holds.
 
 ## The texture
 
@@ -90,7 +115,7 @@ over the foreground        over the background
 A drawer paints the background, then the slot in the foreground, which is the
 glyph in its face already, then the lines over it: the slot of the underline's
 shape, 0 to 3, slot 4, and the cursor's, 5 and 6. A wide rune is two records, a
-change to either half sending both, in the slot of U+FFFD, as no face holds one:
+change to either half sending both, in the slot of U+FFFD, as no strike holds one:
 the left half takes the slot's left half and the right one its right, each column
 twice as wide. A blink is drawn steady here, its bit there for a drawer that would
 blink.
@@ -148,11 +173,11 @@ A raster draws a cell at its strike's size; a host with nothing to scale its
 picture, as the Windows window, tells it the cell instead (`Raster.SetCell`),
 and the byte order of a screen that takes B, G, R, A (`Raster.SetBGRA`), so its
 copy converts nothing.
-Each glyph is scaled once to its coverage of the cell, the share of each pixel
+A strike's glyph is scaled once to its coverage of the cell, the share of each pixel
 its set pixels lie over, in 64 shades, and a changed cell is its two colors
 mixed by it: the strike's own size is its pixels, a whole multiple of it exact
 blocks, and a stem keeps one weight wherever it falls. The raster holds one such
-mask a glyph drawn, for the one size it draws.
+mask a strike's glyph drawn, for the one size it draws.
 
 `Raster.Changed` is what the last `Flush` changed, as a host's copy of the picture
 follows it: the rows of cells that moved, then each run of rows drawn. A frame

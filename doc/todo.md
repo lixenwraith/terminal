@@ -357,20 +357,31 @@ focus comes in.
 
 ## A wide rune has no glyph in a window or a view
 
-- Priority: P2
-- Affected files: `glyph/atlas.go` (`Font`, `Texture`), `glyph/raster.go`
-  (`mask`), `window/`, `android/`
+- Priority: P2, after lixenwraith/font has an engine
+- Affected files: `glyph/raster.go` (`asked`), `glyph/atlas.go` (`Texture`),
+  `window/gl.go`, `android/view.go`, `README.md`, `doc/window.md`
 
 Hack holds no wide rune, so a pair draws U+FFFD across its two cells, where a page
-draws the rune from the system's fonts. Closes with fallback faces from fonts read
-at run time, the files a program names or its system's, not a set baked here: a
-rune the face lacks drawn from an outline at the strike's size as a frame first
-brings it, and its slots in a texture made so too.
+draws the rune from the system's fonts. A raster asks the faces of `Font.Fallback`,
+and none reads a file yet: lixenwraith/font's own todo has the engine, and what
+x/image refuses or cannot draw. Owed here:
+
+- What a face covered is kept, once a rune, a size and a style, within a bound, so
+  `Cover` is never on a frame's path twice. Until then a raster asks at each draw.
+- A texture takes a face's glyph, in a slot made as a frame first brings the rune, two
+  for a pair. Until then a GPU's window and a phone's view draw U+FFFD. The shader has
+  to read a texel in the raster's 64 shades, or it is a shade off, and a phone's drawer
+  asks `AtlasChanged` before `Take`, so it would not hold a slot that `Take` made.
+- A glyph in colors, as an emoji's is, is pixels and no mask: a second interface, found
+  by assertion on a `Face`, and no change to `Cover`.
+
+Closes with the first two, and a line of CJK in a GPU's window and in a phone's view the
+raster's pixels; the third is an item of lixenwraith/font's too.
 
 ## A cell holds one rune, no underline color and no link
 
 - Priority: P1
-- Affected files: `terminal.go` (`Cell`), `output.go`
+- Affected files: `terminal.go` (`Cell`), `output.go`, `glyph/raster.go` (`asked`)
 
 A cell an emulator fills holds one rune, so a grapheme cluster (a base and the
 marks `RuneWidth` gives no column) has no cell, and an underline has no color of
