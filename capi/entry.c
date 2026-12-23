@@ -70,6 +70,27 @@ LXT_API int lxt_flush(lxt_terminal *t, const lxt_cell *cells, int cols, int rows
 	return lxtgo_flush(H(t), (lxt_cell *)cells, cols, rows);
 }
 
+LXT_API int lxt_flush_extras(lxt_terminal *t, const lxt_cell *cells, const lxt_extra *extras, int cols, int rows) {
+	CHECK(t);
+	if (cols < 0 || rows < 0 || (cols > 0 && rows > INT_MAX / cols) || (!cells && cols && rows))
+		return LXT_EINVAL;
+	return lxtgo_flush_extras(H(t), (lxt_cell *)cells, (lxt_extra *)extras, cols, rows);
+}
+
+LXT_API int lxt_set_cluster(lxt_terminal *t, uint32_t n, const char *runes, int len) {
+	CHECK(t);
+	if (n < LXT_CLUSTER_FIRST || n - LXT_CLUSTER_FIRST >= LXT_CLUSTER_MOST || len < 0 || (!runes && len))
+		return LXT_EINVAL;
+	return lxtgo_set_cluster(H(t), n, (char *)runes, len);
+}
+
+LXT_API int lxt_set_link(lxt_terminal *t, uint32_t n, const char *uri, int len) {
+	CHECK(t);
+	if (!n || len < 0 || (!uri && len))
+		return LXT_EINVAL;
+	return lxtgo_set_link(H(t), n, (char *)uri, len);
+}
+
 LXT_API int lxt_sync(lxt_terminal *t) { CHECK(t); return lxtgo_sync(H(t)); }
 LXT_API int lxt_clear(lxt_terminal *t, uint32_t rgb) { CHECK(t); return lxtgo_clear(H(t), rgb); }
 LXT_API int lxt_show_cursor(lxt_terminal *t, int visible) { CHECK(t); return lxtgo_show_cursor(H(t), visible != 0); }

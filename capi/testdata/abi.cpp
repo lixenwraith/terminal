@@ -33,6 +33,11 @@ int main() {
 	std::vector<lxt::Cell> cells(4, lxt::Cell{' ', {0, 0, 0}, {0, 0, 0}, 0});
 	EXPECT(t.flush(cells, 2, 2) == LXT_OK);
 	EXPECT(t.flush(cells, 3, 2) == LXT_EINVAL); // more cells than the span holds
+	std::vector<lxt::Extra> extras(4, lxt::Extra{7, {1, 2, 3}, LXT_UNDER_RGB});
+	EXPECT(t.flush_extras(cells, extras, 2, 2) == LXT_OK && t.flush_extras(cells, {}, 2, 2) == LXT_OK);
+	EXPECT(t.flush_extras(cells, std::span(extras).first(3), 2, 2) == LXT_EINVAL);
+	EXPECT(t.set_cluster(LXT_CLUSTER_FIRST, "e\xcc\x81") && !t.set_cluster(LXT_CLUSTER_FIRST, {}) && !t.set_cluster('e', "e"));
+	EXPECT(t.set_link(7, "u:7") && !t.set_link(7, {}) && !t.set_link(0, "u:7"));
 
 	EXPECT(t.set_cursor_shape(LXT_CURSOR_BAR) == LXT_OK && t.set_cursor_shape(LXT_CURSOR_BAR + 1) == LXT_EINVAL);
 	EXPECT(t.set_title("title") == LXT_OK && t.set_title({}) == LXT_OK && t.bell() == LXT_OK);

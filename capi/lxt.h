@@ -11,7 +11,7 @@ extern "C" {
 
 /* The ABI this header describes; lxt_abi() returns the library's */
 #define LXT_ABI_MAJOR 1
-#define LXT_ABI_MINOR 3
+#define LXT_ABI_MINOR 4
 
 #if defined(_WIN32) && defined(LXT_BUILD)
 #define LXT_API __declspec(dllexport)
@@ -28,16 +28,35 @@ extern "C" {
 /* A Terminal: the tty, its screen and its input */
 typedef struct lxt_terminal lxt_terminal;
 
-/* One glyph in one column, or under LXT_ATTR_WIDE a wide rune in this one and the
- * next, an LXT_ATTR_SPACER with no rune; 12 bytes as Go's terminal.Cell. attrs is
- * LXT_ATTR_* bits, and with LXT_ATTR_FG256 or LXT_ATTR_BG256 fg[0] or bg[0] is a
- * palette index */
+/* One glyph in one column, or under LXT_ATTR_WIDE a wide rune or a cluster in this
+ * one and the next, an LXT_ATTR_SPACER with no rune; 12 bytes as Go's terminal.Cell.
+ * attrs is LXT_ATTR_* bits, and with LXT_ATTR_FG256 or LXT_ATTR_BG256 fg[0] or bg[0]
+ * is a palette index */
 typedef struct lxt_cell {
 	uint32_t rune;
 	uint8_t fg[3];
 	uint8_t bg[3];
 	uint16_t attrs;
 } lxt_cell;
+
+/* A cell's rune from LXT_CLUSTER_FIRST on is a cluster's number, one of
+ * LXT_CLUSTER_MOST that lxt_set_cluster names */
+#define LXT_CLUSTER_FIRST 0x110000
+#define LXT_CLUSTER_MOST 0x10000
+
+/* What a cell holds past its 12 bytes, in the plane lxt_flush_extras takes: the link
+ * it is part of, a number lxt_set_link names or 0, and its underline's color as kind
+ * reads it; 8 bytes as Go's terminal.Extra */
+typedef struct lxt_extra {
+	uint32_t link;
+	uint8_t under[3];
+	uint8_t kind;
+} lxt_extra;
+
+/* An extra's kind: the text's color, under as RGB, or under[0] a palette index */
+#define LXT_UNDER_TEXT 0
+#define LXT_UNDER_RGB 1
+#define LXT_UNDER_INDEX 2
 
 /* An event from lxt_poll; which fields hold what follows its type. A key in full
  * (LXT_KEY_REPORT_FULL in report) is named apart from what it types: rune is its
@@ -337,8 +356,10 @@ typedef void (*lxt_resize_fn)(void *ctx, int cols, int rows);
 
 #if defined(__cplusplus)
 static_assert(sizeof(lxt_cell) == 12, "lxt_cell is 12 bytes");
+static_assert(sizeof(lxt_extra) == 8, "lxt_extra is 8 bytes");
 #elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
 _Static_assert(sizeof(lxt_cell) == 12, "lxt_cell is 12 bytes");
+_Static_assert(sizeof(lxt_extra) == 8, "lxt_extra is 8 bytes");
 #endif
 
 /* The library's ABI, major << 16 | minor: a major that differs is no match */
@@ -369,6 +390,21 @@ LXT_API int lxt_color_mode(lxt_terminal *t);
  * the cells are the caller's again once it returns. A frame of another size than
  * the terminal's is dropped. */
 LXT_API int lxt_flush(lxt_terminal *t, const lxt_cell *cells, int cols, int rows);
+
+/* Flush with extras[y*cols + x] beside each cell, or NULL for a frame with none, which
+ * lxt_flush is: after it no underline has a color of its own and no cell a link */
+LXT_API int lxt_flush_extras(lxt_terminal *t, const lxt_cell *cells, const lxt_extra *extras, int cols, int rows);
+
+/* Has a cell whose rune is n draw the len bytes of UTF-8 at runes, one grapheme cluster
+ * less what is past 32 runes and its controls, none for a len of 0, and returns 1 where
+ * n names one now, else 0. The program numbers its clusters and may name a number again:
+ * the next frame draws anew each cell on the screen that holds n. */
+LXT_API int lxt_set_cluster(lxt_terminal *t, uint32_t n, const char *runes, int len);
+
+/* Has an extra whose link is n, any but 0, lead to the len bytes at uri as
+ * lxt_set_cluster names a cluster: none past 2048 bytes, and the 4096 named last are
+ * held. A cell whose link has no name sends none. */
+LXT_API int lxt_set_link(lxt_terminal *t, uint32_t n, const char *uri, int len);
 
 /* The next frame clears the screen and draws every cell */
 LXT_API int lxt_sync(lxt_terminal *t);

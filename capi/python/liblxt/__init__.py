@@ -90,7 +90,8 @@ def _fill(r, bg, fg, attrs):
 class Frame:
     """cols by rows cells, cells[y*cols + x], zeroed in memory of its own or laid
     over buffer's: a bytearray, a numpy array of cell_dtype, anything writable.
-    text and fill draw in the whole of it as a Region's do in its part."""
+    text and fill draw in the whole of it as a Region's do in its part, and leave its
+    extras as they are."""
 
     def __init__(self, cols, rows, buffer=None):
         if cols < 0 or rows < 0:
@@ -103,6 +104,16 @@ class Frame:
             if len(self.cells) < cols * rows:
                 raise ValueError("lxt: the buffer is short of cols by rows cells")
         self._r = ffi.new("lxt_region *", (self.cells, cols, rows, 0, 0, cols, rows))
+        self._extras = None
+
+    @property
+    def extras(self):
+        """What each cell holds past its 12 bytes, extras[y*cols + x]: link, a number
+        set_link names or 0, and its underline's color, under by an UNDER_ kind. They
+        are made at the first use, and flushed with the frame from then on."""
+        if self._extras is None:
+            self._extras = ffi.new("lxt_extra[]", self.cols * self.rows)
+        return self._extras
 
     @property
     def buffer(self):
@@ -236,7 +247,21 @@ class Terminal:
 
     def flush(self, frame):
         """Hands a frame over; it never waits on the terminal, and one of another size than the terminal's is dropped."""
-        _check(lib.lxt_flush(self._h, frame.cells, frame.cols, frame.rows), self._h)
+        extras = ffi.NULL if frame._extras is None else frame._extras
+        _check(lib.lxt_flush_extras(self._h, frame.cells, extras, frame.cols, frame.rows), self._h)
+
+    def set_cluster(self, n, runes):
+        """Has a cell whose rune is n, one of CLUSTER_MOST from CLUSTER_FIRST on, draw
+        runes, one grapheme cluster, none for "", and returns whether n names one now.
+        The next frame draws anew each cell on the screen that holds n."""
+        b = _bytes(runes)
+        return _check(lib.lxt_set_cluster(self._h, n, b, len(b)), self._h) == 1
+
+    def set_link(self, n, uri):
+        """Has an extra whose link is n, any but 0, lead to uri as set_cluster names a
+        cluster: none past 2048 bytes, and the 4096 named last are held."""
+        b = _bytes(uri)
+        return _check(lib.lxt_set_link(self._h, n, b, len(b)), self._h) == 1
 
     def sync(self):
         _check(lib.lxt_sync(self._h), self._h)

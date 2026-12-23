@@ -3,6 +3,7 @@
 #ifndef LXT_HPP
 #define LXT_HPP
 
+#include <algorithm>
 #include <chrono>
 #include <climits>
 #include <cstddef>
@@ -18,6 +19,7 @@
 namespace lxt {
 
 using Cell = lxt_cell;
+using Extra = lxt_extra;
 using Event = lxt_event;
 
 // The text of a paste or an error event
@@ -61,6 +63,17 @@ class Terminal {
 			return LXT_EINVAL;
 		return lxt_flush(t_, cells.data(), cols, rows);
 	}
+	// extras holds one beside each cell, or is empty for a frame with none
+	int flush_extras(std::span<const Cell> cells, std::span<const Extra> extras, int cols, int rows) {
+		if (extras.empty())
+			return flush(cells, cols, rows);
+		if (cols < 0 || rows < 0 || static_cast<std::size_t>(cols) * static_cast<std::size_t>(rows) > std::min(cells.size(), extras.size()))
+			return LXT_EINVAL;
+		return lxt_flush_extras(t_, cells.data(), extras.data(), cols, rows);
+	}
+	// set_cluster and set_link are whether n names one now
+	bool set_cluster(std::uint32_t n, std::string_view runes) { return lxt_set_cluster(t_, n, runes.data(), length(runes)) > 0; }
+	bool set_link(std::uint32_t n, std::string_view uri) { return lxt_set_link(t_, n, uri.data(), length(uri)) > 0; }
 	int sync() { return lxt_sync(t_); }
 	int clear(std::uint32_t rgb) { return lxt_clear(t_, rgb); }
 	int show_cursor(bool visible) { return lxt_show_cursor(t_, visible); }

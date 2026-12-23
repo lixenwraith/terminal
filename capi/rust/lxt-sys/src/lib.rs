@@ -8,7 +8,7 @@ use core::ffi::{c_char, c_int, c_void};
 use core::marker::{PhantomData, PhantomPinned};
 
 pub const LXT_ABI_MAJOR: u32 = 1;
-pub const LXT_ABI_MINOR: u32 = 2;
+pub const LXT_ABI_MINOR: u32 = 4;
 
 pub const LXT_OK: c_int = 0;
 pub const LXT_EFAIL: c_int = -1;
@@ -20,6 +20,13 @@ pub const LXT_FLAG_FOCUSED: u8 = 2;
 pub const LXT_FLAG_TOUCH: u8 = 4;
 
 pub const LXT_KEEP_BG: u32 = 0x10000;
+
+pub const LXT_CLUSTER_FIRST: u32 = 0x110000;
+pub const LXT_CLUSTER_MOST: u32 = 0x10000;
+
+pub const LXT_UNDER_TEXT: u8 = 0;
+pub const LXT_UNDER_RGB: u8 = 1;
+pub const LXT_UNDER_INDEX: u8 = 2;
 
 include!("consts.rs");
 
@@ -37,6 +44,14 @@ pub struct lxt_cell {
     pub fg: [u8; 3],
     pub bg: [u8; 3],
     pub attrs: u16,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct lxt_extra {
+    pub link: u32,
+    pub under: [u8; 3],
+    pub kind: u8,
 }
 
 #[repr(C)]
@@ -90,6 +105,16 @@ extern "C" {
         cols: c_int,
         rows: c_int,
     ) -> c_int;
+    pub fn lxt_flush_extras(
+        t: *mut lxt_terminal,
+        cells: *const lxt_cell,
+        extras: *const lxt_extra,
+        cols: c_int,
+        rows: c_int,
+    ) -> c_int;
+    pub fn lxt_set_cluster(t: *mut lxt_terminal, n: u32, runes: *const c_char, len: c_int)
+        -> c_int;
+    pub fn lxt_set_link(t: *mut lxt_terminal, n: u32, uri: *const c_char, len: c_int) -> c_int;
     pub fn lxt_sync(t: *mut lxt_terminal) -> c_int;
     pub fn lxt_clear(t: *mut lxt_terminal, rgb: u32) -> c_int;
     pub fn lxt_show_cursor(t: *mut lxt_terminal, visible: c_int) -> c_int;
@@ -151,6 +176,11 @@ mod tests {
             ),
             (4, 7, 10)
         );
+        assert_eq!((size_of::<lxt_extra>(), align_of::<lxt_extra>()), (8, 4));
+        assert_eq!(
+            (offset_of!(lxt_extra, under), offset_of!(lxt_extra, kind)),
+            (4, 7)
+        );
         assert_eq!(
             (
                 offset_of!(lxt_event, rune),
@@ -164,6 +194,6 @@ mod tests {
             (offset_of!(lxt_event, text), size_of::<lxt_event>()),
             (text, text + size_of::<usize>())
         );
-        assert_eq!(unsafe { lxt_abi() } >> 16, LXT_ABI_MAJOR);
+        assert_eq!(unsafe { lxt_abi() }, LXT_ABI_MAJOR << 16 | LXT_ABI_MINOR);
     }
 }

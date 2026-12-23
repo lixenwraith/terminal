@@ -1,8 +1,8 @@
-// The library on a pseudo-terminal, the parent playing the terminal: the child
-// draws a frame, names the window, copies and rings, reads a key, follows a resize
-// through the hook and the queue, watches the ready descriptor, takes a kill itself
-// or as an event, restores the screen, and makes its calls from three threads at
-// once. It runs this program again, as the library refuses a forked child.
+// The library on a pseudo-terminal, the parent playing the terminal: the child draws a
+// frame with a cluster and a plane, names the window, copies and rings, reads a key,
+// follows a resize through the hook and the queue, watches the ready descriptor, takes a
+// kill itself or as an event, restores the screen, and calls from three threads at once.
+// It runs this program again, as the library refuses a forked child.
 #define _DEFAULT_SOURCE
 #define _DARWIN_C_SOURCE
 #include <errno.h>
@@ -95,12 +95,15 @@ static void gate(void) {
 }
 
 static lxt_cell frame[80 * 24];
+static lxt_extra plane[80 * 24];
 
 static void *drawing(void *t) {
 	gate();
 	lxt_init(t);
 	for (int i = 0; i < 20; i++) {
-		lxt_flush(t, frame, 80, 24);
+		lxt_set_cluster(t, LXT_CLUSTER_FIRST + i % 3, "e\xcc\x81", i % 4 ? 3 : 1);
+		lxt_set_link(t, 1 + i % 5, "u:drawn", 2 + i % 6);
+		lxt_flush_extras(t, frame, i % 5 ? plane : NULL, 80, 24);
 		lxt_show_cursor(t, i % 2);
 		lxt_move_cursor(t, i, 0);
 		lxt_set_cursor_shape(t, i % 7);
@@ -115,6 +118,7 @@ static void *drawing(void *t) {
 static void *stopping(void *t) {
 	gate();
 	lxt_init(t);
+	lxt_flush_extras(t, frame, plane, 80, 24);
 	lxt_set_mouse(t, LXT_MOUSE_MODE_CLICK);
 	lxt_suspend(t);
 	lxt_set_mouse(t, LXT_MOUSE_MODE_NONE);
@@ -153,12 +157,18 @@ static int child(void) {
 	for (int i = 0; i < cols * rows; i++)
 		cells[i] = (lxt_cell){' ', {200, 200, 200}, {0, 0, 0}, 0};
 	cells[0].rune = 'X';
+	static lxt_extra extras[80 * 24];
+	cells[1].rune = LXT_CLUSTER_FIRST;
+	cells[2].attrs = LXT_ATTR_UNDERLINE;
+	extras[2] = (lxt_extra){0, {1, 2, 3}, LXT_UNDER_RGB};
+	extras[3].link = 7;
+	REQUIRE(lxt_set_cluster(t, LXT_CLUSTER_FIRST, "e\xcc\x81", 3) == 1 && lxt_set_link(t, 7, "u:7", 3) == 1, "names\n");
 	static char longer[(512 << 10) + 1]; // than a terminal is sent
 	REQUIRE(lxt_copy(t, LXT_SELECTION_CLIPBOARD, longer, sizeof longer) == 0, "a copy past 512 KiB went\n");
 	REQUIRE(lxt_set_title(t, "a\x1b title", 8) == LXT_OK && lxt_copy(t, LXT_SELECTION_PRIMARY, "hi", 2) == 1 &&
 	            lxt_bell(t) == LXT_OK && lxt_set_cursor_shape(t, LXT_CURSOR_BAR) == LXT_OK && lxt_show_cursor(t, 1) == LXT_OK,
 	        "title, copy, bell and cursor\n");
-	REQUIRE(lxt_flush(t, cells, cols, rows) == LXT_OK, "flush\n");
+	REQUIRE(lxt_flush_extras(t, cells, extras, cols, rows) == LXT_OK, "flush\n");
 	say("drawn\n");
 
 	lxt_event ev = next(t, LXT_EVENT_KEY);
@@ -209,7 +219,8 @@ static int child(void) {
 	// Two threads start a terminal, draw and stop it while a third finishes it,
 	// later each round: whichever comes first, the terminal is left as found
 	for (int i = 0; i < cols * rows; i++)
-		frame[i] = (lxt_cell){'a' + i % 26, {200, 200, 200}, {0, 0, 0}, 0};
+		frame[i] = (lxt_cell){i % 7 ? 'a' + i % 26 : LXT_CLUSTER_FIRST + i % 3, {200, 200, 200}, {0, 0, 0}, LXT_ATTR_UNDERLINE},
+		plane[i] = (lxt_extra){i / 9 % 6, {i, 0, 0}, i % 3};
 	for (int round = 0; round < 10; round++) {
 		pause_ns = round * 100000L;
 		t = lxt_new(LXT_COLOR_MODE_TRUE_COLOR);
@@ -340,8 +351,9 @@ static int parent(const char *self) {
 	if (waitpid(pid, &status, 0) != pid || !WIFEXITED(status) || WEXITSTATUS(status) != 0)
 		return fprintf(stderr, "child status %d\n", status), 1;
 	// In order: the screen entered, each call's own, and what is given back as it is left
-	static const char *sent[] = {"\x1b[?1049h", "\x1b[22;0t\x1b]0;a title\x1b\\", "\x1b]52;p;aGk=\x1b\\\a", "\x1b[6 q",
-	                             "\x1b[?25h", "\x1b[23;0t", "\x1b[0 q", "\x1b[?1049l"};
+	static const char *sent[] = {"\x1b[?1049h", "\x1b[22;0t\x1b]0;a title\x1b\\", "\x1b]52;p;aGk=\x1b\\\a", "e\xcc\x81",
+	                             "\x1b[58:2::1:2:3", "\x1b]8;id=7;u:7\x1b\\", "\x1b[6 q", "\x1b[?25h", "\x1b[23;0t",
+	                             "\x1b[0 q", "\x1b[?1049l"};
 	const char *at = screen;
 	for (size_t i = 0; i < sizeof sent / sizeof *sent; i++)
 		if (!(at = strstr(at, sent[i])))

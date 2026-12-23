@@ -18,9 +18,11 @@ import time
 
 ENTER, LEAVE, ASK, ANSWER = b"\x1b[?1049h", b"\x1b[?1049l", b"\x1b[5n", b"\x1b[0n"
 STEPS = [b"drawn", b"key", b"ctrl-c", b"resized", b"kill", b"done"]
-# In order: a session's title, its copy and bell and its cursor's bar, each at least
-# once, and the terminal's own title and shape back
-SENT = [ENTER, b"\x1b[22;0t\x1b]0;a t\xc3\xaftle\x1b\\", b"\x1b]52;c;Y29waWVkIMOp\x1b\\\a", b"\x1b[6 q", b"\x1b[23;0t", b"\x1b[0 q", LEAVE]
+# In order: a session's title, its copy and bell, its frame's cluster, underline's color
+# and link, and its cursor's bar, each at least once, and the terminal's own title and
+# shape back
+SENT = [ENTER, b"\x1b[22;0t\x1b]0;a t\xc3\xaftle\x1b\\", b"\x1b]52;c;Y29waWVkIMOp\x1b\\\a", b"e\xcc\x81", b"\x1b[58:2::1:2:3",
+        b"\x1b]8;id=7;u:7\x1b\\", b"\x1b[6 q", b"\x1b[23;0t", b"\x1b[0 q", LEAVE]
 
 
 def mode(fds):

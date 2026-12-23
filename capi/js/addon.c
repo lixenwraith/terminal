@@ -251,6 +251,19 @@ static napi_value js_flush(napi_env env, napi_callback_info info) {
 	return cells ? number(env, lxt_flush(h->t, cells, cols, rows)) : NULL;
 }
 
+// flushExtras(h, cells, extras, cols, rows): extras a Uint8Array of as many 8 bytes
+static napi_value js_flushExtras(napi_env env, napi_callback_info info) {
+	napi_value argv[MOST_ARGS];
+	term *h;
+	if (!args(env, info, 5, argv) || !(h = handle(env, argv[0])))
+		return NULL;
+	int cols = I(3), rows = I(4);
+	double n = cols < 0 || rows < 0 ? 0 : (double)cols * rows;
+	const lxt_cell *cells = bytes(env, argv[1], n * sizeof(lxt_cell));
+	const lxt_extra *extras = cells ? bytes(env, argv[2], n * sizeof(lxt_extra)) : NULL;
+	return extras ? number(env, lxt_flush_extras(h->t, cells, extras, cols, rows)) : NULL;
+}
+
 // take(h, out): the events waiting, as lxt_event lays them out, into out, a
 // Uint8Array; the result is each one's text, a Buffer, or a negative number
 static napi_value js_take(napi_env env, napi_callback_info info) {
@@ -374,6 +387,24 @@ static napi_value js_copy(napi_env env, napi_callback_info info) {
 	return number(env, rc);
 }
 
+// NAMING defines js_NAME(h, n, text), whose result is call's number
+#define NAMING(name, call)                                                                                   \
+	static napi_value js_##name(napi_env env, napi_callback_info info) {                                     \
+		napi_value argv[MOST_ARGS];                                                                          \
+		term *h;                                                                                             \
+		char small[256], *s;                                                                                 \
+		size_t len = 0;                                                                                      \
+		if (!args(env, info, 3, argv) || !(h = handle(env, argv[0])) ||                                      \
+		    !(s = string(env, argv[2], small, sizeof small, &len)))                                          \
+			return NULL;                                                                                     \
+		int rc = call(h->t, u32(env, argv[1]), s, (int)len);                                                 \
+		let(s, small);                                                                                       \
+		return number(env, rc);                                                                              \
+	}
+
+NAMING(setCluster, lxt_set_cluster)
+NAMING(setLink, lxt_set_link)
+
 // region reads the frame and the rectangle a drawing call's first seven
 // arguments name: a Uint8Array of cells, cols, rows, x, y, w, h
 static int region(napi_env env, napi_value *argv, lxt_region *r) {
@@ -428,7 +459,8 @@ NAPI_MODULE_INIT() {
 		EXPORT(setCursorShape), EXPORT(setTitle), EXPORT(copy), EXPORT(bell), EXPORT(blockedNs), EXPORT(take),
 		EXPORT(watch), EXPORT(unwatch), EXPORT(wake), EXPORT(setMouse),
 		EXPORT(setPaste), EXPORT(setFocus), EXPORT(setSignals), EXPORT(setKeyReport), EXPORT(suspend),
-		EXPORT(cellRune), EXPORT(emergencyReset), EXPORT(text), EXPORT(fill),
+		EXPORT(cellRune), EXPORT(emergencyReset), EXPORT(text), EXPORT(fill), EXPORT(flushExtras),
+		EXPORT(setCluster), EXPORT(setLink),
 	};
 	napi_value size;
 	napi_create_uint32(env, sizeof(lxt_event), &size);

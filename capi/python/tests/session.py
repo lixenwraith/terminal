@@ -1,5 +1,6 @@
 """A session on the terminal capi/testdata/host.py plays: a forked child refused
-with nothing to finish, a title, a copy, a bell and a frame drawn, then on asyncio
+with nothing to finish, a title, a copy, a bell and a frame drawn, a cluster, an
+underline's color and a link in it, then on asyncio
 a key, Ctrl+C as a key, a resize, a key in full and a kill as the event to close
 by."""
 
@@ -39,6 +40,10 @@ async def session(t):
     t.bell()
     t.set_cursor_shape(lxt.CURSOR_BAR)
     t.show_cursor(True)
+    f.cells[1].rune = lxt.CLUSTER_FIRST
+    f.text(2, 0, "ul", 0xFFFFFF, attrs=lxt.ATTR_UNDERLINE)
+    f.extras[2].under, f.extras[2].kind, f.extras[3].link = (1, 2, 3), lxt.UNDER_RGB, 7
+    want(t.set_cluster(lxt.CLUSTER_FIRST, "e\u0301") and t.set_link(7, "u:7"), "a name was refused")
     t.flush(f)
     say("drawn")
     ev = await first(t, lxt.EVENT_KEY)
