@@ -8,7 +8,9 @@ How the window shows a frame, and what that was measured to save.
   cells: one quad over the frame, a pixel finding its cell in three textures, a
   texel a cell (its foreground and its background as a record of
   `terminal.CellFrame` has them, each under a byte of its attributes, and its
-  slot) and its glyph in the strike's mask (`glyph.Texture`), which the shader
+  slot; a fourth holds underlines' own colors, made once a cell has one and read
+  where its slot's spare byte says so) and its glyph in the strike's mask
+  (`glyph.Texture`), which the shader
   scales to the window's cell as the raster does, in whole numbers. The lines,
   which the raster has on a cell's whole pixels, are a texture made at each
   cell. The pixels are `glyph.Raster`'s at any zoom, and the raster draws none.
@@ -19,6 +21,10 @@ How the window shows a frame, and what that was measured to save.
 - A GPU that compiles no such shader, for want of a 32-bit float in a fragment,
   or whose textures hold no strike's mask, shows the raster's picture as one
   texture, drawn at the strike's cell and stretched.
+- A cluster's runes reach the window by `SetCluster` and wait for its next frame, told
+  to whatever draws that ahead of it, and all of them again to the raster of a strike a
+  zoom comes to. The raster asks the font's faces for a cluster whole; the GPU's cells,
+  from the strike's mask alone, are its first rune.
 - Where the renderer is the CPU's (llvmpipe, softpipe, swrast), where EGL or no
   GL library loads, or where no context starts, the X server copies that picture
   instead. A display whose default visual is not 24- or 32-bit TrueColor, a byte

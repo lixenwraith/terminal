@@ -615,7 +615,7 @@ type drawer struct {
 	strikes    map[*glyph.Atlas]*glyph.Texture // each strike of the font as its mask
 	tex        *glyph.Texture                  // the one the GPU holds, nil for none yet
 	frames     *terminal.Frames                // what a frame changed, in records of tex's slots
-	planes     [texMask][]byte                 // the frame held, a cell four bytes in each
+	planes     [texMask][]byte                 // the frame held, a cell four bytes in each; nil at texUnder for no color yet
 	cols, rows int                             // its size
 	whole      bool                            // the planes' textures are not of that size
 	limit      int32                           // the pixels a side a texture holds
@@ -623,13 +623,15 @@ type drawer struct {
 }
 
 // The textures by their unit. A cell's foreground and background are a record's of
-// terminal.CellFrame: B, G, R and a byte of its attributes. Its slot is the mask's
-// and 1, in three bytes, 0 for none. The mask's slots lie below each other in
-// columns, and the lines, a cell each, are at the window's cell.
+// terminal.CellFrame: B, G, R and a byte of its attributes. Its slot is the mask's and
+// 1, in three bytes, 0 for none, and a byte that is not 0 where its underline has a color
+// of its own, B, G, R in texUnder. The mask's slots lie below each other in columns, and
+// the lines, a cell each, are at the window's cell.
 const (
 	texFore = iota
 	texBack
 	texSlot
+	texUnder
 	texMask
 	texLines
 	textures
@@ -644,7 +646,7 @@ const (
 )
 
 var (
-	samplerNames = [textures]string{"fore\x00", "back\x00", "slots\x00", "mask\x00", "lines\x00"}
+	samplerNames = [textures]string{"fore\x00", "back\x00", "slots\x00", "under\x00", "mask\x00", "lines\x00"}
 	uniformNames = [uniforms]string{"grid\x00", "cell\x00", "strike\x00", "sheet\x00"}
 )
 
@@ -662,7 +664,7 @@ precision highp float;
 precision highp sampler2D;
 #endif
 varying vec2 uv;
-uniform sampler2D fore, back, slots, mask, lines;
+uniform sampler2D fore, back, slots, under, mask, lines;
 uniform vec2 grid, cell, strike;
 uniform vec3 sheet;
 
@@ -701,18 +703,22 @@ void main() {
 	at -= c * cell;
 	vec2 its = (c + 0.5) / grid;
 	vec4 f = floor(texture2D(fore, its) * 255.0 + 0.5), b = floor(texture2D(back, its) * 255.0 + 0.5);
-	float slot = dot(floor(texture2D(slots, its).rgb * 255.0 + 0.5), vec3(1.0, 256.0, 65536.0)) - 1.0;
+	vec4 s = floor(texture2D(slots, its) * 255.0 + 0.5);
+	float slot = dot(s.rgb, vec3(1.0, 256.0, 65536.0)) - 1.0;
 	float side = mod(floor(b.a / 32.0), 4.0); // 1 for a pair's left half, 2 for its right
 	float m = 0.0, line = 0.0;
 	if (slot >= 0.0) {
 		if (side > 0.0) m = level(slot, vec2(at.x + (side - 1.0) * cell.x, at.y), 2.0 * cell.x);
 		else m = level(slot, at, cell.x);
 	}
-	if (flag(f.a, 8.0) > 0.0) line += lined(mod(floor(b.a / 8.0), 4.0), at);
+	vec3 rgb = floor(((64.0 - m) * b.bgr + m * f.bgr + 32.5) / 64.0);
+	if (flag(f.a, 8.0) > 0.0 && lined(mod(floor(b.a / 8.0), 4.0), at) > 0.0) {
+		if (s.a > 0.0) rgb = floor(texture2D(under, its).bgr * 255.0 + 0.5);
+		else rgb = f.bgr;
+	}
 	if (flag(b.a, 4.0) > 0.0) line += lined(4.0, at);
 	if (flag(f.a, 64.0) > 0.0) line += lined(5.0, at);
 	if (flag(f.a, 128.0) > 0.0) line += lined(6.0, at);
-	vec3 rgb = floor(((64.0 - m) * b.bgr + m * f.bgr + 32.5) / 64.0);
 	if (line > 0.0) rgb = f.bgr;
 	gl_FragColor = vec4(rgb / 255.0, 1.0);
 }` + "\x00"
@@ -821,7 +827,8 @@ func lineMask(a *glyph.Atlas, cw, ch int) []byte {
 // changed
 func (d *drawer) show(w *Window) {
 	w.mu.Lock()
-	d.frames.Flush(w.frame, w.frameW, w.frameH)
+	d.frames.FlushExtras(w.frame, w.extras, w.frameW, w.frameH)
+	w.tellNames(d.frames)
 	if w.sync {
 		d.frames.Sync()
 	}
@@ -843,12 +850,17 @@ func (d *drawer) take(frame []byte) bool {
 	cols, rows := int(le.Uint32(frame)), int(le.Uint32(frame[4:]))
 	if cols != d.cols || rows != d.rows {
 		d.cols, d.rows, d.whole = cols, rows, true
-		for p := range d.planes {
+		for p := range d.planes[:texUnder] {
 			d.planes[p] = make([]byte, 4*cols*rows)
 		}
+		d.planes[texUnder] = nil
+	}
+	recs, under := frame[12:][:16*le.Uint32(frame[8:])], frame[12+16*le.Uint32(frame[8:]):]
+	if len(under) > 0 && d.planes[texUnder] == nil {
+		d.planes[texUnder], d.whole = make([]byte, 4*cols*rows), true
 	}
 	first, last, end := 0, 0, 0 // the run of rows being taken, and the cell past its last row
-	for rec := frame[12:]; len(rec) >= 16; rec = rec[16:] {
+	for rec := recs; len(rec) >= 16; rec = rec[16:] {
 		i := int(le.Uint32(rec))
 		if i >= end {
 			y := i / cols
@@ -861,6 +873,11 @@ func (d *drawer) take(frame []byte) bool {
 		copy(d.planes[texFore][4*i:], rec[8:12])
 		copy(d.planes[texBack][4*i:], rec[12:16])
 		le.PutUint32(d.planes[texSlot][4*i:], le.Uint32(rec[4:])+1)
+		if len(under) >= 8 && int(le.Uint32(under)) == i {
+			d.planes[texSlot][4*i+3] = 0xff
+			copy(d.planes[texUnder][4*i:], under[4:8])
+			under = under[8:]
+		}
 	}
 	if d.whole {
 		first, last = 0, rows
@@ -876,6 +893,9 @@ func (d *drawer) upload(first, last int) {
 		return
 	}
 	for unit, pix := range d.planes {
+		if pix == nil {
+			continue
+		}
 		glActiveTexture(glTexture0 + uint32(unit))
 		if at := unsafe.Pointer(&pix[4*first*d.cols]); d.whole {
 			glTexImage2D(glTexture2D, 0, glRGBA, int32(d.cols), int32(d.rows), 0, glRGBA, glUnsignedByte, at)
