@@ -26,10 +26,15 @@ type Raster struct {
 	masks      []byte           // the glyphs drawn so far, each's coverage of its cell, cw*ch bytes, or of a pair's two
 	placed     [4][]int32       // by face and glyph, 1 past where masks holds it: 0 until drawn, -1 when blank
 	pair       int32            // the same for U+FFFD across a pair
+	fallback   [4][]Face        // the faces asked for a rune no strike holds, by a cell's bold and twice its italic
+	runes      [1]rune          // what a face is asked for, here so that no call allocates
+	glyph      []byte           // the glyph being scaled, at the strike's size, a byte a pixel in shades
+	row        []int            // a row of what it covers, scaled
 	lines      [lineKinds][]bar // each line in the cell, nil until drawn
 	fg, bg     color.RGB        // the colors mix holds, the last cell's that mixed any
 	mix        [256]uint32      // a pixel of bg and fg at each level of coverage, indexed by a byte unchecked
-	exact      bool             // a cell is a whole multiple of the strike's: no pixel is covered in part
+	whole      bool             // a cell is a whole multiple of the strike's: its glyphs cover no pixel in part
+	exact      bool             // nor has any drawn since the last Flush began, so mix's ends alone are mixed
 	bgra       bool             // a pixel's bytes are B, G, R, A
 	cursor     terminal.Cursor  // drawn over its cells from the next Flush on
 	over       overlay          // the cursor in the picture
@@ -49,7 +54,7 @@ func (o overlay) mark(m []uint64, by, n int) {
 // NewRaster draws with a, and with the faces of its font at its size, a cell
 // a.Width by a.Height pixels
 func NewRaster(a *Atlas) *Raster {
-	r := &Raster{atlas: a, cw: a.Width, ch: a.Height, faces: a.faces(), exact: true}
+	r := &Raster{atlas: a, cw: a.Width, ch: a.Height, faces: a.faces(), fallback: a.font.fallbacks(), whole: true}
 	for i, face := range r.faces {
 		if face != nil {
 			r.placed[i] = make([]int32, face.font.Len())
@@ -59,15 +64,15 @@ func NewRaster(a *Atlas) *Raster {
 }
 
 // SetCell draws a cell width by height pixels from the next frame on, drawn whole.
-// Each glyph is scaled once to its coverage of the cell, a pixel taking the share
-// of its area the glyph's set pixels lie over: the strike's own size is its pixels,
-// a whole multiple exact blocks, and a stem keeps one weight wherever it falls. The
-// glyphs scaled for the size before are dropped.
+// A strike's glyph is scaled once to its coverage of the cell, a face's at each draw, a
+// pixel taking the share of its area the glyph's set pixels lie over: the strike's own
+// size is its pixels, a whole multiple exact blocks, and a stem keeps one weight wherever
+// it falls. The glyphs scaled for the size before are dropped.
 func (r *Raster) SetCell(width, height int) {
 	if width, height = max(width, 1), max(height, 1); width == r.cw && height == r.ch {
 		return
 	}
-	r.cw, r.ch, r.exact = width, height, width%r.atlas.Width == 0 && height%r.atlas.Height == 0
+	r.cw, r.ch, r.whole = width, height, width%r.atlas.Width == 0 && height%r.atlas.Height == 0
 	r.masks, r.pair, r.lines, r.mix[shades] = r.masks[:0], 0, [lineKinds][]bar{}, 0
 	for _, face := range r.placed {
 		clear(face)
@@ -119,7 +124,7 @@ func (r *Raster) Flush(cells []terminal.Cell, width, height int) {
 	}
 	cells = cells[:n]
 	was, over := r.over, r.overlay(cells)
-	r.over = over
+	r.over, r.exact = over, r.whole
 	if len(r.prev) != n {
 		for y := range height {
 			for x := range width {
@@ -405,22 +410,50 @@ func stamp(pix, mask []byte, mix *[256]uint32, cw, ch, stride, wide int) {
 }
 
 // mask is the coverage of a cell's pixels by the glyph CellGlyph gives it, a row
-// every wide bytes, nil for a blank glyph or one no face has. No face has a wide
-// rune, so a pair is U+FFFD across it, each half from its own column on.
+// every wide bytes, nil for a blank glyph or one nothing draws. No strike holds a wide
+// rune, so a pair no face draws is U+FFFD across it, each half from its own column on.
 func (r *Raster) mask(ch rune, attrs terminal.Attr) (mask []byte, wide int) {
 	if attrs&(terminal.AttrWide|terminal.AttrSpacer) == 0 {
 		if style, i, ok := find(&r.faces, ch, attrs); ok {
 			return r.covered(&r.placed[style][i], r.faces[style], i, r.cw), r.cw
 		}
-		return nil, 0
+		return r.asked(ch, attrs, 1), r.cw
 	}
-	if i, ok := r.atlas.font.index(utf8.RuneError); ok {
-		mask = r.covered(&r.pair, r.atlas, i, 2*r.cw)
+	if mask = r.asked(ch, attrs, 2); mask == nil {
+		if i, ok := r.atlas.font.index(utf8.RuneError); ok {
+			mask = r.covered(&r.pair, r.atlas, i, 2*r.cw)
+		}
 	}
 	if mask != nil && attrs&terminal.AttrSpacer != 0 {
 		mask = mask[r.cw:]
 	}
 	return mask, 2 * r.cw
+}
+
+// asked is the coverage of so many columns' pixels by the glyph the first face that has
+// ch gives it, at the strike's size and scaled as a strike's is, nil where none has. It
+// lies past the masks until the next is scaled, kept for no later draw. A pixel covered
+// in part needs the levels an exact raster has not mixed, so its colors are mixed again.
+func (r *Raster) asked(ch rune, attrs terminal.Attr, columns int) []byte {
+	width, height := columns*r.atlas.Width, r.atlas.Height
+	for _, face := range r.fallback[styled(attrs)] {
+		r.runes[0] = ch
+		r.glyph = slices.Grow(r.glyph[:0], width*height)[:width*height]
+		if !face.Cover(r.glyph, r.runes[:], width, height, r.atlas.baseline()) {
+			continue
+		}
+		for i, share := range r.glyph {
+			r.glyph[i] = byte((int(share)*shades + 127) / 255)
+		}
+		if r.exact {
+			r.exact, r.mix[shades] = false, 0
+		}
+		n := len(r.masks)
+		mask := r.scale(r.masks, width, columns*r.cw)
+		r.masks = mask[:n]
+		return mask[n:]
+	}
+	return nil
 }
 
 // covered is glyph i of a over a box cw wide, where place says masks holds it,
@@ -435,35 +468,46 @@ func (r *Raster) covered(place *int32, a *Atlas, i, cw int) []byte {
 	return r.masks[*place-1:][:cw*r.ch]
 }
 
-// cover adds the coverage of each pixel of a box cw wide and a cell high by glyph i
-// of a, in shades, to masks and returns where it placed it, -1 for a blank glyph. The
-// strike's pixels are squares stretched over the box; lengths are whole numbers in
-// units a strike's pixel is cw or r.ch of and a box's pixel a.Width or a.Height.
+// cover adds glyph i of a, scaled over a box cw wide, to masks and returns where it
+// placed it, -1 for a blank glyph
 func (r *Raster) cover(a *Atlas, i, cw int) int32 {
 	glyph := a.glyph(i)
 	if blank(glyph) {
 		return -1
 	}
 	at := len(r.masks)
-	r.masks = slices.Grow(r.masks, cw*r.ch)[:at+cw*r.ch]
-	mask, row, area := r.masks[at:], make([]int, cw), a.Width*a.Height
+	r.glyph = a.pixels(r.glyph[:0], glyph, shades)
+	r.masks = r.scale(r.masks, a.Width, cw)
+	return int32(at + 1)
+}
+
+// scale appends to dst the coverage of each pixel of a box cw wide and a cell high by
+// r.glyph, whose rows are width pixels of the strike's, in shades. Those pixels are
+// squares stretched over the box; lengths are whole numbers in units one of them is cw or
+// r.ch of and a box's pixel width or the strike's height.
+func (r *Raster) scale(dst []byte, width, cw int) []byte {
+	at, height := len(dst), r.atlas.Height
+	dst = slices.Grow(dst, cw*r.ch)[:at+cw*r.ch]
+	r.row = slices.Grow(r.row[:0], cw)[:cw]
+	mask, area := dst[at:], width*height
 	for y := range r.ch {
-		clear(row)
-		for sy := y * a.Height / r.ch; sy*r.ch < (y+1)*a.Height; sy++ {
-			tall, bits := min((y+1)*a.Height, (sy+1)*r.ch)-max(y*a.Height, sy*r.ch), a.bits(glyph, sy)
-			for x := range row {
-				for sx := x * a.Width / cw; sx*cw < (x+1)*a.Width; sx++ {
-					if bits&(1<<(31-sx)) != 0 {
-						row[x] += tall * (min((x+1)*a.Width, (sx+1)*cw) - max(x*a.Width, sx*cw))
-					}
+		clear(r.row)
+		for sy := y * height / r.ch; sy*r.ch < (y+1)*height; sy++ {
+			tall := min((y+1)*height, (sy+1)*r.ch) - max(y*height, sy*r.ch)
+			for sx, level := range r.glyph[sy*width:][:width] {
+				if level == 0 {
+					continue
+				}
+				for x := sx * cw / width; x*width < (sx+1)*cw; x++ {
+					r.row[x] += int(level) * tall * (min((x+1)*width, (sx+1)*cw) - max(x*width, sx*cw))
 				}
 			}
 		}
-		for x, covered := range row {
-			mask[y*cw+x] = byte((covered*shades + area/2) / area)
+		for x, covered := range r.row {
+			mask[y*cw+x] = byte((covered + area/2) / area)
 		}
 	}
-	return int32(at + 1)
+	return dst
 }
 
 // The kinds of line over a cell: those its attributes ask for, an underline by the
@@ -598,9 +642,11 @@ func (p *Probe) Frame() []byte {
 	return p.tex.Frame(nil, p.cells, p.cols, p.rows, nil)
 }
 
-// Pixels is the frame as Raster draws it, RGBA rows top first
+// Pixels is the frame as Raster draws it, RGBA rows top first, but for a Fallback's
+// glyphs, which no texture holds
 func (p *Probe) Pixels() []byte {
 	r := NewRaster(p.tex.atlas)
+	r.fallback = [4][]Face{}
 	r.Flush(p.cells, p.cols, p.rows)
 	return r.Pix()
 }
