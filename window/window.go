@@ -301,6 +301,15 @@ func (w *Window) setGrid(cols, rows int) { w.grid.Store(uint64(cols)<<32 | uint6
 // 0 for the font's own, which a program keeps for the next run
 func (w *Window) Cell() float64 { return math.Float64frombits(w.dp.Load()) }
 
+// Density is the window's pixels to a dp: Config.Scale, on Windows times its display's
+// scale, which changes as the window moves to another. A cell n pixels high is one of
+// n/Density() dp, so a zoom of the program's own steps by the display's pixels.
+func (w *Window) Density() float64 {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.density
+}
+
 // cellMost is how many times its font's largest strike SetCell takes a cell to
 const cellMost = 4
 
@@ -386,8 +395,7 @@ func (w *Window) zooms() bool { return w.keeps.Step > 0 }
 func (w *Window) zoom(by float64) bool { return !w.rescale(by) || w.refit() }
 
 // refit has the window follow the cell setCell left: the grid its pixels hold is
-// posted as a resize, as a resized window's is. The X size hints stay the opening
-// cell's: new ones would have the manager resize the window.
+// posted as a resize, as a resized window's is
 func (w *Window) refit() bool {
 	w.recell()
 	w.present() // the newest frame again, which another strike may now draw

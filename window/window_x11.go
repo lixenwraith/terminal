@@ -19,11 +19,14 @@ type native struct {
 	dpy, win   uintptr
 	deleteAtom uintptr
 	presenter  presenter
-	detectable bool    // the server repeats a held key as presses alone
-	state      uintptr // _NET_WM_STATE, in which the manager keeps the window's states
-	stateFull  uintptr // the state of full screen
-	opening    bool    // the states are the window's own, for the manager to open it with
-	lost       bool    // the server went: no call on dpy follows, as one more may fault in Xlib
+	detectable bool       // the server repeats a held key as presses alone
+	hints      sizeHints  // the cell the manager sizes the window by, as last told
+	state      uintptr    // _NET_WM_STATE, in which the manager keeps the window's states
+	stateFull  uintptr    // the state of full screen
+	stateMax   [2]uintptr // those of a window maximized, up and across
+	held       bool       // in one of them, whose size is the manager's own, as last read
+	opening    bool       // the states are the window's own, for the manager to open it with
+	lost       bool       // the server went: no call on dpy follows, as one more may fault in Xlib
 
 	// The input method keys are read through and the window's context there, 0 with
 	// none, whether it knows the keys are the window's, and the last press it took
@@ -193,15 +196,14 @@ func (w *Window) create(cfg Config) error {
 	w.most = 4*int(max(xExtendedMaxRequestSize(w.dpy), xMaxRequestSize(w.dpy))) - 64
 	w.setTitle(cfg.Title)
 	xSetWMProtocols(w.dpy, w.win, &w.deleteAtom, 1)
-	xSetWMNormalHints(w.dpy, w.win, &sizeHints{flags: hintMinSize | hintResizeInc | hintBaseSize,
-		minW: int32(cw), minH: int32(ch), incW: int32(cw), incH: int32(ch)})
 	w.state, w.stateFull = xInternAtom(w.dpy, "_NET_WM_STATE", 0), xInternAtom(w.dpy, "_NET_WM_STATE_FULLSCREEN", 0)
+	w.stateMax = [2]uintptr{xInternAtom(w.dpy, "_NET_WM_STATE_MAXIMIZED_VERT", 0), xInternAtom(w.dpy, "_NET_WM_STATE_MAXIMIZED_HORZ", 0)}
+	w.hint(0, 0)
 	// States set before the map are those the window manager opens the window with
 	if w.opening = cfg.Fullscreen || cfg.Maximized; w.opening {
 		states := []uintptr{w.stateFull}
 		if !cfg.Fullscreen {
-			states = []uintptr{xInternAtom(w.dpy, "_NET_WM_STATE_MAXIMIZED_VERT", 0),
-				xInternAtom(w.dpy, "_NET_WM_STATE_MAXIMIZED_HORZ", 0)}
+			states = w.stateMax[:]
 		}
 		xChangeProperty(w.dpy, w.win, w.state, xaAtom, 32, propModeReplace, &states[0], int32(len(states)))
 	}
@@ -357,8 +359,29 @@ func lookup(ev *xEvent, state uint32) uint64 {
 	return keysym
 }
 
-// recell hands the presenter the cell a zoom or the scale left
-func (w *Window) recell() { w.presenter.cell(w) }
+// recell hands the presenter the cell a zoom or the scale left, and the window manager. The
+// pixels past whole cells are the base its steps count from, or it might resize the window
+// at once, until it next sizes the window itself.
+func (w *Window) recell() {
+	w.presenter.cell(w)
+	w.hint(w.winW%w.cw, w.winH%w.ch)
+}
+
+// hint tells the window manager the cell to resize the window by, from a base of pixels on,
+// where it was told another; but in a state that holds the size, as one may then restore
+// the window to another than it had. The state is read here, as it may come after a resize.
+func (w *Window) hint(baseW, baseH int) {
+	h := sizeHints{flags: hintMinSize | hintResizeInc | hintBaseSize,
+		minW: int32(min(baseW+w.cw, w.winW)), minH: int32(min(baseH+w.ch, w.winH)),
+		incW: int32(w.cw), incH: int32(w.ch), baseW: int32(baseW), baseH: int32(baseH)}
+	if h == w.hints {
+		return
+	}
+	if _, held := w.states(); !held {
+		w.hints = h
+		xSetWMNormalHints(w.dpy, w.win, &w.hints)
+	}
+}
 
 // pump handles every X event queued; false once the window was told to stop
 // while posting, or its server went
@@ -421,7 +444,13 @@ func (w *Window) handle(ev *xEvent) bool {
 			w.draw()
 		}
 	case xConfigureNotify:
-		return w.resize(int(ev.int32At(56)), int(ev.int32At(60)))
+		width, height := int(ev.int32At(56)), int(ev.int32At(60))
+		sized := width != w.winW || height != w.winH
+		going := w.resize(width, height)
+		if sized {
+			w.hint(0, 0)
+		}
+		return going
 	case xClientMessage:
 		if uintptr(ev.uint64At(56)) == w.deleteAtom {
 			return w.post(terminal.Event{Type: terminal.EventClosed})
@@ -438,7 +467,12 @@ func (w *Window) handle(ev *xEvent) bool {
 		case atom == w.state && w.opening:
 			w.opening = false // the window's own writing; a manager's comes behind it
 		case atom == w.state:
-			w.readState()
+			full, held := w.states()
+			w.filled.Store(full)
+			if w.held && !held { // sized again by its manager, by the cell a zoom left meanwhile
+				w.hint(0, 0)
+			}
+			w.held = held
 		}
 	case xSelectionRequest:
 		w.answer(ev)
@@ -476,22 +510,24 @@ func (w *Window) askFullscreen(on bool) {
 	xFlush(w.dpy)
 }
 
-// readState notes whether the window is in full screen, by the states its manager
-// wrote on it
-func (w *Window) readState() {
+// states reads whether the window is in full screen, and whether that or being maximized
+// holds its size, by the states its manager wrote on it
+func (w *Window) states() (full, held bool) {
 	var kind uintptr
 	var format int32
 	var n, after uint64
 	var data *byte
 	xGetWindowProperty(w.dpy, w.win, w.state, 0, propWhole, 0, xaAtom, &kind, &format, &n, &after, &data)
-	full := false
-	if data != nil {
-		if format == 32 { // atoms, a C long each
-			full = slices.Contains(unsafe.Slice((*uintptr)(unsafe.Pointer(data)), n), w.stateFull)
-		}
-		xFree(data)
+	if data == nil {
+		return false, false
 	}
-	w.filled.Store(full)
+	defer xFree(data)
+	if format == 32 { // atoms, a C long each
+		in := unsafe.Slice((*uintptr)(unsafe.Pointer(data)), n)
+		full = slices.Contains(in, w.stateFull)
+		held = full || slices.Contains(in, w.stateMax[0]) || slices.Contains(in, w.stateMax[1])
+	}
+	return full, held
 }
 
 // ring sounds the server's bell at the volume its user set

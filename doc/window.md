@@ -51,6 +51,22 @@ How the window shows a frame, and what that was measured to save.
   one that names any is the system's and is drawn whole; `ScrollDC` moves rows and
   names what it left to draw.
 
+## The cell and the window manager
+
+An X window manager resizes a window by the step its size hints give it, from a base
+of pixels on, and is told both again at each cell a zoom or `SetCell` leaves.
+
+- The pixels the window has past whole cells are the base, so its size is one the steps
+  reach. With no base openbox, metacity, KWin and mutter resize the window as the hints
+  change, 960x576 to 952x560 at a cell of 28x56; with it none of these moves it, nor
+  xfwm4, icewm, fluxbox, fvwm3, jwm or awesome.
+- Once its manager has sized the window the base is 0: an edge dragged stops at whole
+  cells, as the Windows window's own does, and leaves no black around the grid.
+- In full screen or maximized nothing is told until the manager gives the window back.
+  Told meanwhile, icewm gives it back as large as it was maximized, and openbox a row
+  short. The window's states are read as the hints are told, since xfwm4 and icewm size
+  it before they write them.
+
 ## Measured
 
 `BenchmarkPresent` on a desktop, a GeForce GTX 1060 by NVIDIA's driver 580

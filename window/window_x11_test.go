@@ -427,6 +427,88 @@ func TestFullScreenIsTheManagersToGive(t *testing.T) {
 	says("and back", false)
 }
 
+// TestTheManagerIsToldTheCellAZoomLeaves: the size hints step by the zoomed cell, from a
+// base the window's size is already a whole step from, so that no manager resizes it for
+// them, and from none once its manager sized it; a window maximized or in full screen is
+// left as it is, its hints told as it is given back
+func TestTheManagerIsToldTheCellAZoomLeaves(t *testing.T) {
+	xvfb(t)
+	lib, err := purego.Dlopen(libX11, purego.RTLD_NOW|purego.RTLD_GLOBAL)
+	if err != nil {
+		t.Skip(err)
+	}
+	var xResizeWindow func(dpy, win uintptr, w, h uint32) int32
+	purego.RegisterLibFunc(&xResizeWindow, lib, "XResizeWindow")
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	cfg := Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 10}
+	w := newWindow(cfg)
+	if err := w.open(cfg); err != nil {
+		t.Skip(err)
+	}
+	defer w.release()
+	manager := xOpenDisplay(0)
+	defer xCloseDisplay(manager)
+	hints := xInternAtom(manager, "WM_NORMAL_HINTS", 0)
+	state := xInternAtom(manager, "_NET_WM_STATE", 0)
+	hears := func(dpy uintptr) { // what was asked on dpy, once the server has done it
+		xSync(dpy, 0)
+		xSync(w.dpy, 0)
+		w.pump()
+	}
+	zoom := func(px float64) {
+		w.SetCell(px)
+		<-w.told
+		w.heed()
+		hears(w.dpy)
+	}
+	size := func(width, height uint32) {
+		xResizeWindow(manager, w.win, width, height)
+		hears(manager)
+	}
+	states := func(names ...string) {
+		atoms := make([]uintptr, len(names)+1)
+		for i, name := range names {
+			atoms[i] = xInternAtom(manager, "_NET_WM_STATE_"+name, 0)
+		}
+		xChangeProperty(manager, w.win, state, xaAtom, 32, propModeReplace, &atoms[0], int32(len(names)))
+		hears(manager)
+	}
+	type told struct{ incW, incH, baseW, baseH, minW, minH int64 }
+	for _, c := range []struct {
+		name string
+		do   func()
+		want told
+	}{
+		{"as it opens, 240x240", func() {}, told{12, 24, 0, 0, 12, 24}},
+		{"a cell it holds whole ones of", func() { zoom(16) }, told{8, 16, 0, 0, 8, 16}},
+		{"one it does not", func() { zoom(36) }, told{18, 36, 6, 24, 24, 60}},
+		{"its manager sizes it", func() { size(18*9+6, 36*3+24) }, told{18, 36, 0, 0, 18, 36}},
+		{"a cell larger than it", func() { size(60, 60); zoom(96) }, told{48, 96, 12, 60, 60, 60}},
+		{"maximized", func() { states("MAXIMIZED_HORZ"); size(601, 401); zoom(16) }, told{48, 96, 12, 60, 60, 60}},
+		{"given back", func() { states("ABOVE"); size(240, 240) }, told{8, 16, 0, 0, 8, 16}},
+		{"in full screen", func() { states("FULLSCREEN"); size(640, 480); zoom(36) }, told{8, 16, 0, 0, 8, 16}},
+		{"and back", func() { size(240, 240); states() }, told{18, 36, 0, 0, 18, 36}},
+		{"another state alone", func() { zoom(0); zoom(36); states("ABOVE") }, told{18, 36, 6, 24, 24, 60}},
+	} {
+		c.do()
+		xSync(w.dpy, 0) // the last hints are the server's
+		var kind uintptr
+		var format int32
+		var n, after uint64
+		var data *byte
+		xGetWindowProperty(manager, w.win, hints, 0, 18, 0, 0, &kind, &format, &n, &after, &data)
+		if data == nil || n != 18 {
+			t.Fatalf("%s: %d words of hints", c.name, n)
+		}
+		h := unsafe.Slice((*int64)(unsafe.Pointer(data)), n) // as ICCCM lays out WM_SIZE_HINTS
+		if got := (told{h[9], h[10], h[15], h[16], h[5], h[6]}); got != c.want {
+			t.Errorf("%s: the manager is told %+v, want %+v", c.name, got, c.want)
+		}
+		xFree(data)
+	}
+}
+
 // TestCtrlShiftVOrShiftInsertPastesTheClipboard: either chord posts the
 // clipboard's text as one paste and no key, a text larger than a piece read in
 // pieces. The clipboard's owner is xclip, on an X server of the test's own.

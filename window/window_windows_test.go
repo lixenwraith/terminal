@@ -570,7 +570,8 @@ func TestAMinimizedWindowHoldsItsFrame(t *testing.T) {
 }
 
 // TestAScaleChangeRescalesTheCellAndKeepsTheGrid: on WM_DPICHANGED the cell takes
-// the new DPI's size and the window the rectangle the system suggests; the frame is
+// the new DPI's size, whose pixels to a dp Density says, and the window the rectangle
+// the system suggests; the frame is
 // drawn in the raster that cell needs before the window is resized, and no resize
 // is posted while the rectangle holds the grid it held
 func TestAScaleChangeRescalesTheCellAndKeepsTheGrid(t *testing.T) {
@@ -605,6 +606,9 @@ func TestAScaleChangeRescalesTheCellAndKeepsTheGrid(t *testing.T) {
 	if w.cw != cw || w.ch != ch || w.winW != cfg.Cols*cw || w.winH != cfg.Rows*ch {
 		t.Errorf("at %d DPI a cell is %dx%d in a window of %dx%d pixels, want %dx%d in %dx%d",
 			dpi, w.cw, w.ch, w.winW, w.winH, cw, ch, cfg.Cols*cw, cfg.Rows*ch)
+	}
+	if got, want := w.Density(), w.scale*float64(dpi)/96; got != want {
+		t.Errorf("at %d DPI a dp is %v pixels, want %v", dpi, got, want)
 	}
 	rw, rh := w.raster.Cell()
 	if fw, fh := w.raster.Bounds(); fw != cfg.Cols*rw || fh != cfg.Rows*rh || rw != cw && rw != w.atlas.Width {

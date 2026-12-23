@@ -202,8 +202,12 @@ built for other targets too opens the window in a file under that constraint.
   a cell's height in dp, 0 for the font's own, kept from the font's smallest strike
   (12 dp in Hack at `Config.Scale` 1) to four times its largest (96), past which a
   glyph is that strike scaled. `Cell` reads the size that holds, and the grid
-  follows as an `EventResize`. Where a cell is larger than the window the grid is
-  one column or one row, the cell cut at the window's edges.
+  follows as an `EventResize`. `Density` says how many pixels a dp is, `Config.Scale`
+  times a Windows display's own scale, so a cell `n` pixels high is one of
+  `n/Density()`. Where a cell is larger than the window the grid is one column or one
+  row, the cell cut at the window's edges. The window keeps its size, and an edge
+  dragged from then on stops at whole cells
+  ([doc/window.md](doc/window.md#the-cell-and-the-window-manager)).
 - `SetFullscreen` takes the window to full screen and back, whatever
   `Config.NoFullscreenChords` is: on Windows over its monitor, and on X11 by asking
   the window manager. `Fullscreen` reads the state last reported, which a manager's

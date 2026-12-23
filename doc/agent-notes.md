@@ -420,6 +420,11 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   one key bound to `ToggleFullscreen`, for the state changed behind the program's back;
   `xprop -id` shows `_NET_WM_STATE`. A test plays the manager on a second connection of
   its own thread, whose `XSync` and the window's put the events in order.
+- What a window manager makes of new size hints is read under each on an Xvfb of its own
+  (`apt-get install openbox metacity xfwm4 kwin-x11 mutter icewm fluxbox`; KWin and mutter
+  inside `dbus-run-session`): a C client writes the hints and prints its geometry. Its
+  corner is dragged by the manager itself on `_NET_WM_MOVERESIZE`, direction 4, sent by a
+  client that has just let go of the pointer with `xdotool`'s button still down.
 - A window at rest is timed by scratch's `render-eval/idlewin`.
 - Xlib reads the locale by `setlocale` as `XOpenIM` runs and never after, and a
   plain C locale's compose table is Latin-1's alone. purego hands Go's `Setenv` on

@@ -158,6 +158,22 @@ func TestSetCellKeepsToTheFontsRange(t *testing.T) {
 	}
 }
 
+// TestACellOfTheDisplaysPixelsIsAsManyHigh: a cell n pixels over Density high is n high and
+// drawn whole where the font draws n whole, at every scale a display has
+func TestACellOfTheDisplaysPixelsIsAsManyHigh(t *testing.T) {
+	for _, density := range []float64{1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 3, 3.5} {
+		w := newWindow(Config{Font: atlas.Hack(), Cols: 40, Rows: 20})
+		w.density = density // as a display's scale leaves it
+		for _, n := range []int{12, 16, 24, 48, 72, 96} {
+			w.SetCell(float64(n) / w.Density())
+			w.setCell(w.Cell())
+			if w.ch != n || w.cw != n/2 || w.ch%w.atlas.Height != 0 {
+				t.Errorf("%d pixels at %v to a dp: a %dx%d cell of the strike %d high", n, density, w.cw, w.ch, w.atlas.Height)
+			}
+		}
+	}
+}
+
 // player is a program's frames for a test: random cells that each step changes in
 // another way
 type player struct {
