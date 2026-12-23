@@ -117,6 +117,8 @@ func TestAProgramsOwnMessagesCrossThePagesBridge(t *testing.T) {
 // What a Terminal over the page finds on it by assertion
 var _ interface {
 	Host
+	FlushExtras([]Cell, [][]Extra, int, int)
+	SetCluster(rune, string)
 	SetCursor(Cursor)
 	SetTitle(string)
 	Copy(Selection, string) bool
@@ -124,9 +126,10 @@ var _ interface {
 } = (*Page)(nil)
 
 // TestATerminalAsksItsPageForATitleACopyAndABell: each crosses to the page as a
-// message of terminal's own, but a copy to the primary selection, which no browser has
+// message of terminal's own, but a copy to the primary selection, which no browser has,
+// and so does a cluster's text, ahead of the frame that holds its number
 func TestATerminalAsksItsPageForATitleACopyAndABell(t *testing.T) {
-	_, posted := pageWorker(t)
+	worker, posted := pageWorker(t)
 	term := New()
 	if err := term.Init(); err != nil {
 		t.Fatal(err)
@@ -138,7 +141,14 @@ func TestATerminalAsksItsPageForATitleACopyAndABell(t *testing.T) {
 		t.Error("want a copy to the clipboard to go, and none to a primary selection")
 	}
 	term.Bell()
-	const want = `[{"type":"title","text":"notes"},{"type":"copy","text":"yes"},{"type":"bell"}]`
+	term.SetCluster(ClusterFirst+1, "e\u0301\x07")
+	term.SetCluster(ClusterFirst+1, "e\u0301") // the page has it
+	worker.Set("frame", js.Global().Call("eval", `(function(posted) { return function(data) {
+		posted.push({ type: 'frame', rune: new Uint32Array(data.buffer)[4], under: new Uint32Array(data.buffer)[8] });
+	}; })`).Invoke(posted))
+	term.FlushExtras([]Cell{{Rune: ClusterFirst + 1, Attrs: AttrUnderline}}, [][]Extra{{{Under: color.RGB{R: 1, G: 2, B: 3}, Kind: UnderRGB}}}, 1, 1)
+	const want = `[{"type":"title","text":"notes"},{"type":"copy","text":"yes"},{"type":"bell"},` +
+		`{"type":"cluster","n":1114113,"text":"` + "e\u0301" + `"},{"type":"frame","rune":1114113,"under":66051}]`
 	if got := js.Global().Get("JSON").Call("stringify", posted.Call("slice", opened)).String(); got != want {
 		t.Fatalf("the page was posted\n%s, want\n%s", got, want)
 	}
@@ -174,8 +184,8 @@ func TestNewsInitOpensThePageAndFailsWhereNoneIs(t *testing.T) {
 
 // TestThePagesEncoderEncodesAsGoDoes: web/frame.js, the encoder of a page that
 // runs no Go, draws each code point as CellRune does and gives the frames Frames
-// takes with RuneFrame, attributes and pairs among them: every cell at first and
-// after a sync, then the cells changed, and none where nothing did.
+// does, attributes, pairs, clusters' numbers and a plane's colors among them: every
+// cell at first and after a sync, then the cells changed, and none where nothing did.
 func TestThePagesEncoderEncodesAsGoDoes(t *testing.T) {
 	src, err := os.ReadFile("web/frame.js")
 	if err != nil {
@@ -190,7 +200,7 @@ func TestThePagesEncoderEncodesAsGoDoes(t *testing.T) {
 		return a
 	}
 
-	drawn := make([]byte, 4*(unicode.MaxRune+2))
+	drawn := make([]byte, 4*(unicode.MaxRune+2)) // and a cluster's number
 	for r := rune(0); r <= unicode.MaxRune+1; r++ {
 		binary.LittleEndian.PutUint32(drawn[4*r:], uint32(CellRune(r)))
 	}
@@ -205,7 +215,7 @@ func TestThePagesEncoderEncodesAsGoDoes(t *testing.T) {
 
 	const cols, rows = 9, 5
 	rng := rand.New(rand.NewPCG(1, 2))
-	runes := []rune{'a', 'é', '─', ' ', 0, 0x301, '一', 0x1f600, 0x1b, 0xd800, -1}
+	runes := []rune{'a', 'é', '─', ' ', 0, 0x301, '一', 0x1f600, 0x1b, 0xd800, -1, ClusterFirst + 7}
 	mutate := func(cells []Cell, n int) {
 		for range n {
 			v, i := rng.Uint64(), rng.IntN(len(cells))
@@ -213,15 +223,19 @@ func TestThePagesEncoderEncodesAsGoDoes(t *testing.T) {
 				Fg: color.RGB{R: uint8(v), G: uint8(v >> 8), B: uint8(v >> 16)},
 				Bg: color.RGB{R: uint8(v >> 24), G: uint8(v >> 32), B: uint8(v >> 40)}, Attrs: Attr(v>>48) &^ (1 << 15)}
 			if v>>63 != 0 && i+1 < len(cells) { // a pair, or one the end of a row cuts
-				cells[i].Rune, cells[i].Attrs = '一', cells[i].Attrs&^AttrSpacer|AttrWide
+				cells[i].Rune, cells[i].Attrs = []rune{'一', ClusterFirst}[i%2], cells[i].Attrs&^AttrSpacer|AttrWide
 				cells[i+1].Rune, cells[i+1].Attrs = 0, cells[i+1].Attrs|AttrSpacer
 			}
 		}
 	}
-	enc := frame.Call("encoder")
-	take := func(cells []Cell) []byte {
+	enc, frames := frame.Call("encoder"), NewFrames(nil)
+	take := func(cells []Cell, extras []Extra) []byte {
 		raw := unsafe.Slice((*byte)(unsafe.Pointer(unsafe.SliceData(cells))), len(cells)*int(unsafe.Sizeof(Cell{})))
-		got := enc.Call("encode", array(raw), cols, rows)
+		beside := js.Undefined()
+		if extras != nil {
+			beside = array(unsafe.Slice((*byte)(unsafe.Pointer(unsafe.SliceData(extras))), len(extras)*int(unsafe.Sizeof(Extra{}))))
+		}
+		got := enc.Call("encode", array(raw), cols, rows, beside)
 		if got.IsNull() {
 			return nil
 		}
@@ -229,35 +243,44 @@ func TestThePagesEncoderEncodesAsGoDoes(t *testing.T) {
 		js.CopyBytesToGo(out, got)
 		return out
 	}
-	next, shown := make([]Cell, cols*rows), make([]Cell, cols*rows)
-	for round := range 24 {
-		var want []byte
-		switch mutate(next, round); {
-		case round == 0 || round == 12: // the first frame, and the one after a sync
-			want = RuneFrame(nil, next, cols, rows, nil)
-		case !slices.Equal(next, shown):
-			want = RuneFrame(nil, next, cols, rows, ChangedCells(nil, next, shown))
+	next, beside := make([]Cell, cols*rows), make([]Extra, cols*rows)
+	for round := range 60 {
+		mutate(next, round%24)
+		for range round % 5 {
+			beside[rng.IntN(len(beside))] = Extra{Link: 9, Under: color.RGB{R: uint8(rng.IntN(3)), B: 7}, Kind: uint8(rng.IntN(4))}
 		}
-		if got := take(next); !bytes.Equal(got, want) {
+		if round == 12 {
+			enc.Call("sync")
+			frames.Sync()
+		}
+		extras, plane := beside, slices.Collect(slices.Chunk(beside, cols))
+		if round%9 < 3 { // a frame with none, its first and one after another's among them
+			extras, plane = nil, nil
+		}
+		frames.FlushExtras(next, plane, cols, rows)
+		want := frames.Take()
+		if got := take(next, extras); !bytes.Equal(got, want) {
 			t.Fatalf("round %d: the page encodes\n%x, Go\n%x", round, got, want)
 		}
-		if copy(shown, next); round == 11 {
-			enc.Call("sync")
+		frames.FlushExtras(next, plane, cols, rows)
+		if got := take(next, extras); got != nil || frames.Take() != nil {
+			t.Fatalf("round %d: the same frame again is one, on the page %x", round, got)
 		}
 	}
 }
 
-// scriptedPage is a page with no browser under it, what page.js touches of one
-// standing still: it opens with a program of its own script that draws "Hi" on a
-// background in row 1 through frame.js, its i bold and struck through, and a wide
-// rune after it in italic, then the H under the cursor's bar and its underline, asks
-// for a title and a copy, and answers what came of it
+// scriptedPage is a page with no browser under it, what page.js touches of one standing
+// still. A program of its own script draws through frame.js "Hi" on a background, its i
+// bold and struck through, a wide rune in italic, the H under the cursor's bar and its
+// underline, and a cluster in a pair and in a column, underlined in a color, named again
+// ahead of another frame; it asks for a title and a copy and answers what came of it
 const scriptedPage = `(async function() {
 	const noop = function() {}, painted = [], glyphs = [], tinted = [];
 	function context() {
 		return new Proxy({}, {
 			get(t, k) {
 				if (k === 'measureText') return () => ({ width: 8, fontBoundingBoxAscent: 12, fontBoundingBoxDescent: 4 });
+				if (k === 'getImageData') return () => ({ data: [] });
 				if (k === 'fillRect') return (x, y, w, h) => painted.push([t.fillStyle, x, y, w, h].join(' '));
 				if (k === 'drawImage') return (...a) => a.length === 9 && tinted.push(a[1] / 8);
 				if (k === 'fillText') return (text, x) => glyphs.push([text, ...t.font.match(/bold|italic/g) || [], x].join(' '));
@@ -298,12 +321,25 @@ const scriptedPage = `(async function() {
 		page.post({ type: 'frame', data: encoder.encode(cells.buffer, cols, rows) });
 		const answer = { events: events.slice(), running: page.running, text: [2, 3, 4, 5].map(i => surface.text(cols + i)),
 			again: encoder.encode(cells.buffer, cols, rows), painted: painted.filter(p => p.startsWith('rgb(16,0,0)')),
-			glyphs: glyphs, cursor: [] };
+			glyphs: glyphs.slice(), cursor: [] };
 		for (const line of [0x80, 0x40]) {
 			tinted.length = 0;
 			page.post({ type: 'frame', data: new Uint8Array(Uint32Array.of(cols, rows, 1, cols + 2, 0x48, line << 24, 0).buffer) });
 			answer.cursor.push(tinted.join(' '));
 		}
+		const extras = new DataView(new ArrayBuffer(cols * rows * 8)), n = 0x110000;
+		for (const [i, attrs] of [0x2000, 0x4000, 0x8].entries()) {
+			cells.setUint32(i * 12, i === 1 ? 0 : n, true);
+			cells.setUint16(i * 12 + 10, attrs, true);
+		}
+		for (const [i, v] of [1, 2, 3, 1].entries()) extras.setUint8(2 * 8 + 4 + i, v);
+		answer.clusters = ['\u2764\ufe0f', 'e\u0301'].map((text, i) => {
+			glyphs.length = painted.length = 0;
+			page.post({ type: 'cluster', n: n, text: text });
+			cells.setUint8(3 * 12, 0x41 + i);
+			page.post({ type: 'frame', data: encoder.encode(cells.buffer, cols, rows, extras.buffer) });
+			return { drawn: glyphs.slice(), text: [0, 1, 2].map(i => surface.text(i)), own: painted.filter(p => p.startsWith('rgb(1,2,3)')) };
+		});
 		page.post({ type: 'title', text: 'notes' });
 		for (const text of ['taken', 'refused']) page.post({ type: 'copy', text: text });
 		page.post({ type: 'bell' }); // no sound to be had here, and no harm
@@ -341,10 +377,12 @@ func TestAPageDrawsTheFramesItsOwnScriptEncodes(t *testing.T) {
 	defer settle.Release()
 	js.Global().Call("eval", src).Call("then", settle, settle)
 	// The mask's slots are 8 pixels wide: U+FFFD, the seven lines, then the glyphs as they came
-	const want = `{"events":[{"type":"resize","cols":80,"rows":24},{"type":"drawn"}],"running":true,"text":["H","i","一",""],` +
+	want := strings.NewReplacer("+fe0f", "\ufe0f", "+0301", "\u0301").Replace(`{"events":[{"type":"resize","cols":80,"rows":24},{"type":"drawn"}],"running":true,"text":["H","i","一",""],` +
 		`"again":null,"painted":["rgb(16,0,0) 16 16 8 16","rgb(16,0,0) 24 16 8 16","rgb(16,0,0) 32 16 8 16","rgb(16,0,0) 40 16 8 16"],` +
 		`"glyphs":["� 0","H 64","i bold 72","一 italic 84","一 italic 84"],"cursor":["8 7","8 6"],` +
-		`"title":"notes","copied":["taken","refused"],"notices":["Not copied: Refused."]}`
+		`"clusters":[{"drawn":["❤+fe0f 100","❤+fe0f 100","❤ 112","A 120"],"text":["❤+fe0f","","❤+fe0f"],"own":["rgb(1,2,3) 0 0 8 16"]},` +
+		`{"drawn":["e+0301 112","e+0301 100","e+0301 100","B 128"],"text":["e+0301","","e+0301"],"own":["rgb(1,2,3) 0 0 8 16"]}],` +
+		`"title":"notes","copied":["taken","refused"],"notices":["Not copied: Refused."]}`)
 	if got := <-done; got != want {
 		t.Fatalf("the page answered\n%s, want\n%s", got, want)
 	}

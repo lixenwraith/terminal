@@ -6,14 +6,16 @@ import (
 	"sort"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/lixenwraith/color"
 )
 
 // FrameEncoder appends to dst a frame of cols by rows cells as its drawer reads
 // one: the cells changed marks, as ChangedCells does, or every cell for a nil
-// changed. Frames draws the cursor over a frame laid out as CellFrame lays one
-// out; in any other the encoder draws it, as a glyph.Raster does.
+// changed. Frames draws the cursor over a frame laid out as CellFrame lays one out,
+// and puts the underlines' own colors behind it; in any other the encoder draws the
+// cursor, as a glyph.Raster does.
 type FrameEncoder func(dst []byte, cells []Cell, cols, rows int, changed []uint64) []byte
 
 // Frames hands the frames a Surface receives to a drawer in another runtime, a Java
@@ -24,8 +26,10 @@ type Frames struct {
 	mu     sync.Mutex
 	encode FrameEncoder
 	next   []Cell    // the newest frame flushed
+	under  []uint32  // its underlines' colors, as underColors has them
 	fw, fh int       // its size
 	shown  []Cell    // the frame the drawer holds
+	lined  []uint32  // its underlines' colors
 	fresh  bool      // next is not taken yet
 	whole  bool      // the next take is every cell
 	since  time.Time // when the oldest frame not taken was flushed
@@ -33,6 +37,10 @@ type Frames struct {
 	diff   []uint64  // the cells next changes from shown, as ChangedCells marks them
 	cursor Cursor    // drawn in each frame taken
 	over   overlay   // the cursor in the frame the drawer holds
+
+	bases   map[rune]rune // the first rune of each cluster named, drawn for it by an encoder of the drawer's own
+	renamed map[rune]bool // the clusters named since the last take
+	plain   []Cell        // next with those runes in place of the numbers
 }
 
 // overlay is the cursor as a frame has it: over the cells from the first up to the
@@ -53,15 +61,20 @@ func (o overlay) mark(m []uint64) {
 // attributes that CellColors leaves clear
 const cursorUnderline, cursorBar = 0x40 << 24, 0x80 << 24
 
+// cellRecords is how many records frame holds, 0 for one CellFrame did not lay out
+func cellRecords(frame []byte) int {
+	n := (len(frame) - 12) / 16
+	if n < 1 || int64(binary.LittleEndian.Uint32(frame[8:]))*16+12 != int64(len(frame)) {
+		return 0
+	}
+	return n
+}
+
 // draw puts the cursor over its cells in frame, where that is a CellFrame's and
 // holds their records: a block swaps a record's colors, a line is a bit of it
 func (o overlay) draw(frame []byte) {
 	const colors = 0xffffff
-	le := binary.LittleEndian
-	n := (len(frame) - 12) / 16
-	if n < 1 || int64(le.Uint32(frame[8:]))*16+12 != int64(len(frame)) {
-		return
-	}
+	le, n := binary.LittleEndian, cellRecords(frame)
 	record := func(k int) []byte { return frame[12+16*k:][:16] }
 	k := sort.Search(n, func(k int) bool { return int(le.Uint32(record(k))) >= o.from })
 	for ; k < n && int(le.Uint32(record(k))) < o.to; k++ {
@@ -98,9 +111,62 @@ func (f *Frames) SetEncoder(encode FrameEncoder) {
 // ColorMode is truecolor: a drawer paints RGB
 func (f *Frames) ColorMode() ColorMode { return ColorModeTrueColor }
 
-// Flush keeps a frame of width by height cells as the newest, replacing one not yet
-// taken; a frame short of its own size is dropped, as a terminal drops one
-func (f *Frames) Flush(cells []Cell, width, height int) {
+// underOwn marks a color underColors gives, black among them
+const underOwn = 1 << 24
+
+// underColors is the color each cell's underline has of its own, RGB under underOwn, and
+// 0 for one in the text's or no underline: empty where every cell's is 0
+func underColors(dst []uint32, cells []Cell, extras [][]Extra, width, height int) []uint32 {
+	dst = dst[:0]
+	for y, row := range extras[:min(len(extras), height)] {
+		for x, e := range row[:min(len(row), width)] {
+			if e.Kind != UnderRGB && e.Kind != UnderIndex || cells[y*width+x].Attrs&AttrUnderline == 0 {
+				continue
+			}
+			if len(dst) == 0 {
+				dst = slices.Grow(dst, width*height)[:width*height]
+				clear(dst)
+			}
+			dst[y*width+x] = underOwn | rgb(cellColor(e.Under, e.Kind == UnderIndex, false, color.RGB{}))
+		}
+	}
+	return dst
+}
+
+// markUnder adds to those m marks the cells whose underline's color now and was give apart
+func markUnder(m []uint64, now, was []uint32) {
+	at := func(colors []uint32, i int) uint32 {
+		if len(colors) == 0 {
+			return 0
+		}
+		return colors[i]
+	}
+	for i := range max(len(now), len(was)) {
+		if at(now, i) != at(was, i) {
+			m[i>>6] |= 1 << (i & 63)
+		}
+	}
+}
+
+// appendUnder puts behind a CellFrame's records a pair of words for each of them whose
+// underline has a color of its own: its cell's index and that color as RGB
+func appendUnder(frame []byte, under []uint32) []byte {
+	for k := range cellRecords(frame) {
+		i := binary.LittleEndian.Uint32(frame[12+16*k:])
+		if c := under[i]; c != 0 {
+			frame = appendWords(frame, i, c&^underOwn)
+		}
+	}
+	return frame
+}
+
+// Flush is FlushExtras with no plane
+func (f *Frames) Flush(cells []Cell, width, height int) { f.FlushExtras(cells, nil, width, height) }
+
+// FlushExtras keeps a frame of width by height cells as the newest, replacing one not yet
+// taken, and of the plane beside it the underlines' colors: a link changes no cell a
+// drawer draws. A frame short of its own size is dropped, as a terminal drops one.
+func (f *Frames) FlushExtras(cells []Cell, extras [][]Extra, width, height int) {
 	n := width * height
 	if width < 0 || height < 0 || len(cells) < n {
 		return
@@ -111,9 +177,26 @@ func (f *Frames) Flush(cells []Cell, width, height int) {
 		f.fw, f.fh, f.whole = width, height, true
 	}
 	f.next = append(f.next[:0], cells[:n]...)
+	f.under = underColors(f.under, cells, extras, width, height)
 	if !f.fresh {
 		f.fresh, f.since = true, time.Now()
 	}
+}
+
+// SetCluster has the next frame flushed draw anew the cells that hold n, the cluster runes
+// now and "" for none. A drawer of RuneFrame's records, told the text itself, has n in them;
+// an encoder of its own is handed the cluster's first rune in its place.
+func (f *Frames) SetCluster(n rune, runes string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.bases == nil {
+		f.bases, f.renamed = map[rune]rune{}, map[rune]bool{}
+	}
+	if f.renamed[n] = true; runes == "" {
+		delete(f.bases, n)
+		return
+	}
+	f.bases[n], _ = utf8.DecodeRuneInString(runes)
 }
 
 // SetCursor draws c in the frames taken from the next on, the newest frame taken
@@ -166,26 +249,64 @@ func (f *Frames) Take() []byte {
 			f.over.mark(f.diff)
 			over.mark(f.diff)
 		}
+		markUnder(f.diff, f.under, f.lined)
+		if len(f.renamed) > 0 {
+			for i, c := range f.next {
+				if c.Rune >= ClusterFirst && f.renamed[c.Rune] {
+					f.diff[i>>6] |= 1 << (i & 63)
+				}
+			}
+		}
+		clear(f.renamed)
 		if !slices.ContainsFunc(f.diff, func(w uint64) bool { return w != 0 }) {
 			return nil
 		}
 		changed = f.diff
 	}
-	encode := f.encode
-	if encode == nil {
+	encode, cells := f.encode, f.next
+	switch {
+	case encode == nil && f.bases == nil:
 		encode = RuneFrame
+	case encode == nil:
+		encode = f.named
+	case f.bases != nil:
+		f.plain = append(f.plain[:0], f.next...)
+		for i := range f.plain {
+			if c := &f.plain[i]; c.Rune >= ClusterFirst {
+				if c.Rune = f.bases[c.Rune]; c.Rune == 0 {
+					c.Rune = utf8.RuneError
+				}
+			}
+		}
+		cells = f.plain
 	}
-	f.out = encode(f.out[:0], f.next, f.fw, f.fh, changed)
-	over.draw(f.out)
-	f.shown, f.over = append(f.shown[:0], f.next...), over
+	f.out = encode(f.out[:0], cells, f.fw, f.fh, changed)
+	if over.draw(f.out); len(f.under) > 0 {
+		f.out = appendUnder(f.out, f.under)
+	}
+	clear(f.renamed)
+	f.shown, f.lined, f.over = append(f.shown[:0], f.next...), append(f.lined[:0], f.under...), over
 	return f.out
+}
+
+// named is RuneFrame but for a cluster that has no name, or a wide one in one column, which
+// is U+FFFD as a Terminal draws it
+func (f *Frames) named(dst []byte, cells []Cell, cols, rows int, changed []uint64) []byte {
+	return CellFrame(dst, cells, cols, rows, changed, func(r rune, attrs Attr) uint32 {
+		if r >= ClusterFirst {
+			if n := RuneWidth(f.bases[r]); n == 0 || n == 2 && attrs&(AttrWide|AttrSpacer) == 0 {
+				r = utf8.RuneError
+			}
+		}
+		return uint32(r)
+	})
 }
 
 // CellFrame appends a frame as little-endian 32-bit words: cols, rows and the count
 // of records, then a record for each cell changed marks and a pair's other half, or
 // for every cell when changed is nil: its index, the id of the glyph CellGlyph gives
 // it (a drawer's name for it), and its foreground and background as RGB, under the
-// low byte of its attributes and the high one
+// low byte of its attributes and the high one; Frames puts underlines' colors behind
 func CellFrame(dst []byte, cells []Cell, cols, rows int, changed []uint64, id func(rune, Attr) uint32) []byte {
 	at, n := len(dst), len(cells)
 	dst = appendWords(dst, uint32(cols), uint32(rows), 0)
@@ -214,8 +335,8 @@ func CellFrame(dst []byte, cells []Cell, cols, rows int, changed []uint64, id fu
 	return dst
 }
 
-// RuneFrame is a CellFrame whose ids are the runes a Terminal's Flush would draw,
-// for a drawer that keeps glyphs of its own
+// RuneFrame is a CellFrame whose ids are the runes a Terminal's Flush would draw, and a
+// cluster's number, for a drawer that keeps glyphs of its own
 func RuneFrame(dst []byte, cells []Cell, cols, rows int, changed []uint64) []byte {
 	return CellFrame(dst, cells, cols, rows, changed, func(r rune, _ Attr) uint32 { return uint32(r) })
 }
@@ -254,7 +375,8 @@ var (
 // CellGlyph is the rune a drawer draws in cell x of a row, and the attributes it
 // draws it with: the cell's styles but the two CellColors resolves. A pair is its
 // wide rune in both cells, the left half under AttrWide and the right one under
-// AttrSpacer; any other cell is what CellRune gives it, one column under neither.
+// AttrSpacer; any other cell is what CellRune gives it, one column under neither. A
+// cluster is its number, in one column or a pair, U+FFFD where the number has no name.
 func CellGlyph(row []Cell, x int) (rune, Attr) {
 	c := &row[x]
 	attrs := c.Attrs & drawnAttrs
@@ -264,6 +386,9 @@ func CellGlyph(row []Cell, x int) (rune, Attr) {
 		return c.Rune, attrs | AttrWide
 	case x > 0 && pairs(row, x-1):
 		return row[x-1].Rune, attrs | AttrSpacer
+	}
+	if c.Rune >= ClusterFirst {
+		return c.Rune, attrs
 	}
 	return CellRune(c.Rune), attrs
 }

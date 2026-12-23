@@ -99,6 +99,7 @@ type hostTerm struct {
 	focus atomic.Bool // SetFocusMode asked for the host's focus events
 
 	mu        sync.Mutex
+	clusters  map[rune]string // as the host was handed them
 	pumping   bool
 	finalized bool
 	cursor    Cursor      // as the program has it
@@ -106,11 +107,11 @@ type hostTerm struct {
 	blinker   *time.Timer // wakes for a blink's next half
 }
 
-// NewWithHost creates a Terminal over h, open already: Init opens nothing, and a
-// paste is one EventPaste whatever the paste mode. What else h may have is found on
-// it: Close, for Fini, SetTitle(string), Copy(Selection, string) bool, Bell(), and
-// SetCursor(Cursor), handed the whole cursor as it changes, in a steady shape, and
-// one that blinks shown and hidden in turn, from a goroutine of the Terminal's
+// NewWithHost creates a Terminal over h, open already: Init opens nothing, and a paste is
+// one EventPaste whatever the paste mode. What else h may have is found on it: Close, for
+// Fini, SetTitle(string), Copy(Selection, string) bool, Bell(), FlushExtras as a Terminal's,
+// and, told what changes, SetCluster(rune, string), "" for none, and SetCursor(Cursor), in a
+// steady shape, one that blinks shown and hidden in turn from a goroutine of the Terminal's
 func NewWithHost(h Host) Terminal {
 	return &hostTerm{
 		Host:        h,
@@ -196,6 +197,40 @@ func (t *hostTerm) ResizeChan() <-chan ResizeEvent { return t.resizeCh }
 
 // Waits is false: a host keeps the newest frame alone and draws it at its own pace
 func (t *hostTerm) Waits() bool { return false }
+
+// FlushExtras hands a host that draws an underline in a color the plane too, any other the
+// cells alone. The links in it are the program's to show, as their numbers.
+func (t *hostTerm) FlushExtras(cells []Cell, extras [][]Extra, width, height int) {
+	if h, ok := t.Host.(interface {
+		FlushExtras(cells []Cell, extras [][]Extra, width, height int)
+	}); ok && len(extras) > 0 {
+		h.FlushExtras(cells, extras, width, height)
+		return
+	}
+	t.Flush(cells, width, height)
+}
+
+// SetCluster hands a host that draws clusters the runes n names, where they change
+func (t *hostTerm) SetCluster(n rune, runes string) (named bool) {
+	if n < ClusterFirst || n-ClusterFirst >= ClusterMost {
+		return false
+	}
+	runes = clusterText(runes)
+	asked(t, func(h interface{ SetCluster(n rune, runes string) }) {
+		if named = runes != ""; t.clusters[n] == runes {
+			return
+		}
+		if t.clusters == nil {
+			t.clusters = map[rune]string{}
+		}
+		t.clusters[n] = runes
+		h.SetCluster(n, runes)
+	})
+	return named
+}
+
+// SetLink names none: a host shows no link
+func (t *hostTerm) SetLink(uint32, string) bool { return false }
 
 // Clear is a frame of blank cells: a host takes frames and nothing else
 func (t *hostTerm) Clear(bg color.RGB) {

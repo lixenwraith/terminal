@@ -31,11 +31,13 @@ type outputBuffer struct {
 	rep         bool        // the terminal repeats the last character (REP), as Init's probe found
 
 	diff []uint64 // a row's cells to draw, as ChangedCells marks them
-	wide []bool   // the front's rows that may hold a rune under AttrWide
+	rows []uint8  // what each row of the front holds past a rune a column: rowWide and the bits beside it
 
 	// The rows the screen is not known to show the front's cells in, from the
 	// first up to the second: a new size's, and those a scroll brought in
 	unknown [2]int
+	care    [2]int // the rows rowDiff looks at past their cells, those unknown among them
+	limit   int    // the column a span draws up to
 
 	// Style state for coalescing, the pen, and lastKey, the styleKey of a cell
 	// in the pen's style: such a cell needs no SGR
@@ -44,6 +46,14 @@ type outputBuffer struct {
 	lastAttr  Attr
 	lastKey   uint64
 	lastValid bool
+
+	extras [][]Extra // the plane of the frame being drawn, nil for none
+	plane  []Extra   // the front's, width a row, of the rows rowExtra marks
+	planed bool      // one of them does
+	drawn  uint8     // rowExtra and rowLink as the row being drawn has them
+	link   uint32    // the link open, and the underline's color set: a row ends with neither
+	under  Extra
+	names
 }
 
 // writerAdapter adapts Backend to io.Writer
@@ -70,12 +80,15 @@ func (o *outputBuffer) resize(width, height int) {
 	} else {
 		o.front = o.front[:size]
 	}
-	if len(o.wide) < height {
-		o.wide = make([]bool, height)
+	if len(o.rows) < height {
+		o.rows = make([]uint8, height)
 	}
+	clear(o.rows)
 	o.width = width
 	o.height = height
+	o.limit = width
 	o.unknown = [2]int{0, height}
+	o.settled()
 	o.lastValid = false
 	o.cursorValid = false
 }
@@ -183,6 +196,15 @@ func lastSet(m []uint64) int {
 	return 0
 }
 
+// lastBefore is one past the last cell before end that m marks, 0 when it marks none
+func lastBefore(m []uint64, end int) int {
+	k := (end - 1) >> 6
+	if w := m[k] << (63 - (end-1)&63); w != 0 {
+		return end - bits.LeadingZeros64(w)
+	}
+	return lastSet(m[:k])
+}
+
 // flush renders the back buffer into buf, diffing against front buffer
 func (o *outputBuffer) flush(cells []Cell, width, height int) {
 	if width != o.width || height != o.height {
@@ -234,16 +256,18 @@ func (o *outputBuffer) flush(cells []Cell, width, height int) {
 				}
 			}
 		}
-		if o.wide[y] {
-			o.widen(row, front)
-			x = nextSet(o.diff, 0, width)
-		}
 		changed++
+		if o.rows[y] != 0 {
+			b = o.apart(b, row, front, y)
+			continue
+		}
 		end := lastSet(o.diff)
 		b = o.span(b, row, o.diff, x, end, y)
 		copy(front[x:end], row[x:end])
 	}
-	o.unknown = [2]int{}
+	if o.unknown = [2]int{}; o.care[1] != 0 {
+		o.settled()
+	}
 
 	// A frame that changed no cell writes nothing, the reset and markers included,
 	// but what its cursor changed
@@ -298,19 +322,24 @@ func (o *outputBuffer) giveBack() {
 }
 
 // rowDiff marks in diff the cells of row y to draw: those that differ from the
-// front's, and every cell where the screen is not known to show the front's
+// front's, in their extras too or in what those or their numbers stand for, and every
+// cell where the screen is not known to show the front's
 func (o *outputBuffer) rowDiff(row, front []Cell, y int) {
 	o.diff = ChangedCells(o.diff, row, front)
-	if y < o.unknown[0] || y >= o.unknown[1] {
+	if y < o.care[0] || y >= o.care[1] {
 		return
 	}
-	o.wide[y] = false // drawn whole, the row sets it again
-	for i := range o.diff {
-		o.diff[i] = ^uint64(0)
+	if y >= o.unknown[0] && y < o.unknown[1] {
+		o.rows[y] = 0 // drawn whole, the row sets it again
+		for i := range o.diff {
+			o.diff[i] = ^uint64(0)
+		}
+		if n := len(row) & 63; n != 0 {
+			o.diff[len(o.diff)-1] = 1<<n - 1
+		}
 	}
-	if n := len(row) & 63; n != 0 {
-		o.diff[len(o.diff)-1] = 1<<n - 1
-	}
+	o.markNamed(front, y)
+	o.markExtras(y)
 }
 
 // widen marks the rest of each pair, of the front or of row, that a marked cell
@@ -392,8 +421,12 @@ func (o *outputBuffer) scroll(b []byte, cells []Cell, top, x0, x1, above, w, h, 
 			}
 		}
 		copy(o.front[to*w:(to+span-n)*w], o.front[from*w:(from+span-n)*w])
-		copy(o.wide[to:to+span-n], o.wide[from:from+span-n])
+		copy(o.rows[to:to+span-n], o.rows[from:from+span-n])
+		if o.planed {
+			copy(o.plane[to*w:(to+span-n)*w], o.plane[from*w:(from+span-n)*w])
+		}
 		o.unknown = [2]int{in, in + n}
+		o.settle()
 		o.cursorValid = false
 		return append(b, csiMarginReset...), true, 0
 	}
@@ -412,12 +445,13 @@ func cellBytes(c []Cell) []byte {
 }
 
 // span draws row y's changed cells, the ones m marks, from x to end, x and end-1
-// among them. A gap of up to 3 unchanged cells in the style before it is drawn
-// again, about the bytes of a cursor move; a longer one, or one an SGR would
-// interrupt, is moved over. Where the terminal repeats, a run of cells that draw
-// alike goes as its first cell and CSI n b. A wide rune goes once for its pair.
+// among them. A gap of up to 3 unchanged cells in the style before it is drawn again,
+// about the bytes of a cursor move; a longer one, or one an SGR would interrupt, is moved
+// over. Where the terminal repeats, a run of cells that draw alike goes as its first and
+// CSI n b. A wide rune goes once for its pair, and a cluster ends its segment.
 func (o *outputBuffer) span(b []byte, row []Cell, m []uint64, x, end, y int) []byte {
 	rw, stride := cellWords(row), runFar
+segments:
 	for x < end {
 		segEnd, next := end, end
 		for p := x; ; {
@@ -456,8 +490,9 @@ func (o *outputBuffer) span(b []byte, row []Cell, m []uint64, x, end, y int) []b
 					b = append(b, byte(r))
 				} else if c := CellRune(r); c != utf8.RuneError {
 					b = utf8.AppendRune(b, c)
-				} else {
-					b, x = o.glyph(b, row, x, y)
+				} else if b, x = o.glyph(b, row, x, y); x < 0 {
+					x, end = ^x, lastBefore(m, o.limit)
+					continue segments
 				}
 			}
 			if reps > 0 {
@@ -472,21 +507,27 @@ func (o *outputBuffer) span(b []byte, row []Cell, m []uint64, x, end, y int) []b
 }
 
 // glyph draws row[x], whose rune a cell draws as U+FFFD alone: under AttrWide with
-// its spacer after it, the rune in both and the next cell to draw past the spacer
+// its spacer after it, the rune in both and the next cell to draw past the spacer; a
+// cluster's number as cluster does
 func (o *outputBuffer) glyph(b []byte, row []Cell, x, y int) ([]byte, int) {
 	if row[x].Attrs&AttrWide != 0 {
-		if o.wide[y] = true; pairs(row, x) {
-			return utf8.AppendRune(b, row[x].Rune), x + 1
-		}
+		o.rows[y] |= rowWide
+	}
+	switch {
+	case row[x].Rune >= ClusterFirst:
+		return o.cluster(b, row, x, y)
+	case pairs(row, x):
+		return utf8.AppendRune(b, row[x].Rune), x + 1
 	}
 	return utf8.AppendRune(b, utf8.RuneError), x
 }
 
-// pairs reports whether row[x] and row[x+1] are a pair: a rune two columns wide
-// under AttrWide and not AttrSpacer, then its spacer, under AttrSpacer with no rune
+// pairs reports whether row[x] and row[x+1] are a pair: a rune two columns wide, or a
+// cluster's number, under AttrWide and not AttrSpacer, then its spacer, under AttrSpacer
+// with no rune
 func pairs(row []Cell, x int) bool {
 	return row[x].Attrs&(AttrWide|AttrSpacer) == AttrWide && x+1 < len(row) &&
-		row[x+1].Attrs&AttrSpacer != 0 && row[x+1].Rune == 0 && RuneWidth(row[x].Rune) == 2
+		row[x+1].Attrs&AttrSpacer != 0 && row[x+1].Rune == 0 && (row[x].Rune >= ClusterFirst || RuneWidth(row[x].Rune) == 2)
 }
 
 // runFar and runNear are how far apart nextRun compares cells, in a row before a
@@ -509,8 +550,8 @@ func nextRun(row []Cell, rw []uint32, x, end, stride int) (int, int) {
 			continue
 		}
 		c, s, e := &row[i], i, i+1
-		if c.Attrs&(AttrWide|AttrSpacer) != 0 {
-			continue // the half of a pair, or a cell that may be one, draws apart
+		if c.Attrs&(AttrWide|AttrSpacer) != 0 || c.Rune >= ClusterFirst {
+			continue // the half of a pair, or a cell that may be one, draws apart, as a cluster does
 		}
 		if blank(c) {
 			for s > x && blankOn(&row[s-1], c) {
@@ -559,12 +600,16 @@ func OneColumn(r rune) bool { return CellRune(r) == r }
 // CellRune is the rune a cell draws for r, one glyph in one column where the
 // terminal draws ambiguous-width runes (box drawing, U+FFFD) narrow: r itself, or
 // a space or U+FFFD in place of a rune that would not take one column. A pair, a
-// wide rune under AttrWide and its spacer, draws the rune itself in two.
+// wide rune under AttrWide and its spacer, draws the rune itself in two. A cluster's
+// number is U+FFFD, for whoever draws it without its name.
 func CellRune(r rune) rune {
 	if uint32(r) < 0x10000 && plain[r>>6]&(1<<(r&63)) != 0 {
 		return r
 	}
 	if !utf8.ValidRune(r) {
+		if r >= ClusterFirst {
+			return utf8.RuneError
+		}
 		return ' '
 	}
 	for _, k := range &drawnAs {
@@ -578,7 +623,7 @@ func CellRune(r rune) rune {
 // RuneWidth is the columns a terminal draws r in, by the tables CellRune reads: 2
 // for a wide, fullwidth or emoji rune, 0 for one it acts on, hides or draws in
 // none or its neighbor's cluster, 1 for any other. A cell under AttrWide holds a
-// rune of 2.
+// rune of 2. A cluster's number is 0: its cell says its columns.
 func RuneWidth(r rune) int {
 	switch {
 	case uint32(r) < 0x10000 && plain[r>>6]&(1<<(r&63)) != 0:
@@ -841,7 +886,9 @@ func (o *outputBuffer) appendDelta(b []byte, fg, bg color.RGB, attr Attr, fgChan
 	// which names each style, an underline's shape after it
 	delta, reset := len(b)-at, 1+2*bits.OnesCount(uint(now&^AttrUnderlineShape))
 	if now&AttrUnderlineShape != 0 {
-		reset += 2
+		// An xterm before 395 takes a sub-parameter it does not know as SGR 30: the text's
+		// color goes after a shape
+		reset, fgChanged = reset+2, fgChanged || on&AttrUnderline != 0
 	}
 	var scratch [sgrRoom]byte
 	if delta >= reset && !fgChanged {
@@ -997,7 +1044,8 @@ func (o *outputBuffer) cleared(bg color.RGB, attr Attr) {
 	for i := range o.front {
 		o.front[i] = Cell{Rune: ' ', Bg: bg, Attrs: attr & AttrBgColor}
 	}
-	clear(o.wide)
+	clear(o.rows)
+	o.settled()
 }
 
 func (o *outputBuffer) invalidateCursor() {

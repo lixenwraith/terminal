@@ -25,6 +25,15 @@ var (
 	csiTitlePush = []byte("\x1b[22;0t")
 	csiTitlePop  = []byte("\x1b[23;0t")
 
+	// A link (OSC 8), up to its number as its id and the ; and URI that ST ends, and its
+	// close; an underline's color (SGR 58), whose sub-parameters a terminal without it
+	// skips, up to its first channel or its index, and the text's again (59)
+	oscLink       = []byte("\x1b]8;id=")
+	oscLinkEnd    = []byte("\x1b]8;;\x1b\\")
+	csiUnderRGB   = []byte("\x1b[58:2::")
+	csiUnderIndex = []byte("\x1b[58:5:")
+	csiUnderText  = []byte("\x1b[59m")
+
 	// A margin's reset, the whole screen scrolling again (DECSTBM), and the
 	// reverse index that scrolls a margin down at its head (RI)
 	csiMarginReset  = []byte("\x1b[r")

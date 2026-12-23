@@ -228,6 +228,8 @@ from the strike's texture, as [`glyph`](glyph/README.md) lays them out. The
   automatic capability detection, and the terminal's own default colors
 - Double-buffered output with cell-level diffing: only changed cells emit
   sequences, and a frame allocates nothing, its buffers made once and reused
+- Grapheme clusters, links and underlines in a color of their own, by number or in a
+  plane beside the cells: a cell stays 12 bytes, and a frame without them pays nothing
 - Raw stdin parsing, without allocation for common input: keys, modifiers, UTF-8
   runes, SGR mouse, resize, bracketed paste, focus, and key releases and keys in
   full where the terminal has them
@@ -282,7 +284,11 @@ is found on it: `Fini` calls its `Close` and `Suspend` its `Suspend`, which a
 window answers by minimizing, and `SetTitle`, `Copy` and `Bell` go to its own. A
 window has the three; a page names its document, copies to the browser's
 clipboard, which a browser allows soon after a key or a press, and sounds a short
-tone; a phone's view has those its app adds to `android.View`.
+tone; a phone's view has those its app adds to `android.View`. `SetCluster` goes to
+a host's as a cluster's runes change, and `FlushExtras` hands it a frame's
+[plane](#clusters-links-and-underlines-in-a-color), of which it draws the underlines'
+colors. A link in it is a number: what one leads to and how it shows is the program's,
+and `SetLink` over a host names none.
 
 The cursor calls hand the whole `Cursor` to the host's `SetCursor` as it
 changes, in one of three steady shapes: `CursorBlock`, a host's own,
@@ -312,8 +318,11 @@ every cell after a resize, a `Sync` or a `SetEncoder`.
 for each cell its index, an id for its glyph, and its colors from `CellColors`
 (reverse, dim and a palette index resolved, the terminal's own as light gray on
 black), each under a byte of the attributes left to draw. `CellGlyph` gives those
-with the rune, a wide one's in both its cells, each half marked. `RuneFrame`, the
-default, has that rune as the id, for a drawer that keeps glyphs of its own;
+with the rune, a wide one's in both its cells, each half marked. Behind the counted
+records come the index and the color of each underline of its own among them, which a
+drawer may leave unread. `RuneFrame`, the default, has the rune as the id, for a drawer
+that keeps glyphs of its own, and a cluster's number, whose runes `SetCluster` told
+that drawer; an encoder of the drawer's own is handed a cluster's first rune.
 [`glyph`](glyph/README.md) lays out the bits, and has the encoders of a drawer
 that paints from a bitmap face.
 
@@ -333,7 +342,9 @@ passes it to `Flush`, which diffs it against the frame flushed before:
   costs one compare and sends nothing, and an attribute change sends the
   attributes turned off and on and the colors that changed, where that is
   shorter than a reset and both colors; 16 colors restate the style from a
-  reset, as a console's bright colors set bold. A blank (a space or no rune,
+  reset, as a console's bright colors set bold. The foreground goes again behind an
+  underline's shape or color, whose sub-parameters an xterm before 395 takes for
+  SGR 30, black. A blank (a space or no rune,
   neither underlined, reversed nor struck through) shows its background alone,
   so it takes that alone, the foreground kept for the glyph after it.
 - A frame whose rows moved 1 to 3 up or down scrolls them, where at least half
@@ -375,7 +386,8 @@ passes it to `Flush`, which diffs it against the frame flushed before:
   (a pasted escape, a bidi override, a line separator) is drawn as a space,
   and a rune a terminal draws in no column, in two or in its neighbor's
   cluster (a combining or spacing mark, a wide or emoji rune) as U+FFFD, but
-  for a wide rune and its spacer, a pair ([below](#cells-and-attributes)).
+  for a wide rune and its spacer, a pair, and a cluster by its number
+  ([below](#cells-and-attributes)).
   `CellRune(r)` is the rune a cell draws for `r`, and `OneColumn(r)` whether
   that is `r` itself, for a host that escapes or replaces the others its own way.
 
@@ -398,7 +410,8 @@ write, in a write or not yet taken, `Flush` keeps only the newest frame, drawn
 once that output is out, so a program that draws faster than the goroutine runs
 sends no frame it has replaced; control sequences (mouse, paste, `Clear`) queue
 behind it in call order. The frame drawn in its place ends at the cursor as it is
-then, so a program that places a shown cursor with each frame queues none.
+then, so a program that places a shown cursor with each frame queues none, and its
+clusters and links are what their numbers name then.
 `Blocked()` reports how long the write in flight has waited, so a caller can
 stop composing frames nobody will see. `Fini` waits up to two seconds for the
 restoring sequences, then restores the termios without them.
@@ -504,8 +517,10 @@ its cells by it.
 A window, a page and a phone's view draw every style, a blink steady: the lines in
 code at the cell's size, bold and italic in the faces of the font handed to them,
 which a page's browser makes of a font without. A page draws a wide rune from the
-system's fonts, an emoji in shades of the cell's color; a window and a view hold
-no glyph for one and draw U+FFFD across its two cells.
+system's fonts, an emoji in shades of the cell's color, and a cluster as those fonts
+join it; a window and a view hold no glyph for a wide rune and draw U+FFFD across its
+two cells, and of a cluster draw the first rune. A window whose raster draws asks the
+faces a font falls back to ([`glyph`](glyph/README.md)) for either whole.
 
 `Attr` is 16 bits wide; past the styles, bits say how to read a cell's colors:
 - With `AttrFg256` / `AttrBg256` set, `Fg.R` / `Bg.R` holds an xterm-256
@@ -518,6 +533,70 @@ no glyph for one and draw U+FFFD across its two cells.
 - With `AttrFgDefault` / `AttrBgDefault` set, the color is the terminal's own
   (SGR 39/49), whatever `Fg` / `Bg` hold: an application keeps a light or
   dark terminal's background without knowing which it is.
+
+### Clusters, links and underlines in a color
+
+What a cell may hold past one rune and its style goes by number, or in a plane beside
+the cells:
+
+```go
+term.SetCluster(terminal.ClusterFirst, "e\u0301") // é as a letter and its mark
+cells[0].Rune = terminal.ClusterFirst
+
+term.SetLink(1, "https://example.com/")
+extras := [][]terminal.Extra{{ // the first row's, and no other row has any
+    {},
+    {Link: 1},
+    {Under: color.Amber, Kind: terminal.UnderRGB},
+}}
+term.FlushExtras(cells, extras, w, h)
+```
+
+- A cluster is a `Rune` from `ClusterFirst` (0x110000) on, one of `ClusterMost`
+  (65,536) numbers the program gives out and `SetCluster` names. Its cell says its
+  columns: one, or two under `AttrWide` with a spacer after it, as a wide rune's. It
+  goes as one string of at most 32 runes, less controls, line separators, bidi controls
+  and a joiner nothing follows, and in one column less U+FE0F, which has kitty and tmux
+  take two. A number of no name, and a cluster in one column whose first rune takes two,
+  is U+FFFD.
+- A terminal may give a cluster other columns than its cell does: many draw an emoji
+  joined of three as three. So past each the cursor moves from the row's start, and the
+  cells it may have drawn over are drawn with it: the next cell is where the program put
+  it. At a row's end what such a terminal shows in the cluster's cell is its own, as a
+  rule the last of the runes. Auto-wrap is off, so nothing wraps or scrolls there, in the
+  last row either.
+- The plane's `extras[y][x]` is what cell `y*width+x` holds past its 12 bytes. A row may
+  be nil or end early, and rows may be missing: there is no extra there. What lies past
+  the frame is not read. `Flush` is a frame with no plane: after it no underline has a
+  color of its own and no cell a link.
+- An underline's color goes as SGR 58 with sub-parameters, and 59 for the text's again;
+  in 256 colors as the nearest index, in 16 or none not at all.
+- A link goes as OSC 8 around its run, its number the id, closed at the row's end and
+  opened by that id in the next, so a terminal takes its runs for one link; none goes in
+  16 colors, a text console's. `SetLink` refuses a URI past 2,048 bytes, leaves its
+  controls out and percent-encodes what is past ASCII, so none ends the sequence that
+  carries it. The 4,096 links named last are held, whatever their numbers. A cell whose
+  link has no name sends none.
+- Naming a number, the first time too, has the next frame draw each cell on the screen
+  that holds it, changed or not, so a link's URI may come after its cells. A frame held
+  back is drawn by the names there are when it is drawn: a program that shows one of
+  several sources, each with numbers of its own, names the shown one's ahead of its
+  frame, and that frame is right whatever a held one left on the screen.
+
+At 240x66 in truecolor, over the same frame without
+([doc/termbench.md](doc/termbench.md)):
+
+```
+a colored underline, in runs of six   21 ns and 7 bytes a cell
+a link, five of 30 cells              19 ns and 2 bytes a cell
+a letter with a mark                  26 ns and 9 bytes a cell
+an emoji joined of several            19 bytes a pair, and less time than one alone
+naming a cluster                      0.16 µs, or 4 ns where it is named that already
+naming a link                         0.10 µs, or 0.07 where it is named that already
+the frame after a name, where the     a look at their rows, 50 µs where a tenth of all
+  screen holds numbers of its kind    cells hold one of their own
+  screen holds none                   nothing
+```
 
 ## Color system
 

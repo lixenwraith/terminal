@@ -58,8 +58,9 @@ const (
 	AttrBgColor Attr = AttrBg256 | AttrBgDefault
 )
 
+// Cell is one column of a frame, or under AttrWide the first of two, in 12 bytes
 type Cell struct {
-	Rune  rune
+	Rune  rune // or the number SetCluster names a cluster by
 	Fg    color.RGB
 	Bg    color.RGB
 	Attrs Attr
@@ -98,6 +99,25 @@ type Terminal interface {
 	// It never waits on the terminal: while the writer has output it has not
 	// written, the frame is held and drawn once that is out, a newer one replacing it
 	Flush(cells []Cell, width, height int)
+
+	// FlushExtras is Flush with a plane beside the cells: extras[y][x] is what cells[y*width+x]
+	// holds past its twelve bytes. A row that is nil or short of width holds none past its
+	// end, as the rows past the last do, and what lies past width or height is not read.
+	// Flush is a frame with none: after it no underline has a color and no cell a link
+	FlushExtras(cells []Cell, extras [][]Extra, width, height int)
+
+	// SetCluster has n, one of ClusterMost from ClusterFirst on, stand in a cell's Rune for
+	// a grapheme cluster, "" for none, and reports whether it does now: runes past 32 and
+	// controls are left out. The program numbers its clusters and may number one again: the
+	// next frame draws anew each cell on the screen that holds n, the first time too, and a
+	// frame held is drawn with the names there are then. One that names none is U+FFFD
+	SetCluster(n rune, runes string) bool
+
+	// SetLink has n, any but 0, stand in an Extra's Link for uri, "" for none, as SetCluster
+	// does for a cluster, and reports whether it does now: not past 2048 bytes, and over a
+	// host never, whose links are the program's to show. The 4096 named last are held; a
+	// cell whose link has no name sends none
+	SetLink(n uint32, uri string) bool
 
 	// Blocked reports how long the terminal has held the write in flight, zero
 	// while output drains. A terminal that stops reading (a hidden tab, a client
@@ -263,6 +283,7 @@ type termImpl struct {
 	queued     []byte
 	writing    []byte // owned by writeLoop
 	held       []Cell
+	heldExtras [][]Extra
 	heldW      int
 	heldH      int
 	holding    bool
@@ -611,10 +632,13 @@ func (t *termImpl) ColorMode() ColorMode {
 	return t.output.colorMode
 }
 
-// Flush renders cells and queues them for the terminal, or holds them while the
+// Flush is a frame with no plane
+func (t *termImpl) Flush(cells []Cell, width, height int) { t.FlushExtras(cells, nil, width, height) }
+
+// FlushExtras renders a frame and queues it for the terminal, or holds it while the
 // writer has output to finish (a write out, or what it has yet to take) and while
 // suspended. Holds lock for entire operation to prevent race with Clear/MoveCursor
-func (t *termImpl) Flush(cells []Cell, width, height int) {
+func (t *termImpl) FlushExtras(cells []Cell, extras [][]Extra, width, height int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
@@ -632,6 +656,7 @@ func (t *termImpl) Flush(cells []Cell, width, height int) {
 	}
 	if waits, paced := t.waitsLocked(); waits {
 		t.held = append(t.held[:0], cells[:min(len(cells), width*height)]...)
+		t.heldExtras = copyExtras(t.heldExtras, extras, width, height)
 		t.heldW, t.heldH, t.holding = width, height, true
 		if paced {
 			t.paceWakeLocked()
@@ -640,7 +665,31 @@ func (t *termImpl) Flush(cells []Cell, width, height int) {
 	}
 	// A frame is a whole screen, so one rendered now supersedes any held
 	t.holding = false
-	t.renderLocked(cells, width, height)
+	t.renderLocked(cells, extras, width, height)
+}
+
+// copyExtras is what src holds of a frame, in dst's storage
+func copyExtras(dst, src [][]Extra, width, height int) [][]Extra {
+	src = src[:min(len(src), height)]
+	dst = slices.Grow(dst[:0], len(src))[:len(src)]
+	for y, row := range src {
+		dst[y] = append(dst[y][:0], row[:min(len(row), width)]...)
+	}
+	return dst
+}
+
+// SetCluster names a cluster, for the frames drawn from here on
+func (t *termImpl) SetCluster(n rune, runes string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return !t.finalized && t.output.setCluster(n, runes)
+}
+
+// SetLink names a link, for the frames drawn from here on
+func (t *termImpl) SetLink(n uint32, uri string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return !t.finalized && t.output.setLink(n, uri)
 }
 
 // waitsLocked reports whether a frame flushed now waits, as one does while
@@ -652,7 +701,7 @@ func (t *termImpl) waitsLocked() (waits, paced bool) {
 }
 
 // renderLocked diffs one frame into the queue. Caller MUST hold mu.
-func (t *termImpl) renderLocked(cells []Cell, width, height int) {
+func (t *termImpl) renderLocked(cells []Cell, extras [][]Extra, width, height int) {
 	// A frame of a size the terminal no longer has would draw over the wrong rows: it
 	// is dropped, the cursor's calls it took go without it, and a program no resize
 	// told of the size is told it once
@@ -671,7 +720,7 @@ func (t *termImpl) renderLocked(cells []Cell, width, height int) {
 	}
 
 	if t.pace.state == paceOff {
-		t.output.flush(cells, width, height)
+		t.output.flushExtras(cells, extras, width, height)
 		t.sendLocked()
 		return
 	}
@@ -681,7 +730,7 @@ func (t *termImpl) renderLocked(cells []Cell, width, height int) {
 		t.output.buf = append(t.output.buf, csiStatus...)
 	}
 	n := len(t.output.buf)
-	t.output.flush(cells, width, height)
+	t.output.flushExtras(cells, extras, width, height)
 	if n := len(t.output.buf) - n; n > 0 && t.pace.request(now, n) {
 		t.output.buf = append(t.output.buf, csiStatus...)
 	}
@@ -693,7 +742,7 @@ func (t *termImpl) renderLocked(cells []Cell, width, height int) {
 func (t *termImpl) releaseLocked() {
 	if t.holding {
 		t.holding = false
-		t.renderLocked(t.held, t.heldW, t.heldH)
+		t.renderLocked(t.held, t.heldExtras, t.heldW, t.heldH)
 	}
 }
 
@@ -777,8 +826,9 @@ func (t *termImpl) Clear(bg color.RGB) {
 const cursorWait = time.Millisecond
 
 // cursorShaped and titlePushed are whether a Terminal gave the terminal a cursor's
-// shape or a title of its own, for EmergencyReset to give the terminal's back
-var cursorShaped, titlePushed atomic.Bool
+// shape or a title of its own, for EmergencyReset to give the terminal's back, and
+// linked whether it opened a link, which a frame cut short leaves open
+var cursorShaped, titlePushed, linked atomic.Bool
 
 func (t *termImpl) SetCursorVisible(visible bool) {
 	t.setCursor(func(c *Cursor) { c.Visible = visible })
@@ -1327,6 +1377,9 @@ func EmergencyReset(w io.Writer) {
 	// times out, and could leave a scroll margin set
 	w.Write(csiSyncEnd)
 	w.Write(csiMarginReset)
+	if linked.Load() {
+		w.Write(oscLinkEnd)
+	}
 
 	w.Write(csiMouseMotionOff)
 	w.Write(csiMouseDragOff)

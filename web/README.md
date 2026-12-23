@@ -118,8 +118,8 @@ None runs before `open` has returned.
   `type` terminal does not know goes to what `Page.Handle(type, fn)` registered.
 - `post(msg)`: from a program of the page's own script, what a worker would post:
   `{type: 'frame', data}` with a frame `frame.js` encoded, answered `drawn` before
-  it returns, and `pointer`, `font`, `zoom`, `title`, `copy`, `bell` and `exit` as
-  Go posts them.
+  it returns, and `cluster`, `pointer`, `font`, `zoom`, `title`, `copy`, `bell` and
+  `exit` as Go posts them.
 - `stop()`: ends the program's worker; no callback follows.
 - `focus()`: focuses the field, so keys reach the program.
 - `lost()`: lets go of every button and finger held, as the page does when its
@@ -160,11 +160,12 @@ None runs before `open` has returned.
   new font. A font with no bold or italic has the browser make them. A wide rune
   takes a slot a cell, and an emoji is drawn in shades of the cell's color. A rune
   the mask has no room for (the GPU's texture limit, 4096 px a side at most) draws
-  as U+FFFD.
-- Lines: an underline in each shape, a strikethrough and the cursor's underline
-  and bar are drawn in code, on the pixels [`glyph`](../glyph/README.md#lines) has
-  them on. A cell's blink is steady; a blinking cursor comes and goes in the
-  program's frames.
+  as U+FFFD. A cluster is one string, joined as the font joins it, centered in its
+  cell or its pair; named again, it is drawn again in the slots it has.
+- Lines: an underline in each shape, in the text's color or its own, a strikethrough
+  and the cursor's underline and bar are drawn in code, on the pixels
+  [`glyph`](../glyph/README.md#lines) has them on. A cell's blink is steady; a
+  blinking cursor comes and goes in the program's frames.
 - A title, a copy and a bell the program asks for (`Terminal.SetTitle`, `Copy`,
   `Bell`): the title is the document's, the copy goes to the browser's clipboard,
   which it allows a secure page soon after a key or a press, a refusal being a
@@ -212,9 +213,9 @@ screen, which is all the page holds.
 `TerminalFrame` makes the frames of a page that runs no Go, from cells its own
 script fills:
 
-- `encoder()` returns `{encode, sync}`. `encode(cells, cols, rows)` reads `cols`
-  by `rows` cells, a `Uint8Array` or an `ArrayBuffer`, and returns the
-  `terminal.RuneFrame` of the cells changed since its last call: every cell
+- `encoder()` returns `{encode, sync}`. `encode(cells, cols, rows, extras)` reads
+  `cols` by `rows` cells, a `Uint8Array` or an `ArrayBuffer`, and returns the
+  [frame](#the-bridge) of the cells changed since its last call: every cell
   after a resize or `sync()`, `null` when none changed. The frame is valid until
   the next call.
 - A cell is 12 bytes, as Go's `terminal.Cell` lays one out: the rune in 4,
@@ -222,6 +223,12 @@ script fills:
   2, `terminal.Attr`'s bits. Its colors are drawn as `terminal.CellColors` reads
   them: reverse, dim, a palette index and the terminal's own. A wide rune is two
   cells, the rune under `AttrWide` (0x2000) and 0 under `AttrSpacer` (0x4000).
+- `extras`, which a frame may do without, is 8 bytes beside each cell, as Go's
+  `terminal.Extra` lays one out: a link's number in 4, which the page ignores, then
+  the underline's color in 3 and how it is read in 1: 1 as RGB, 2 with a palette
+  index in the first, any other as the text's color.
+- A rune from 0x110000 on is a cluster's number, in one cell or a pair, whose text
+  `post({type: 'cluster', n, text})` names ahead of the frame.
 - `cellRune(r)` is the code point a cell draws for `r`, as `terminal.CellRune`
   has it. Its tables and the palette are written from the Go package: `go test
   -run TestThePagesEncoderIsWrittenFromGo -update` rewrites them.
@@ -251,17 +258,19 @@ A program that draws one red `A`:
         event: null,            // set by Go: function(msg), the page's messages
     };
 
-Go to page, through `post`: `font` `{data}`, `zoom` `{cell, least, most, step,
-bar}` (the first four each 0 for the page's own, `bar` the bar's rows), `pointer`
+Go to page, through `post`: `cluster` `{n, text}`, the text a frame's cells that hold
+the number `n` draw from the next frame on, `''` for none, `font` `{data}`, `zoom`
+`{cell, least, most, step, bar}` (the first four each 0 for the page's own, `bar` the
+bar's rows), `pointer`
 `{enabled, motion}`, `keys` `{full}`, `keep` `{name, text}`, `title` `{text}`,
 `copy` `{text}`, `bell` `{}`; any other kind is the program's own and reaches
 `on.message`. The worker itself posts `ready`, `frame`, `exit` and `failed`: a
 program names no kind so.
 
 A frame is `terminal.RuneFrame`: little-endian 32-bit words `cols`, `rows`, `n`,
-then `n` records of four: the cell's index, its rune, foreground and background as
-`0xRRGGBB`, the top byte of each the cell's attributes, `terminal.Attr`'s low byte
-over the foreground and its high one over the background:
+then `n` records of four: the cell's index, its rune or a cluster's number, foreground
+and background as `0xRRGGBB`, the top byte of each the cell's attributes,
+`terminal.Attr`'s low byte over the foreground and its high one over the background:
 
     over the foreground        over the background
     0x01  bold                 0x04  strikethrough
@@ -274,8 +283,9 @@ over the foreground and its high one over the background:
 
 Reverse, dim and a block cursor are in the colors, and any other bit is clear. A
 wide rune is two records, the rune in both, and a cursor's block or underline is
-over both, its bar over the first. Each frame is answered with `drawn`; Go sends
-the next after it.
+over both, its bar over the first. Behind the records, for each whose underline has a
+color of its own and in their order, come two words: the cell's index and the color as
+`0xRRGGBB`. Each frame is answered with `drawn`; Go sends the next after it.
 
 Page to Go, through `event` (what `send` posts):
 

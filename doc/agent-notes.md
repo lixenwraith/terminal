@@ -123,6 +123,8 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   and status 66, and on arm64 even a `-no-pie` one faults in `racecalladdr` as
   Go's runtime starts. C's `main` never reaches Go's race exit, so a race is a
   failure only under `GORACE=halt_on_error=1`.
+- `lxt-sys` names `LXT_ABI_MINOR`, the flags and the constants no Go type has by hand:
+  its test holds the version to the library's.
 - The pty test's parent answers each status request (`ESC [ 5 n`): unanswered,
   every `Fini` and `Suspend` waits out `paceSettle`, half a second.
 - macOS sets `PENDIN` in `c_lflag` as a tty goes canonical again, until the next
@@ -354,6 +356,9 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   no number; `gl_FragCoord` is mediump; NVIDIA 580 defines no
   `GL_FRAGMENT_PRECISION_HIGH` and has highp. The cell shader failed for each
   under one driver and passed under the other.
+- Drawn as the raster's picture stretched (`openWith` "gl"), a cell at twice the
+  strike has its lines stretched too, on other pixels than the raster has them at that
+  cell: a test with an underline zooms by the other two presenters.
 - A binding is a variable: a test counts or fails a GL call by wrapping it
   (`glTexSubImage2D`, `eglSwapBuffers`) and putting it back. A lost context is
   played by `eglMakeCurrent` to none and `eglDestroyContext`: the next swap fails.
@@ -459,6 +464,9 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   `GOGC=off` is worth 9 to 15 % to tcell and 1 to 2 % to Bubble Tea, `-procs 4`
   nothing.
 
+- A page scene changes each cell in place, by a pattern no row repeats at one distance:
+  a row that comes again elsewhere is scrolled and its cells are never drawn. Its frames
+  share one plane: 126 KB of its own to each would time the memory they lie in.
 - On a shared VM two binaries compare only run in turn: alternate them five
   times, each pinned to one core (`taskset -c 1`), and take the median of the
   medians. One after the other, a 10 % change is noise.
@@ -525,6 +533,44 @@ techniques, a bullet each. Delete a note the code has since made impossible.
 - Android's Generic.kcm gives each keypad key with Num Lock off a fallback
   (`fallback MOVE_END`), the key the system sends on when a view refuses one.
 
+## Clusters, links and the plane
+
+- The columns a terminal gives a cluster, by a cursor report after each (Alacritty
+  0.13.2, kitty 0.32.2, tmux 3.4, VTE 0.76, xterm 390):
+
+  ```
+                            Alacritty  kitty  tmux  VTE  xterm
+  e, U+0301                 1          1      1     1    1
+  U+0915 U+093E             2          1      2     2    2
+  a heart, U+FE0F           1          2      2     1    1
+  a flag                    2          2      2     2    2
+  a thumb, a skin tone      4          2      2     4    4
+  three people by joiners   6          6      2     6    6
+  a syllable of three jamo  2          4      2     2    2
+  ```
+- An xterm before 395 (Ubuntu 24.04's is 390) takes an SGR sub-parameter it does not
+  know as SGR 30: text under `4:3` or `58:2::R:G:B` turns black until its foreground is
+  sent again.
+- tmux widens the cell before U+FE0F, and before 3.5a blanks the column past the pair
+  for it, not the pair's own: `cluster` erases that one. kitty hides the cell after a
+  U+FE0F sent in one column. With auto-wrap off tmux's cursor stays in the last column,
+  so a mark drawn there goes to the cell before it, which `mend` draws again.
+- The model's three kinds of terminal (`joinsNone`, `joinsMarks`, `joinsAll`) stand for
+  those. Most faults came from random seeds and no fuzzer: `f.Add` of some 1,200 in each
+  of four processes, uninstrumented, is 290,000 frames in 50 seconds, where the fuzz
+  target runs 2,400 seeds in 45.
+- `span`'s loop keeps no rune across a call: reading the cell's again after `glyph` spills
+  it and costs plasma 0.15 to 2.6 % more instructions. `glyph` answers with a negative
+  column where a cluster ended the segment, the one thing the loop tests. `irbench.sh`
+  shows such a cost and no clock here does.
+- A host that embeds `*terminal.Frames` and has a `Flush` of its own needs a
+  `FlushExtras` too: `NewWithHost` finds the embedded one, which passes that `Flush` by.
+- Terminals are pictured on an Xvfb each, all at once, with `import -window root`, one
+  program's frame with clusters against the same frame with letters: what differs is
+  where a cluster lies. xfce4-terminal opens at 88 columns and settles at 90, so the
+  program waits before it reads `Size`; tmux's own grid is `capture-pane -p`, since xterm
+  under it draws a joined emoji wider than tmux counts it.
+
 ## Cursor, title and clipboard
 
 - A cursor call sent alone shows only in what a terminal was sent: scratch's
@@ -579,7 +625,9 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   send returns once the Terminal is done with the event before it.
 - Where termbench's rounds swing past what a change could cost, `Flush` itself is
   counted: callgrind's `--toggle-collect` on a `go:noinline` function around it, over a
-  backend that drops, reads a frame to the instruction.
+  backend that drops, reads a frame to the instruction, with `GOGC=off` or a collection
+  is in it. A stack that moves may lose it some frames, 1 to 3 % of a recorded scene's:
+  a run is whole where `changedWords`' own count is the most of several.
 - A mutant under `go test -overlay` that posts nothing leaves its test waiting on a
   channel for ten minutes: `-timeout 20s`.
 - A test of time runs in a `testing/synctest` bubble: a Terminal over a fake backend
@@ -617,7 +665,7 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   an `irbench.sh` run, which tells a branch's cost from a spill's. A change
   elsewhere can add alignment NOPs to a function that did not change (`CellRune`,
   two a call), and `range` over an array copies it to the stack (`range &table`).
-- A row's `o.wide`, set where it may hold a wide rune, only lets `widen` run: kept
+- A row's `rowWide`, set where it may hold a wide rune, only lets `widen` run: kept
   too long it marks nothing in a row with no pair, so a mutant that clears it
   less changes no byte and survives by design.
 - A fixture of symmetric glyphs passes a mirrored drawer: draw one that is not.

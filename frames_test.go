@@ -223,8 +223,8 @@ func TestAPairIsItsRuneInBothHalves(t *testing.T) {
 
 // pageTables is the block of web/frame.js written from this package: the code
 // points a cell draws as a space and as U+FFFD, those of two columns apart, a range
-// its first and last, the palette, and the attributes and colors CellColors and
-// CellGlyph read
+// its first and last, the palette, and the attributes and colors CellColors, CellGlyph
+// and an underline read
 func pageTables() string {
 	var b strings.Builder
 	b.WriteString("/* BEGIN GENERATED: go test -run TestThePagesEncoderIsWrittenFromGo -update; do not edit */\n")
@@ -259,9 +259,10 @@ func pageTables() string {
 	}
 	fmt.Fprintf(&b, "';\n    const ATTR_DIM = %#x, ATTR_REVERSE = %#x, ATTR_FG256 = %#x, ATTR_BG256 = %#x,\n"+
 		"        ATTR_FG_DEFAULT = %#x, ATTR_BG_DEFAULT = %#x, DEFAULT_FG = %#x, DEFAULT_BG = %#x,\n"+
-		"        ATTR_DRAWN = %#x, ATTR_WIDE = %#x, ATTR_SPACER = %#x;\n",
+		"        ATTR_DRAWN = %#x, ATTR_WIDE = %#x, ATTR_SPACER = %#x, ATTR_UNDERLINE = %#x,\n"+
+		"        UNDER_RGB = %d, UNDER_INDEX = %d, CLUSTER_FIRST = %#x;\n",
 		AttrDim, AttrReverse, AttrFg256, AttrBg256, AttrFgDefault, AttrBgDefault, rgb(defaultFg), rgb(defaultBg),
-		drawnAttrs, AttrWide, AttrSpacer)
+		drawnAttrs, AttrWide, AttrSpacer, AttrUnderline, UnderRGB, UnderIndex, ClusterFirst)
 	b.WriteString("    /* END GENERATED */")
 	return b.String()
 }
