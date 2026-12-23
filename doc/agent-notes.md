@@ -38,6 +38,7 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   sorted, from the hash above.
 - `go build` of one command leaves the binary in the working directory
   (`example-tui.exe` for `GOOS=windows`): build `./...`, or pass `-o /dev/null`.
+  `.gitignore` names those there are, and a command of a new name takes a line in it.
 
 ## The browser build
 
