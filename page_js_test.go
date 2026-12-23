@@ -19,7 +19,8 @@ import (
 )
 
 // pageWorker defines the bridge as a page's worker does, over a page that answers
-// a zoom as fitted at once, and returns it with the messages it is posted
+// a zoom as fitted at once, and returns it with the messages it is posted, the
+// fields of each by name, as a Go map crosses with them in any order
 func pageWorker(t *testing.T) (worker, posted js.Value) {
 	worker = js.ValueOf(map[string]any{
 		"grid": map[string]any{"cols": 100, "rows": 30}, "kept": map[string]any{"settings": "cell = 14"},
@@ -27,8 +28,10 @@ func pageWorker(t *testing.T) (worker, posted js.Value) {
 	})
 	posted = js.Global().Get("Array").New()
 	frame := js.FuncOf(func(js.Value, []js.Value) any { return nil })
+	object := js.Global().Get("Object")
 	post := js.FuncOf(func(_ js.Value, args []js.Value) any {
-		posted.Call("push", js.Global().Get("Object").Call("assign", map[string]any{"type": args[0]}, args[1]))
+		fields := object.Call("fromEntries", object.Call("entries", args[1]).Call("sort"))
+		posted.Call("push", object.Call("assign", map[string]any{"type": args[0]}, fields))
 		if event := worker.Get("event"); args[0].String() == "zoom" && event.Type() == js.TypeFunction {
 			event.Invoke(map[string]any{"type": "fitted"})
 		}
@@ -95,12 +98,10 @@ func TestAProgramsOwnMessagesCrossThePagesBridge(t *testing.T) {
 	PagePost("audio", map[string]any{"data": PageBytes([]byte{0, 0, 1, 0})})
 	PageKeep("settings", []byte("cell = 16"))
 	const want = `[{"type":"font","data":{"0":1,"1":2,"2":3}},` +
-		`{"type":"zoom","cell":14,"least":8,"most":32,"step":2,"bar":2},` +
+		`{"type":"zoom","bar":2,"cell":14,"least":8,"most":32,"step":2},` +
 		`{"type":"menu","json":"[]"},{"type":"audio","data":{"0":0,"1":0,"2":1,"3":0}},` +
 		`{"type":"keep","name":"settings","text":"cell = 16"}]`
-	// The names in the order each message is written out, a typed array by its indexes
-	names := []any{"type", "data", "0", "1", "2", "3", "cell", "least", "most", "step", "bar", "json", "name", "text"}
-	if got := js.Global().Get("JSON").Call("stringify", posted, names).String(); got != want {
+	if got := js.Global().Get("JSON").Call("stringify", posted).String(); got != want {
 		t.Fatalf("the page was posted\n%s, want\n%s", got, want)
 	}
 
