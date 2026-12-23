@@ -83,6 +83,12 @@ int main(void) {
 - Frames: a cell is 12 bytes, as `lxt_cell` lays them out, `cells[y*cols + x]`.
   `lxt_flush` never waits on the terminal and keeps nothing of the cells once it
   returns; a frame of another size than the terminal's is dropped.
+- Clusters, links and underlines in a color: they are the Go package's, as the
+  [README](../README.md#clusters-links-and-underlines-in-a-color) has them. A cell's
+  `rune` from `LXT_CLUSTER_FIRST` on is a number `lxt_set_cluster` names, and
+  `lxt_flush_extras` takes 8 bytes beside each cell, `lxt_extra`: a link's number,
+  which `lxt_set_link` names, and its underline's color. The two naming calls return 1
+  where the number names one now and 0 where not, which the wrappers give as a bool.
 - The cursor: `lxt_show_cursor`, `lxt_move_cursor` and `lxt_set_cursor_shape` hold
   from frame to frame, and a shown cursor's frame ends at it, inside its own
   update. A program places it ahead of `lxt_flush`.
@@ -146,14 +152,15 @@ int main(void) {
 
 `lxt.hpp` needs C++20. `lxt::Terminal` frees its handle as it goes and owns its
 resize hook, a `std::function` whose replacement waits for a call in flight;
-frames are `std::span<const lxt::Cell>`, timeouts `std::chrono`. Nothing throws,
+frames are `std::span<const lxt::Cell>`, with a `std::span<const lxt::Extra>` beside
+them or none, timeouts `std::chrono`. Nothing throws,
 and an exception out of the hook ends the program rather than unwinding into the
 library.
 
 ## Rust
 
 `lxt-sys` declares the calls; `lxt` is the API: a `Terminal` that is `Send` and
-`Sync`, `Cell`, an `Event` enum, `on_resize` with a closure. Its build links
+`Sync`, `Cell` and `Extra`, an `Event` enum, `on_resize` with a closure. Its build links
 `LXT_LIB_DIR` (a release archive's `lib/`) or, without it, an archive `go build`
 makes from this checkout; an MSVC target links the DLL and takes `LXT_LIB_DIR`.
 
@@ -171,6 +178,8 @@ release it was packed on, as pip there takes no other.
   one over an array's own.
 - `text` and `fill`, on a frame or a `region` of it, are `lxt_text` and
   `lxt_fill`; a `bg` of `None` keeps each cell's background.
+- `extras[i]`, `lxt_extra`'s `link`, `under` and `kind`, is made as a frame's is first
+  asked for, and goes with the frame's cells from then on.
 - `Terminal` is a context manager, initialized on the way in and restored on the
   way out, ahead of a traceback. `poll(timeout)` waits in the library with the
   interpreter's lock released; `await apoll()` waits on asyncio through
@@ -200,6 +209,8 @@ archive, and `LXT_ADDON` and `LXT_LIBRARY` name others.
   `--allow-ffi`, `--allow-env` and `--allow-read`.
 - `Frame` is an `ArrayBuffer` of cells with `set(x, y, rune, fg, bg, attrs)`;
   `text` and `fill` are as Python's, a `bg` of `null` keeping the cell's.
+  `setExtra(x, y, link, under, kind)` writes what a cell holds past them, which goes
+  with the frame's cells from then on.
 - A terminal still initialized as the process exits is restored. A resize is an
   event; there is no hook.
 - Signals: none of the three sets `SA_ONSTACK`, and Go gives it to the handlers

@@ -116,9 +116,14 @@ func (v *View) Atlas() []byte {
 	return v.tex.Bytes()
 }
 
-// Flush keeps a frame for the drawer and notes its grid, which AtlasChanged waits on
+// Flush is FlushExtras with no plane
 func (v *View) Flush(cells []terminal.Cell, width, height int) {
-	v.Frames.Flush(cells, width, height)
+	v.FlushExtras(cells, nil, width, height)
+}
+
+// FlushExtras keeps a frame for the drawer and notes its grid, which AtlasChanged waits on
+func (v *View) FlushExtras(cells []terminal.Cell, extras [][]terminal.Extra, width, height int) {
+	v.Frames.FlushExtras(cells, extras, width, height)
 	v.mu.Lock()
 	v.drawn = [2]int{width, height}
 	v.mu.Unlock()

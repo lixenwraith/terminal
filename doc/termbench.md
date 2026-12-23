@@ -37,9 +37,11 @@ measured.
 
 ## What it does not say
 
-- Scenes hold one-column runes: wide runes, which the module draws under
-  `AttrWide`, and grapheme clusters, which tcell and Bubble Tea carry the
-  handling for, are not measured.
+- The scenes every library draws hold one-column runes: wide runes, which the
+  module draws under `AttrWide`, and grapheme clusters, which tcell and Bubble Tea
+  carry the handling for, are not compared. `colors`, `links`, `marks` and `joined`
+  are the module's alone, pages of letters each set against itself without what it is
+  named for (`-bare`): what the module's own cost, never how it compares.
 - A back to back row of the module lasts tens of milliseconds a run, and a busy
   machine moves it by half: `-libs terminal -runs 15` gives a steadier reference.
 - `live` times the frame call, which ends where a library hands the frame to a
@@ -308,3 +310,32 @@ and `text` and a flash the same. Counted by `irbench.sh` at 240x66, `flush` runs
 fewer on pal256, 2.3 % and 1.3 % fewer on sparse sprites, 3.8 % and 0.9 % fewer on
 text restyled word by word, and as many on `text`, a flash, a scrolling log and a
 frame that changed nothing.
+
+v0.35.0 against v0.34.0, one VM of that kind, three builds in turn twelve times,
+pinned, medians of `-runs 7`; benchstat's n=12: v0.34.0, a second copy of it as a
+control, and v0.35.0, whose cell takes a cluster by its number and whose frame may
+bring a plane of links and underlines' colors. No row's bytes moved, no frame
+allocated and no row's time changed, on a VM loud enough to move one of the control's
+by half; nor did vif's frames of two scenes with bots playing, over eight rounds, or
+the encoder alone (`render-eval/encvar.sh`). Counted by `irbench.sh` at 240x66,
+`flush` runs 0.2 to 0.4 % fewer instructions on plasma, pal256 and quadrant blocks, as
+many, to 0.2 %, on `text`, a scrolling log, a flash, restyled words, sprites and vif's
+frames, and 0.35 % more, five a row, on a frame that changed nothing.
+
+The page scenes, each against itself without what it is named for, the least of ten
+medians of `-runs 3` at 240x66: microseconds a frame, its bytes, and what a cell that
+holds it costs, 150 of them in `links` and 1,584 in the rest:
+
+```
+               without          with             a cell
+               µs      bytes    µs      bytes    ns   bytes
+colors tc       83.8   23,553   116.8   34,492   21     6.9
+colors 256      84.8   21,396   118.7   28,031   21     4.2
+links tc        69.1   16,040    71.9   16,295   19     1.7
+marks tc        69.5   16,040   110.5   29,584   26     8.6
+joined tc      391.6   17,618   296.2   32,428   -60    9.3
+```
+
+An emoji joined of several goes faster than the one it starts with, whose width is
+looked up in the tables wherever it is drawn, some 400 ns a pair: a cluster's cell says
+its own.

@@ -107,7 +107,8 @@
         '5858586262626c6c6c7676768080808a8a8a9494949e9e9ea8a8a8b2b2b2bcbcbcc6c6c6d0d0d0dadadae4e4e4eeeeee';
     const ATTR_DIM = 0x2, ATTR_REVERSE = 0x20, ATTR_FG256 = 0x40, ATTR_BG256 = 0x80,
         ATTR_FG_DEFAULT = 0x100, ATTR_BG_DEFAULT = 0x200, DEFAULT_FG = 0xc0c0c0, DEFAULT_BG = 0x0,
-        ATTR_DRAWN = 0x1c1d, ATTR_WIDE = 0x2000, ATTR_SPACER = 0x4000;
+        ATTR_DRAWN = 0x1c1d, ATTR_WIDE = 0x2000, ATTR_SPACER = 0x4000, ATTR_UNDERLINE = 0x8,
+        UNDER_RGB = 1, UNDER_INDEX = 2, CLUSTER_FIRST = 0x110000;
     /* END GENERATED */
 
     const PALETTE = Uint32Array.from(XTERM.match(/.{6}/g), function(hex) { return parseInt(hex, 16); });
@@ -123,44 +124,69 @@
         return 2 * lo < table.length && table[2 * lo] <= r;
     }
 
+    // clustered reports whether r, a word, is a cluster's number and no negative rune
+    function clustered(r) { return r >= CLUSTER_FIRST && r < 0x80000000; }
+
     // cellRune is the code point a cell draws for r, as Go's CellRune has it
     function cellRune(r) {
         if (r >= 0x20 && r < 0x7f) return r;
-        if (r > 0x10ffff || within(SPACE, r)) return 0x20;
-        return within(REPLACED, r) || within(WIDE, r) ? 0xfffd : r;
+        if (r >= 0x80000000 || within(SPACE, r)) return 0x20;
+        return clustered(r) || within(REPLACED, r) || within(WIDE, r) ? 0xfffd : r;
     }
 
     // pairs reports whether the cells whose words start at j and j + 3, of one row,
-    // are a wide rune and its spacer, as Go's pairs has it
+    // are a wide rune or a cluster and its spacer, as Go's pairs has it
     function pairs(w, j) {
         return (w[j + 2] >>> 16 & (ATTR_WIDE | ATTR_SPACER)) === ATTR_WIDE &&
-            (w[j + 5] >>> 16 & ATTR_SPACER) !== 0 && w[j + 3] === 0 && within(WIDE, w[j]);
+            (w[j + 5] >>> 16 & ATTR_SPACER) !== 0 && w[j + 3] === 0 && (clustered(w[j]) || within(WIDE, w[j]));
+    }
+
+    // words is n words of a Uint8Array or an ArrayBuffer, which need their bytes
+    // aligned: a view at an odd offset is copied
+    function words(data, n) {
+        const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) : data;
+        return bytes.byteOffset % 4 ? new Uint32Array(bytes.slice(0, n * 4).buffer) :
+            new Uint32Array(bytes.buffer, bytes.byteOffset, n);
+    }
+
+    // underColor is an extra's second word as RGB over 1 << 24, 0 for the text's color
+    function underColor(e) {
+        const kind = e >>> 24;
+        return kind === UNDER_RGB ? 1 << 24 | (e & 255) << 16 | e & 0xff00 | e >>> 16 & 255 :
+            kind === UNDER_INDEX ? 1 << 24 | PALETTE[e & 255] : 0;
     }
 
     /* encoder returns a drawer's frames, as Go's Frames takes them. encode(cells,
-       cols, rows) reads cols by rows cells, a Uint8Array or an ArrayBuffer, and
-       returns the frame of those changed since its last call, every cell after a
-       resize or sync(), null when none changed; the frame is valid until the
-       next call. */
+       cols, rows, extras) reads cols by rows cells, a Uint8Array or an ArrayBuffer, and
+       the 8 bytes beside each in extras where there is one, and returns the frame of
+       those changed since its last call, every cell after a resize or sync(), null when
+       none changed; the frame is valid until the next call. */
     function encoder() {
         let shown = new Uint32Array(0), out = new Uint32Array(3);
+        let lined = null;   // the frame's underlines' own colors, null where none had one
         let cols = 0, rows = 0, whole = true;
 
-        function encode(cells, c, r) {
-            const n = c * r, bytes = cells instanceof ArrayBuffer ? new Uint8Array(cells) : cells;
-            // Words need their bytes aligned: a view at an odd offset is copied
-            const w = bytes.byteOffset % 4 ? new Uint32Array(bytes.slice(0, n * CELL).buffer) :
-                new Uint32Array(bytes.buffer, bytes.byteOffset, n * 3);
+        function encode(cells, c, r, extras) {
+            const n = c * r, w = words(cells, n * 3), e = extras ? words(extras, n * 2) : null;
+            const was = lined, under = [];   // each changed cell's own color, behind the records
+            lined = null;
             const all = whole || c !== cols || r !== rows;
             if (shown.length !== n * 3) shown = new Uint32Array(n * 3);
             if (out.length < 3 + n * 4) out = new Uint32Array(3 + n * 4);
-            const differs = function(j) { return w[j] !== shown[j] || w[j + 1] !== shown[j + 1] || w[j + 2] !== shown[j + 2]; };
+            // own is the color cell i's underline has of its own, and changes whether the cell
+            // differs from the one held
+            const own = function(i) { return e && w[3 * i + 2] >>> 16 & ATTR_UNDERLINE ? underColor(e[2 * i + 1]) : 0; };
+            const changes = function(i) {
+                const j = 3 * i;
+                return all || w[j] !== shown[j] || w[j + 1] !== shown[j + 1] || w[j + 2] !== shown[j + 2] || own(i) !== (was ? was[i] : 0);
+            };
             let k = 3, before = false;   // the cell before changed
             for (let i = 0, j = 0, x = 0; i < n; i++, j += 3, x = x + 1 < c ? x + 1 : 0) {
                 const rune = w[j], lo = w[j + 1], hi = w[j + 2], attrs = hi >>> 16;
-                const halved = attrs & (ATTR_WIDE | ATTR_SPACER), changed = all || differs(j);
+                const color = own(i), halved = attrs & (ATTR_WIDE | ATTR_SPACER), changed = changes(i);
+                if (color) (lined || (lined = new Uint32Array(n)))[i] = color;
                 // Where one half of a pair changed the other draws otherwise too
-                const other = halved && !changed && (attrs & ATTR_SPACER ? x > 0 && before : x + 1 < c && differs(j + 3));
+                const other = halved && !changed && (attrs & ATTR_SPACER ? x > 0 && before : x + 1 < c && changes(i + 1));
                 before = changed;
                 if (!changed && !other) continue;
                 shown[j] = rune; shown[j + 1] = lo; shown[j + 2] = hi;
@@ -173,12 +199,20 @@
                 let id = rune, drawn = attrs & ATTR_DRAWN;
                 if (halved && x + 1 < c && pairs(w, j)) drawn |= ATTR_WIDE;
                 else if (halved && x > 0 && pairs(w, j - 3)) { id = w[j - 3]; drawn |= ATTR_SPACER; }
-                else id = cellRune(rune);
+                else if (!clustered(rune)) id = cellRune(rune);
+                if (color) under.push(i, color & 0xffffff);
                 out[k++] = i; out[k++] = id; out[k++] = drawn << 24 | fg; out[k++] = drawn >>> 8 << 24 | bg;
             }
             if (k === 3 && !all) return null;
             out[0] = cols = c; out[1] = rows = r; out[2] = (k - 3) >> 2;
             whole = false;
+            if (out.length < k + under.length) {
+                const held = out;
+                out = new Uint32Array(k + under.length);
+                out.set(held);
+            }
+            out.set(under, k);
+            k += under.length;
             return new Uint8Array(out.buffer, 0, k * 4);
         }
 

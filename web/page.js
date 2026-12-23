@@ -40,11 +40,11 @@
     }
 
     // === The screen ===
-    /* One WebGL quad over the frame. A fragment finds its cell in three data textures,
-       the cell's colors, glyph slot and lines, and mixes the colors by their masks,
-       rasterized at the cell's device size, so each is drawn pixel for pixel at any
-       zoom. A frame is the cells changed since the last (terminal.RuneFrame): index,
-       rune, foreground and background, each color under a byte of the attributes. */
+    /* One WebGL quad over the frame. A fragment finds its cell in four data textures, its
+       colors, glyph slot, lines and underline's own color, and mixes the colors by their
+       masks, rasterized at the cell's device size: pixel for pixel at any zoom. A frame is
+       the cells changed since the last (terminal.RuneFrame): index, rune, foreground and
+       background, each color under a byte of the attributes, then the underlines' own. */
     const VERTEX = `
 attribute vec2 a_pos;
 uniform vec4 u_quad;
@@ -62,6 +62,7 @@ precision mediump float;
 uniform sampler2D u_fg;
 uniform sampler2D u_bg;
 uniform sampler2D u_lines;
+uniform sampler2D u_under;
 uniform sampler2D u_mask;
 uniform vec2 u_grid;
 uniform vec4 u_src;
@@ -81,12 +82,18 @@ void main() {
         if (slot >= u_slots.x * u_slots.y) slot = 0.0;
         m = mask(slot, fract(pos));
     }
+    vec3 rgb = mix(bg.rgb, fg.rgb, m);
     float lines = floor(texture2D(u_lines, cuv).a * 255.0 + 0.5);
-    if (lines >= 32.0) m = max(m, mask(7.0, fract(pos)));
+    if (mod(lines, 8.0) > 0.0) {
+        vec3 under = fg.rgb;
+        if (lines >= 64.0) under = texture2D(u_under, cuv).rgb;
+        rgb = mix(rgb, under, mask(mod(lines, 8.0), fract(pos)));
+    }
+    m = 0.0;
+    if (mod(lines, 64.0) >= 32.0) m = mask(7.0, fract(pos));
     if (mod(lines, 32.0) >= 16.0) m = max(m, mask(6.0, fract(pos)));
     if (mod(lines, 16.0) >= 8.0) m = max(m, mask(5.0, fract(pos)));
-    if (mod(lines, 8.0) > 0.0) m = max(m, mask(mod(lines, 8.0), fract(pos)));
-    gl_FragColor = vec4(mix(bg.rgb, fg.rgb, m), 1.0);
+    gl_FragColor = vec4(mix(rgb, fg.rgb, m), 1.0);
 }`;
 
     /* The glyphs are the page's: a rune takes the next slot in the first frame that
@@ -96,13 +103,16 @@ void main() {
     const SLOTS_MOST = 0xfffe;
     // Slots 1 to LINES are an underline single, double, curly and dotted, a
     // strikethrough, and the cursor's underline and bar. A cell keeps its underline's
-    // in a byte, and a bit for each of the rest, from STRUCK on
-    const LINES = 7, STRUCK = 8;
+    // in a byte, a bit for each of the rest, from STRUCK on, and OWN, for an underline
+    // in a color of its own
+    const LINES = 7, STRUCK = 8, OWN = 64;
     // A record's attributes, as Go's Attr has them, and the cursor over its cell
     const BOLD = 1, ITALIC = 4, UNDERLINE = 8, CURSOR = 6, STRIKETHROUGH = 0x400, SHAPE = 11, WIDE = 0x2000, SPACER = 0x4000;
-    // A glyph's key is its code point and STYLE times what it is drawn in: 1 bold,
-    // 2 italic, and of a wide rune's two cells 4 the left and 8 the right
-    const STYLE = 0x200000;
+    // A glyph's key is its code point, or from CLUSTERS on a cluster's number, and STYLE
+    // times what it is drawn in: 1 bold, 2 italic, and of a pair's two cells 4 the left
+    // and 8 the right
+    const CLUSTERS = 0x110000, STYLE = 0x200000;
+    const clusters = new Map();   // the text of each cluster the program named, by number
     const MASK_MOST = 4096;   // px a side of the mask: what every browser's 2D canvas holds
     const glyphs = {
         slots: new Map([[0xfffd, 0]]),   // key to slot
@@ -110,16 +120,18 @@ void main() {
         canvas: document.createElement('canvas'),
         cols: 1, rows: 0,                // the mask's slots a row, and its rows
         drawn: 0,                        // the slots it holds
+        stale: new Set(),                // those of them whose cluster was named again since
         limit: MASK_MOST,                // px a side: a GPU's texture limit, where lower
     };
 
     // slotOf is a glyph's slot, taken the first time it is asked for; -1 for a blank
     function slotOf(rune, attrs) {
         if (rune === 0 || rune === 32) return -1;
+        if (rune >= CLUSTERS && !clusters.has(rune)) rune = 0xfffd;
         const key = rune + STYLE * (attrs & BOLD | (attrs & ITALIC) >> 1 | (attrs & (WIDE | SPACER)) >> 11);
         let slot = glyphs.slots.get(key);
         if (slot === undefined) {
-            if (glyphs.keys.length >= SLOTS_MOST || rune > 0x10ffff) return 0;
+            if (glyphs.keys.length >= SLOTS_MOST) return 0;
             slot = glyphs.keys.length;
             glyphs.slots.set(key, slot);
             glyphs.keys.push(key);
@@ -127,17 +139,32 @@ void main() {
         return slot;
     }
 
-    // textOf is the character a slot draws, a wide rune's in its left cell alone
-    function textOf(slot) {
-        const key = glyphs.keys[slot];
-        return key >= 8 * STYLE ? '' : String.fromCodePoint(key % STYLE);
+    // named is the text a code point or a cluster's number draws
+    function named(rune) {
+        return rune < CLUSTERS ? String.fromCodePoint(rune) : clusters.get(rune) || '\ufffd';
     }
 
-    /* rasterizeMask draws the glyphs the mask lacks, white on transparent, at the
-       cell's device size, and every one again once it grew a row or `all` says the
-       cell or the font changed; it reports whether it drew. A row holds the slots
-       that fit the limit, a power of two, which a shader divides by exactly; the
-       rows grow to that limit too, and a slot past them draws as slot 0. */
+    // textOf is the text a slot draws, a pair's in its left cell alone
+    function textOf(slot) {
+        const key = glyphs.keys[slot];
+        return key >= 8 * STYLE ? '' : named(key % STYLE);
+    }
+
+    // nameCluster has n draw text from the next frame on, in the slots it has too
+    function nameCluster(n, text) {
+        if (text) clusters.set(n, text);
+        else clusters.delete(n);
+        for (let style = 0; style < 16; style++) {
+            const slot = glyphs.slots.get(n + STYLE * style);
+            if (slot !== undefined) glyphs.stale.add(slot);
+        }
+    }
+
+    /* rasterizeMask draws the glyphs the mask lacks or holds stale, white on
+       transparent, at the cell's device size, and every one again once it grew a row or
+       `all` says the cell or the font changed; it reports whether it drew. A row holds
+       the slots that fit the limit, a power of two, which a shader divides by exactly;
+       the rows grow to that limit too, and a slot past them draws as slot 0. */
     function rasterizeMask(cw, ch, all) {
         const n = glyphs.keys.length, c = glyphs.canvas;
         let slotCols = 1;
@@ -151,20 +178,22 @@ void main() {
             c.height = slotRows * ch;
             from = 0;
         }
-        const to = Math.min(n, slotCols * slotRows);
+        const to = Math.min(n, slotCols * slotRows), slots = [];
+        for (const slot of glyphs.stale) if (slot < Math.min(from, to)) slots.push(slot);
+        glyphs.stale.clear();
+        for (let i = from; i < to; i++) slots.push(i);
         glyphs.drawn = n;
-        if (from >= to) return false;
-        const ctx = c.getContext('2d');
-        drawGlyphs(ctx, cw, ch, from, to);
+        if (!slots.length) return false;
+        drawGlyphs(c.getContext('2d'), cw, ch, slots);
         return true;
     }
 
-    /* drawGlyphs draws slots from to to: the font sized so its advance is the cell's
-       width, then stretched to the cell's height, so box-drawing glyphs meet their
-       neighbors both ways; a glyph is centered in its cell, or its two, and clipped to
-       the slot's. A font with no bold or italic has the browser make them. Slot i is at
-       column i % glyphs.cols. */
-    function drawGlyphs(ctx, cw, ch, from, to) {
+    /* drawGlyphs draws slots over what they hold, slot i at column i % glyphs.cols: the
+       font sized so its advance is the cell's width, then stretched to its height, so
+       box-drawing glyphs meet their neighbors, and each glyph centered in its cell, or its
+       two, and clipped to the slot's. The browser makes a bold or italic the font lacks. A
+       cluster is one string, in one cell less U+FE0F, which asks for an emoji's two. */
+    function drawGlyphs(ctx, cw, ch, slots) {
         const slotCols = glyphs.cols;
         ctx.font = ch + 'px ' + font;
         let m = ctx.measureText('M');
@@ -177,13 +206,15 @@ void main() {
         ctx.fillStyle = '#fff';
         ctx.textBaseline = 'alphabetic';
         let set = 0;   // the style the font is set to
-        for (let i = from; i < to; i++) {
+        for (const i of slots) {
             const x = (i % slotCols) * cw, y = Math.floor(i / slotCols) * ch;
+            ctx.clearRect(x, y, cw, ch);
             if (i > 0 && i <= LINES) {
                 for (const [bx, by, w, h] of lineBars(i - 1, cw, ch)) ctx.fillRect(x + bx, y + by, w, h);
                 continue;
             }
-            const style = Math.floor(glyphs.keys[i] / STYLE), text = String.fromCodePoint(glyphs.keys[i] % STYLE);
+            const style = Math.floor(glyphs.keys[i] / STYLE), whole = named(glyphs.keys[i] % STYLE);
+            const text = style < 4 ? whole.replace(/\ufe0f/g, '') : whole;
             if ((style & 3) !== set) {
                 set = style & 3;
                 ctx.font = (set & 2 ? 'italic ' : '') + (set & 1 ? 'bold ' : '') + size + 'px ' + font;
@@ -202,7 +233,7 @@ void main() {
 
     /* shade makes a mask of the colors an emoji is drawn in, a pixel covered as far as
        it is bright: a cell has one color, and by its outline a face is a disc. */
-    const EMOJI = /\p{Emoji_Presentation}/u;
+    const EMOJI = /\p{Emoji_Presentation}|\ufe0f/u;
     function shade(ctx, x, y, cw, ch) {
         const image = ctx.getImageData(x, y, cw, ch), px = image.data;
         for (let i = 0; i < px.length; i += 4) {
@@ -250,8 +281,9 @@ void main() {
         return bars;
     }
 
-    // applyFrame takes a frame into a drawer's cell arrays: the cells changed since
-    // the one held, or all after a resize; it returns the changed indices
+    // applyFrame takes a frame into a drawer's cell arrays: the cells changed since the
+    // one held, or all after a resize, and their underlines' own colors, which come behind
+    // them in the same order; it returns the changed indices
     function applyFrame(d, data) {
         const w = new Uint32Array(data.buffer, data.byteOffset, data.byteLength >> 2);
         const cols = w[0], rows = w[1], n = w[2];
@@ -261,14 +293,21 @@ void main() {
             d.fg = new Uint8Array(cols * rows * 4);
             d.bg = new Uint8Array(cols * rows * 4);
             d.lines = new Uint8Array(cols * rows);
+            d.under = null;
             d.resized();
         }
         const fg = d.fg, bg = d.bg, changed = new Uint32Array(n);
-        for (let i = 0, at = 3; i < n; i++, at += 4) {
+        for (let i = 0, at = 3, own = 3 + 4 * n; i < n; i++, at += 4) {
             const idx = w[at], o = idx * 4, f = w[at + 2], b = w[at + 3], attrs = f >>> 24 | b >>> 24 << 8;
             const slot = slotOf(w[at + 1], attrs) + 1;
             d.lines[idx] = (attrs & UNDERLINE ? 1 + (attrs >> SHAPE & 3) : 0) | (attrs & STRIKETHROUGH ? STRUCK : 0) |
                 (attrs >> CURSOR & 3) * 2 * STRUCK;
+            if (w[own] === idx) {
+                const c = w[own + 1], under = d.under || (d.under = new Uint8Array(cols * rows * 4));
+                under[o] = c >>> 16 & 255; under[o + 1] = c >>> 8 & 255; under[o + 2] = c & 255;
+                d.lines[idx] |= OWN;
+                own += 2;
+            }
             fg[o] = f >>> 16 & 255; fg[o + 1] = f >>> 8 & 255; fg[o + 2] = f & 255; fg[o + 3] = slot & 255;
             bg[o] = b >>> 16 & 255; bg[o + 1] = b >>> 8 & 255; bg[o + 2] = b & 255; bg[o + 3] = slot >>> 8 & 255;
             changed[i] = idx;
@@ -317,6 +356,7 @@ void main() {
         this.cols = 0; this.rows = 0;   // the frame held
         this.fg = null; this.bg = null; // its cells: RGB and a byte of the slot each
         this.lines = null;              // and the lines over them
+        this.under = null;              // an underline's own color, null while none has one
         this.dirty = false;
         this.lost = false;
         canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); this.lost = true; });
@@ -354,12 +394,12 @@ void main() {
         gl.enableVertexAttribArray(pos);
         gl.vertexAttribPointer(pos, 2, gl.FLOAT, false, 0, 0);
         this.u = {};
-        for (const name of ['u_quad', 'u_grid', 'u_src', 'u_slots', 'u_fg', 'u_bg', 'u_mask', 'u_lines']) {
+        for (const name of ['u_quad', 'u_grid', 'u_src', 'u_slots', 'u_fg', 'u_bg', 'u_mask', 'u_lines', 'u_under']) {
             this.u[name] = gl.getUniformLocation(program, name);
         }
         this.tex = {};
         gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);   // a row of lines is as many bytes as cells
-        [['u_fg', 0], ['u_bg', 1], ['u_mask', 2], ['u_lines', 3]].forEach(([name, unit]) => {
+        [['u_fg', 0], ['u_bg', 1], ['u_mask', 2], ['u_lines', 3], ['u_under', 4]].forEach(([name, unit]) => {
             const t = gl.createTexture();
             gl.activeTexture(gl.TEXTURE0 + unit);
             gl.bindTexture(gl.TEXTURE_2D, t);
@@ -370,6 +410,7 @@ void main() {
             gl.uniform1i(this.u[name], unit);
             this.tex[name] = t;
         });
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);   // until a cell has a color
         gl.clearColor(0, 0, 0, 1);
         glyphs.limit = Math.min(MASK_MOST, gl.getParameter(gl.MAX_TEXTURE_SIZE) || MASK_MOST);
         this.masked = false;   // the texture holds the mask as the canvas has it
@@ -415,6 +456,11 @@ void main() {
             gl.activeTexture(gl.TEXTURE3);
             gl.bindTexture(gl.TEXTURE_2D, this.tex.u_lines);
             gl.texImage2D(gl.TEXTURE_2D, 0, gl.ALPHA, this.cols, this.rows, 0, gl.ALPHA, gl.UNSIGNED_BYTE, this.lines);
+            if (this.under) {
+                gl.activeTexture(gl.TEXTURE4);
+                gl.bindTexture(gl.TEXTURE_2D, this.tex.u_under);
+                gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, this.cols, this.rows, 0, gl.RGBA, gl.UNSIGNED_BYTE, this.under);
+            }
             gl.uniform2f(this.u.u_grid, this.cols, this.rows);
             this.dirty = false;
         }
@@ -439,7 +485,7 @@ void main() {
         if (!this.ctx) throw new Error('Canvas 2D is unavailable');
         this.cw = 0; this.ch = 0;
         this.cols = 0; this.rows = 0;
-        this.fg = null; this.bg = null; this.lines = null;
+        this.fg = null; this.bg = null; this.lines = null; this.under = null;
         this.masked = false;
         this.lost = false;
         this.picture = document.createElement('canvas');
@@ -472,8 +518,10 @@ void main() {
     Painter.prototype.apply = function(data) {
         const changed = applyFrame(this, data);
         if (!this.masked) return;
+        const renamed = glyphs.stale.size > 0;   // a cell of one is painted anew, changed or not
         this.rasterize(false);
-        for (let i = 0; i < changed.length; i++) this.paint(changed[i]);
+        if (renamed) for (let i = 0; i < this.cols * this.rows; i++) this.paint(i);
+        else for (let i = 0; i < changed.length; i++) this.paint(changed[i]);
     };
 
     Painter.prototype.paint = function(i) {
@@ -483,19 +531,19 @@ void main() {
         pic.fillStyle = 'rgb(' + bg[o] + ',' + bg[o + 1] + ',' + bg[o + 2] + ')';
         pic.fillRect(x, y, cw, ch);
         const slot = fg[o + 3] + bg[o + 3] * 256 - 1;
-        if (slot >= 0) this.tint(slot, o, x, y);
-        if (lines & STRUCK - 1) this.tint(lines & STRUCK - 1, o, x, y);
-        for (let i = 0; lines >> i + 3; i++) if (lines & STRUCK << i) this.tint(5 + i, o, x, y);
+        if (slot >= 0) this.tint(slot, fg, o, x, y);
+        if (lines & STRUCK - 1) this.tint(lines & STRUCK - 1, lines & OWN ? this.under : fg, o, x, y);
+        for (let i = 0; i < 3; i++) if (lines & STRUCK << i) this.tint(5 + i, fg, o, x, y);
     };
 
-    // tint paints a slot of the mask at x, y in the foreground of the cell at o
-    Painter.prototype.tint = function(slot, o, x, y) {
+    // tint paints a slot of the mask at x, y in the color of the cell at o
+    Painter.prototype.tint = function(slot, colors, o, x, y) {
         if (slot >= glyphs.cols * glyphs.rows) slot = 0;
-        const sc = this.sc, fg = this.fg, cw = this.cw, ch = this.ch;
+        const sc = this.sc, cw = this.cw, ch = this.ch;
         sc.globalCompositeOperation = 'copy';
         sc.drawImage(glyphs.canvas, (slot % glyphs.cols) * cw, Math.floor(slot / glyphs.cols) * ch, cw, ch, 0, 0, cw, ch);
         sc.globalCompositeOperation = 'source-in';
-        sc.fillStyle = 'rgb(' + fg[o] + ',' + fg[o + 1] + ',' + fg[o + 2] + ')';
+        sc.fillStyle = 'rgb(' + colors[o] + ',' + colors[o + 1] + ',' + colors[o + 2] + ')';
         sc.fillRect(0, 0, cw, ch);
         this.pic.drawImage(this.scratch, x, y);
     };
@@ -719,6 +767,9 @@ void main() {
             break;
         case 'keep':
             on.keep(msg.name, msg.text);
+            break;
+        case 'cluster':
+            nameCluster(msg.n, msg.text);
             break;
         case 'title':
             document.title = msg.text;

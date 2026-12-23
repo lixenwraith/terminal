@@ -35,14 +35,15 @@ Each host that draws was run without its real hardware:
 - The Android view: its tests, and a Go drawer over its texture. A strike swap
   under a drawer's own thread, and the styles as a Java one paints them, need an app
   on a device.
-- The page run by its own script (`program`, `web/frame.js`): under Node alone,
-  against a canvas that records its calls. Not run: a browser.
+- The page run by its own script (`program`, `web/frame.js`): under Node against a
+  canvas that records its calls, and in headless Chromium by WebGL and in 2D. Not run:
+  another browser.
 
 Closes with one run of `cmd/example-tui`'s page in Safari and on a phone, its
-`extra.js` menu and copy tried on Windows and macOS, a page drawing `frame.js`'s
-frames in a browser, and of a program in the window on a desktop whose GPU Mesa
-drives and on FreeBSD, zoomed across the strikes, and over `ssh -X` from a
-machine with no GPU; what a run finds becomes its own item.
+`extra.js` menu and copy tried on Windows and macOS, and of a program in the
+window on a desktop whose GPU Mesa drives and on FreeBSD, zoomed across the
+strikes, and over `ssh -X` from a machine with no GPU; what a run finds becomes
+its own item.
 
 ## liblxt has no key names, and Rust's paste is lossy
 
@@ -368,26 +369,16 @@ x/image refuses or cannot draw. Owed here:
 
 - What a face covered is kept, once a rune, a size and a style, within a bound, so
   `Cover` is never on a frame's path twice. Until then a raster asks at each draw.
-- A texture takes a face's glyph, in a slot made as a frame first brings the rune, two
-  for a pair. Until then a GPU's window and a phone's view draw U+FFFD. The shader has
-  to read a texel in the raster's 64 shades, or it is a shade off, and a phone's drawer
-  asks `AtlasChanged` before `Take`, so it would not hold a slot that `Take` made.
+- A texture takes a face's glyph, in a slot made as a frame first brings the rune or the
+  cluster, two for a pair. Until then a GPU's window and a phone's view draw U+FFFD, and
+  a cluster's first rune alone. The shader has to read a texel in the raster's 64 shades,
+  or it is a shade off, and a phone's drawer asks `AtlasChanged` before `Take`, so it
+  would not hold a slot that `Take` made.
 - A glyph in colors, as an emoji's is, is pixels and no mask: a second interface, found
   by assertion on a `Face`, and no change to `Cover`.
 
 Closes with the first two, and a line of CJK in a GPU's window and in a phone's view the
 raster's pixels; the third is an item of lixenwraith/font's too.
-
-## A cell holds one rune, no underline color and no link
-
-- Priority: P1
-- Affected files: `terminal.go` (`Cell`), `output.go`, `glyph/raster.go` (`asked`)
-
-A cell an emulator fills holds one rune, so a grapheme cluster (a base and the
-marks `RuneWidth` gives no column) has no cell, and an underline has no color of
-its own nor a cell a link. Closes with a cluster as an id in `Rune` past
-U+10FFFF, and an underline's color and a link in a plane beside the cells, the
-cell staying 12 bytes.
 
 ## The Windows console backend has run under Wine alone
 

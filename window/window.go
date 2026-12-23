@@ -10,7 +10,9 @@ package window
 import (
 	"cmp"
 	"errors"
+	"maps"
 	"math"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -72,10 +74,13 @@ type Window struct {
 
 	mu             sync.Mutex
 	frame          []terminal.Cell
+	extras         [][]terminal.Extra // the plane beside it
 	frameW, frameH int
 	posted         time.Time // when the waiting frame was posted, zero once it is taken
 	sync           bool
 	cursor         terminal.Cursor
+	clusters       map[rune]string
+	named          []rune // those of them what draws the frames was not told
 	// What the window's thread is told and has not done, the newest of its kind: a
 	// copy to and a paste from each Selection, a title, a bell, a cell's size, and
 	// full screen or back
@@ -91,6 +96,7 @@ type Window struct {
 	atlas      *glyph.Atlas // the strike the zoom's cell is drawn with
 	raster     *glyph.Raster
 	cells      []terminal.Cell
+	plane      [][]terminal.Extra
 	winW, winH int
 	cw, ch     int  // a cell's window pixels, at the density and the zoom
 	cut        bool // the raster was handed the frame less its cells outside the window
@@ -172,13 +178,20 @@ func (w *Window) Size() (cols, rows int) {
 // ColorMode is truecolor: the raster resolves every cell to RGB
 func (w *Window) ColorMode() terminal.ColorMode { return terminal.ColorModeTrueColor }
 
-// Flush posts a frame; the window draws the newest one it holds when it is free
+// Flush is FlushExtras with no plane
 func (w *Window) Flush(cells []terminal.Cell, width, height int) {
+	w.FlushExtras(cells, nil, width, height)
+}
+
+// FlushExtras posts a frame; the window draws the newest one it holds when it is free, an
+// underline in its color of the plane beside the cells. A link in it is the program's.
+func (w *Window) FlushExtras(cells []terminal.Cell, extras [][]terminal.Extra, width, height int) {
 	if width < 0 || height < 0 || len(cells) < width*height {
 		return
 	}
 	w.mu.Lock()
 	w.frame = append(w.frame[:0], cells[:width*height]...)
+	w.extras = part(w.extras, extras, 0, 0, width, height)
 	w.frameW, w.frameH = width, height
 	if w.posted.IsZero() {
 		w.posted = time.Now()
@@ -188,6 +201,36 @@ func (w *Window) Flush(cells []terminal.Cell, width, height int) {
 	case w.ready <- struct{}{}:
 	default:
 	}
+}
+
+// part is the width by height cells of a plane from x, y on, copied into dst's storage
+func part(dst, plane [][]terminal.Extra, x, y, width, height int) [][]terminal.Extra {
+	plane = plane[min(y, len(plane)):min(y+height, len(plane))]
+	dst = slices.Grow(dst[:0], len(plane))[:len(plane)]
+	for i, row := range plane {
+		dst[i] = append(dst[i][:0], row[min(x, len(row)):min(x+width, len(row))]...)
+	}
+	return dst
+}
+
+// SetCluster has n draw the cluster runes from the next frame on, "" for none: whole where
+// the raster draws and a face of Config.Font's Fallback has it, else its first rune
+func (w *Window) SetCluster(n rune, runes string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.clusters == nil {
+		w.clusters = map[rune]string{}
+	}
+	w.clusters[n] = runes
+	w.named = append(w.named, n)
+}
+
+// tellNames tells what draws the frames the clusters named since it was told; mu held
+func (w *Window) tellNames(drawer interface{ SetCluster(rune, string) }) {
+	for _, n := range w.named {
+		drawer.SetCluster(n, w.clusters[n])
+	}
+	w.named = w.named[:0]
 }
 
 // SetCursor draws c in each frame from the next, the newest again for it
@@ -289,6 +332,9 @@ func (w *Window) setCell(dp float64) bool {
 	}
 	if w.cw, w.ch = cw, ch; strike != w.atlas {
 		w.atlas, w.raster = strike, glyph.NewRaster(strike)
+		w.mu.Lock()
+		w.named = slices.AppendSeq(w.named[:0], maps.Keys(w.clusters))
+		w.mu.Unlock()
 	}
 	return true
 }
@@ -312,13 +358,15 @@ func (w *Window) rasterize() {
 		}
 		width, height, cursor.X, cursor.Y = width-2*x, height-2*y, cursor.X-x, cursor.Y-y
 	}
+	w.plane = part(w.plane, w.extras, x, y, width, height)
+	w.tellNames(w.raster)
 	w.posted, w.sync = time.Time{}, false
 	w.mu.Unlock()
 	if sync {
 		w.raster.Sync()
 	}
 	w.raster.SetCursor(cursor)
-	w.raster.Flush(w.cells, width, height)
+	w.raster.FlushExtras(w.cells, w.plane, width, height)
 }
 
 // outside is how many of n cells, size pixels each and centered in room pixels, lie

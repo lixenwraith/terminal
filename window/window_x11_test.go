@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"image"
 	"math/bits"
+	"math/rand/v2"
 	"os"
 	"os/exec"
 	"runtime"
@@ -21,6 +22,7 @@ import (
 	"unsafe"
 
 	"github.com/ebitengine/purego"
+	"github.com/lixenwraith/color"
 	"github.com/lixenwraith/terminal"
 	"github.com/lixenwraith/terminal/atlas"
 	"github.com/lixenwraith/terminal/glyph"
@@ -1098,11 +1100,102 @@ func TestTheWindowShowsTheRastersPixels(t *testing.T) {
 	}
 }
 
+// TestTheWindowShowsAnUnderlineInItsColorAndACluster: whatever shows the frames, a color
+// that comes, goes or changes alone, rows that move with theirs, a cluster in a column or
+// a pair, named ahead of its frame or again between two, and the raster of the strike a
+// zoom comes to, told every name, are the pixels of a raster new to the frame
+func TestTheWindowShowsAnUnderlineInItsColorAndACluster(t *testing.T) {
+	screen(t)
+	font := atlas.Hack()
+	defer func() { font.Fallback = nil }()
+	shapes := []terminal.Attr{terminal.AttrUnderline, terminal.AttrUnderlineDouble, terminal.AttrUnderlineCurly, terminal.AttrUnderlineDotted}
+	for _, with := range presenters {
+		t.Run(with, func(t *testing.T) {
+			runtime.LockOSThread() // for GL, a subtest's goroutine being its own
+			defer runtime.UnlockOSThread()
+			if font.Fallback = nil; with != "cells" { // which draw no face's glyph
+				font.Fallback = []glyph.Face{marked{}}
+			}
+			cfg := Config{Title: "test", Font: font, Cols: 9, Rows: 8, Zoom: glyph.Zoom{Least: 4, Most: 40, Step: 0.5}}
+			w, err := openWith(cfg, with)
+			if err != nil {
+				t.Skip(err)
+			}
+			defer w.release()
+			p, rng := newPlayer(cfg), rand.New(rand.NewPCG(9, 10))
+			names, plane := map[rune]string{}, make([][]terminal.Extra, cfg.Rows)
+			name := func(n rune, runes string) {
+				names[n] = runes
+				w.SetCluster(n, runes)
+			}
+			name(terminal.ClusterFirst, "a\u0301")
+			show := func(k int, extras [][]terminal.Extra) {
+				t.Helper()
+				w.FlushExtras(p.cells, extras, cfg.Cols, cfg.Rows)
+				w.present()
+				shows(t, w, func(ref *glyph.Raster) {
+					for n, runes := range names {
+						ref.SetCluster(n, runes)
+					}
+					ref.FlushExtras(p.cells, extras, cfg.Cols, cfg.Rows)
+				}, k, image.Rectangle{})
+			}
+			for k := range 40 {
+				if p.step(k); k%6 == 4 {
+					copy(plane, plane[1:])
+				}
+				for range 5 {
+					i := rng.IntN(len(p.cells) - 1)
+					if p.cells[i].Attrs = shapes[rng.IntN(4)]; rng.IntN(2) == 0 {
+						p.cells[i].Rune = terminal.ClusterFirst + rng.Int32N(4)
+						if rng.IntN(2) == 0 {
+							p.cells[i].Attrs |= terminal.AttrWide
+							p.cells[i+1].Rune, p.cells[i+1].Attrs = 0, terminal.AttrUnderline|terminal.AttrSpacer
+						}
+					}
+				}
+				if k%2 == 1 {
+					row := make([]terminal.Extra, 1+rng.IntN(cfg.Cols+1))
+					for x := range row {
+						row[x] = terminal.Extra{Under: color.RGB{R: uint8(rng.Uint32()), B: 200}, Kind: uint8(rng.IntN(3))}
+					}
+					plane[rng.IntN(cfg.Rows)] = row
+				}
+				if k%3 == 2 {
+					name(terminal.ClusterFirst+rng.Int32N(3), []string{"a\u0301", "b\u0301", "一\u0301", ""}[rng.IntN(4)])
+				}
+				if show(k, plane); k%5 == 0 { // the colors alone go, and come back
+					show(k, nil)
+					show(k, plane)
+				}
+			}
+			if with == "gl" { // which filters a zoomed cell
+				return
+			}
+			name(terminal.ClusterFirst, "a\u0301")
+			p.cells[0].Rune, p.cells[0].Attrs = terminal.ClusterFirst, 0
+			show(40, plane)
+			w.zoom(0.5)
+			show(41, plane)
+		})
+	}
+}
+
+// marked is a face that draws a base with marks, each cluster's its own pixels
+type marked struct{}
+
+func (marked) Cover(mask []byte, runes []rune, _, _, _ int) bool {
+	for i := range mask {
+		mask[i] = byte(i*37) ^ byte(runes[0])
+	}
+	return len(runes) > 1
+}
+
 // TestACellAtItsLargestIsShown: the largest cell SetCell gives, set in one go from the
 // smallest, is shown by whatever shows frames as the raster draws it, the frame of the
-// grid before with its cells outside the window left out, then one of the grid the
-// program is told of, which is one cell where the cell is larger than the window; a
-// window grown shows what was left out
+// grid before with its cells outside the window left out, their underlines' colors with
+// them, then one of the grid the program is told of, which is one cell where the cell is
+// larger than the window; a window grown shows what was left out
 func TestACellAtItsLargestIsShown(t *testing.T) {
 	screen(t)
 	for _, with := range presenters {
@@ -1116,14 +1209,23 @@ func TestACellAtItsLargestIsShown(t *testing.T) {
 					t.Skip(err)
 				}
 				defer w.release()
-				before := newPlayer(cfg).cells
+				before, plane := newPlayer(cfg).cells, make([][]terminal.Extra, size[1])
+				for i := range before { // each underlined in a color of its own, a row's last two in the text's
+					if with == "gl" { // which stretches the strike's lines with its glyphs
+						break
+					}
+					before[i].Attrs = terminal.AttrUnderline
+					if y := i / size[0]; i%size[0] < size[0]-2 {
+						plane[y] = append(plane[y], terminal.Extra{Under: color.RGB{R: uint8(i), B: uint8(255 - i)}, Kind: terminal.UnderRGB})
+					}
+				}
 				w.SetCursor(terminal.Cursor{X: size[0] / 2, Y: size[1] / 2, Visible: true})
-				w.Flush(before, size[0], size[1])
+				w.FlushExtras(before, plane, size[0], size[1])
 				w.present()
 				w.SetCell(1000)
 				<-w.told
 				w.heed()
-				holds(t, w, before, size[0], size[1], 0, image.Rectangle{})
+				shows(t, w, func(ref *glyph.Raster) { ref.FlushExtras(before, plane, size[0], size[1]) }, 0, image.Rectangle{})
 				if pw, ph := w.raster.Bounds(); pw >= w.winW+2*w.cw || ph >= w.winH+2*w.ch {
 					t.Errorf("a window of %dx%d pixels has %dx%d drawn", w.winW, w.winH, pw, ph)
 				}
@@ -1145,7 +1247,7 @@ func TestACellAtItsLargestIsShown(t *testing.T) {
 // no frame posted; a picture that is whole is drawn as it is
 func TestAWindowGrownShowsTheCellsLeftOut(t *testing.T) {
 	cfg := Config{Font: atlas.Hack(), Cols: 10, Rows: 10, Cell: 12}
-	w, x := newWindow(cfg), &shows{}
+	w, x := newWindow(cfg), &taker{}
 	w.presenter = x
 	has := func(cols, rows, taken int) {
 		t.Helper()
@@ -1164,13 +1266,13 @@ func TestAWindowGrownShowsTheCellsLeftOut(t *testing.T) {
 	has(10, 10, 2)
 }
 
-// shows is a presenter that has the raster draw each frame taken and shows it nowhere
-type shows struct{ taken int }
+// taker is a presenter that has the raster draw each frame taken and shows it nowhere
+type taker struct{ taken int }
 
-func (s *shows) cell(*Window)   {}
-func (s *shows) show(w *Window) { s.taken++; w.rasterize() }
-func (s *shows) draw(*Window)   {}
-func (s *shows) release()       {}
+func (s *taker) cell(*Window)   {}
+func (s *taker) show(w *Window) { s.taken++; w.rasterize() }
+func (s *taker) draw(*Window)   {}
+func (s *taker) release()       {}
 
 // TestAGPUDrawsACellAsTheRasterDoes: the probe's cells, every glyph of each face
 // under each color rule and line, a pair among them, and the cursor in each shape
@@ -1282,11 +1384,16 @@ func TestAResizeAndALostContextLeaveTheCellsWhole(t *testing.T) {
 	}
 	defer w.release()
 	cells, cols, _ := glyph.NewProbe(glyph.NewTexture(w.atlas), cfg.Cols).Cells()
+	plane := slices.Repeat([][]terminal.Extra{slices.Repeat([]terminal.Extra{{Under: color.RGB{R: 9, B: 250}, Kind: terminal.UnderRGB}}, cols)}, cfg.Rows)
+	held := func(k, rows int) {
+		t.Helper()
+		shows(t, w, func(ref *glyph.Raster) { ref.FlushExtras(cells[k*cols:], plane, cols, rows) }, k, image.Rectangle{})
+	}
 	show := func(k, cols, rows int) {
 		t.Helper()
-		w.Flush(cells[k*cols:], cols, rows)
+		w.FlushExtras(cells[k*cols:], plane, cols, rows)
 		w.present()
-		holds(t, w, cells[k*cols:][:cols*rows], cols, rows, k, image.Rectangle{})
+		held(k, rows)
 	}
 	show(0, cols, cfg.Rows)
 	// A manager sizes the window by whole cells, with no margin around them
@@ -1299,7 +1406,7 @@ func TestAResizeAndALostContextLeaveTheCellsWhole(t *testing.T) {
 	if w.winW == width || w.winH == height {
 		t.Fatalf("the window stayed %dx%d", w.winW, w.winH)
 	}
-	holds(t, w, cells[:cols*cfg.Rows], cols, cfg.Rows, 0, image.Rectangle{})
+	held(0, cfg.Rows)
 	show(1, cols, cfg.Rows-2)
 	show(2, cols, cfg.Rows-2)
 
@@ -1395,16 +1502,22 @@ func shown(t *testing.T, w *Window) (rgb []byte) {
 	return rgb
 }
 
-// holds compares what the window shows, but for what over covers, with what an RGBA
-// raster draws of frame at the window's cell under the window's cursor, centered,
-// and black around it. A GPU's swap reaches a desktop's server when its compositor
-// takes it, so a display the run named is read until it holds the frame.
+// holds is shows for a frame of cells alone
 func holds(t *testing.T, w *Window, frame []terminal.Cell, cols, rows, k int, over image.Rectangle) {
+	t.Helper()
+	shows(t, w, func(ref *glyph.Raster) { ref.Flush(frame, cols, rows) }, k, over)
+}
+
+// shows compares what the window shows, but for what over covers, with what an RGBA
+// raster handed frame k by draw has at the window's cell under the window's cursor,
+// centered, and black around it. A GPU's swap reaches a desktop's server when its
+// compositor takes it, so a display the run named is read until it holds the frame.
+func shows(t *testing.T, w *Window, draw func(*glyph.Raster), k int, over image.Rectangle) {
 	t.Helper()
 	ref := glyph.NewRaster(w.atlas)
 	ref.SetCell(w.cw, w.ch)
 	ref.SetCursor(w.cursor)
-	ref.Flush(frame, cols, rows)
+	draw(ref)
 	pw, ph := ref.Bounds()
 	fx, fy := (w.winW-pw)/2, (w.winH-ph)/2
 	differs := func() string {

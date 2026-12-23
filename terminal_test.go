@@ -324,35 +324,56 @@ func TestUnchangedFrameWritesNothing(t *testing.T) {
 	}
 }
 
-// After each flush the screen shows the frame, in every color mode, on a terminal
-// that repeats or one that does not, whatever changed or moved and whatever it held
-// before, after a Sync or at a new size, and the cursor is hidden or in its shape at
-// its cell, the nearest to one off the screen. A frame that changed a cell is one
-// update, and a repeat is sent only where it is shorter.
+// After each flush the screen shows the frame, its clusters and its plane, in every color
+// mode, on a terminal that repeats or not and however it joins a cluster's runes, whatever
+// changed, moved, was named or was held before, after a Sync or at a new size, the cursor
+// hidden or in its shape at its cell. A frame that changed a cell is one update, the same
+// again sends nothing, and a repeat is sent only where it is shorter.
 func FuzzTheScreenShowsEachFrame(f *testing.F) {
 	for _, width := range []uint8{1, 7, 31, 32, 33, 65, 120} {
 		for mode := range uint8(4) {
 			f.Add(width, mode, uint64(width)<<8|uint64(mode))
+			f.Add(width, mode, 1<<32|uint64(width)<<8|uint64(mode))
 		}
 	}
 	runes := []rune{' ', 0, 'a', 'é', '█', '⠿', '─', '\u0301', '漢', '😀'}
+	texts := []string{"e\u0301", "\u0915\u093e", "a\u0301\u0302\u0323", "\u2764\ufe0f", "1\ufe0f\u20e3", "\U0001f1eb\U0001f1f7", "\U0001f44d\U0001f3fd",
+		"\U0001f469\u200d\U0001f469\u200d\U0001f467", "\u1112\u1161\u11ab", "ab", ""}
+	uris := []string{"https://a.example/1", "https://a.example/2", "file:///x", ""}
+	const numbers = 6 // of each kind that are named, and one more that never is
 	colors := []color.RGB{{}, {R: 1, G: 2, B: 3}, {R: 200, G: 10, B: 10}, {R: 9}, {R: 196}}
 	f.Fuzz(func(t *testing.T, width, mode uint8, seed uint64) {
-		w, h, cm := int(width%130)+1, 4+int((seed>>8)%2)*8, ColorMode(mode%4)
+		// Half the runs are of a few columns, a new size every few frames, and of letters,
+		// pairs, clusters and links in one style: how each lies beside the rest is met there
+		most, frames, stays := 130, 60, 16
+		if seed>>32&1 == 1 {
+			most, frames, stays = 6, 400, 4
+		}
+		w, h, cm := int(width)%most+1, 4+int((seed>>8)%2)*8, ColorMode(mode%4)
 		rng := rand.New(rand.NewPCG(seed, uint64(width)))
 		cell := func() Cell {
+			if most == 6 {
+				return Cell{Rune: []rune{'a', 'b', 0, '漢', ClusterFirst + rune(rng.IntN(numbers))}[rng.IntN(5)], Attrs: []Attr{0, AttrWide, AttrSpacer}[rng.IntN(3)]}
+			}
 			if rng.IntN(16) == 0 {
 				return Cell{}
 			}
-			return Cell{Rune: runes[rng.IntN(len(runes))], Fg: colors[rng.IntN(len(colors))], Bg: colors[rng.IntN(len(colors))],
+			r := runes[rng.IntN(len(runes))]
+			if rng.IntN(12) == 0 {
+				r = ClusterFirst + rune(rng.IntN(numbers+1))
+			}
+			return Cell{Rune: r, Fg: colors[rng.IntN(len(colors))], Bg: colors[rng.IntN(len(colors))],
 				Attrs: Attr(rng.Uint32()&rng.Uint32()&rng.Uint32()) & (AttrStyle | AttrFgColor | AttrBgColor | AttrWide | AttrSpacer)}
 		}
 		frame := make([]Cell, w*h)
-		// A pair is a wide rune and its spacer, in the rune's style or one of its
-		// own, wherever it falls: over a row's end it makes none
+		// A pair is a wide rune or a cluster and its spacer, in the rune's style or one of
+		// its own, wherever it falls: over a row's end it makes none
 		pair := func(i int) {
 			c, sp := cell(), cell()
 			c.Rune, c.Attrs = runes[len(runes)-1-rng.IntN(2)], c.Attrs&^(AttrWide|AttrSpacer)|AttrWide
+			if rng.IntN(3) == 0 {
+				c.Rune = ClusterFirst + rune(rng.IntN(numbers+1))
+			}
 			if rng.IntN(2) == 0 {
 				sp = c
 			}
@@ -408,20 +429,56 @@ func FuzzTheScreenShowsEachFrame(f *testing.F) {
 		plain, rep := newOutputBuffer(cm), newOutputBuffer(cm)
 		rep.rep = true
 		screens := [2]*vt{newVT(w, h), newVT(w, h)}
-		for k := range 60 {
+		joins := int(seed>>9) % joinKinds
+		screens[0].joins, screens[1].joins = joins, joins
+		src := source{map[rune]string{}, map[uint32]string{}}
+		name := func() {
+			n, l := ClusterFirst+rune(rng.IntN(numbers)), uint32(1+rng.IntN(numbers))
+			src.clusters[n], src.links[l] = texts[rng.IntN(len(texts))], uris[rng.IntN(len(uris))]
+			for _, o := range []*outputBuffer{plain, rep} {
+				o.setCluster(n, src.clusters[n])
+				o.setLink(l, src.links[l])
+			}
+		}
+		for range numbers {
+			name()
+		}
+		// The plane's rows end where no cell past them holds an extra, or run on past the frame
+		var plane [][]Extra
+		dress := func() {
+			y, x := rng.IntN(h+1), rng.IntN(w)
+			for len(plane) <= y {
+				plane = append(plane, nil)
+			}
+			e := Extra{Link: uint32(rng.IntN(numbers + 2)), Under: colors[rng.IntN(len(colors))], Kind: uint8(rng.IntN(4))}
+			if rng.IntN(3) == 0 {
+				e = Extra{}
+			}
+			if rng.IntN(8) == 0 {
+				plane[y] = nil
+			}
+			for end := x + 1 + rng.IntN(12); x < end; x++ {
+				for len(plane[y]) <= x {
+					plane[y] = append(plane[y], Extra{})
+				}
+				plane[y][x] = e
+			}
+		}
+		for k := range frames {
 			// A new size, or a Sync, finds the screen holding cells of its own
-			switch rng.IntN(16) {
+			switch rng.IntN(stays) {
 			case 0:
 				for was := [2]int{w, h}; was == [2]int{w, h}; {
-					w, h = 1+rng.IntN(130), 4+rng.IntN(2)*8
+					w, h = 1+rng.IntN(most), 4+rng.IntN(2)*8
 				}
 				frame = make([]Cell, w*h)
 				for i := range frame {
 					frame[i] = cell()
 				}
+				plane = nil
 				for s, was := range screens {
 					screens[s] = newVT(w, h)
-					screens[s].shown, screens[s].shape = was.shown, was.shape
+					screens[s].shown, screens[s].shape, screens[s].joins = was.shown, was.shape, joins
 					screens[s].garble(rng)
 				}
 			case 1:
@@ -439,8 +496,20 @@ func FuzzTheScreenShowsEachFrame(f *testing.F) {
 				cursor := Cursor{X: rng.IntN(w+4) - 2, Y: rng.IntN(h+4) - 2, Visible: rng.IntN(4) > 0, Shape: CursorShape(rng.IntN(7))}
 				plain.cursor, rep.cursor = cursor, cursor
 			}
+			switch rng.IntN(8) {
+			case 0:
+				plane = nil
+			case 1, 2, 3:
+				for range 1 + rng.IntN(2*h) {
+					dress()
+				}
+			case 4, 5:
+				for range 1 + rng.IntN(3*numbers) { // a number's more than once among them
+					name()
+				}
+			}
 			for s, o := range []*outputBuffer{plain, rep} {
-				o.flush(frame, w, h)
+				o.flushExtras(frame, plane, w, h)
 				v, out, c := screens[s], string(o.buf), o.cursor
 				v.play(t, out)
 				if at := [2]int{max(min(c.X, w-1), 0), max(min(c.Y, h-1), 0)}; v.shown != c.Visible || v.shown && (at != [2]int{v.x, v.y} || v.shape != c.Shape) {
@@ -450,13 +519,11 @@ func FuzzTheScreenShowsEachFrame(f *testing.F) {
 					(!strings.HasPrefix(out, begin) || strings.Index(out, end) != len(out)-len(end)) {
 					t.Fatalf("frame %d is not one update: %q", k, out)
 				}
-				for y := range h {
-					want := shownRow(frame[y*w:(y+1)*w], cm)
-					for x := range w {
-						if got, want := seen(screens[s].screen[y*w+x]), seen(want[x]); got != want {
-							t.Fatalf("mode %d, %d wide, repeats %v, frame %d: cell %d shows %+v, want %+v", cm, w, o.rep, k, y*w+x, got, want)
-						}
-					}
+				if at := v.differs(frame, plane, cm, src); at != "" {
+					t.Fatalf("mode %d, %dx%d, repeats %v, joins %d, frame %d: %s", cm, w, h, o.rep, joins, k, at)
+				}
+				if o.flushExtras(frame, plane, w, h); len(o.buf) != len(out) {
+					t.Fatalf("mode %d, %dx%d, frame %d: again it sends %q", cm, w, h, k, o.buf[len(out):])
 				}
 			}
 			if len(rep.buf) > len(plain.buf) {
@@ -545,7 +612,8 @@ func TestRunsOfLikeCellsGoAsRepeats(t *testing.T) {
 // An attribute change from a pen sends the attributes turned off and on and the
 // colors that changed, where that is shorter than a reset and both colors: 22 for
 // bold and dim off, the one kept put back. A palette foreground below 8 is restated
-// as bold comes on, as from a reset; 16 colors restate the whole style from one.
+// as bold comes on, as from a reset, and any behind a shape's sub-parameter, which an
+// xterm before 395 takes as SGR 30; 16 colors restate the whole style from one.
 func TestAnAttributeChangeSendsWhatChanged(t *testing.T) {
 	red, gray, blue := color.RGB{R: 200}, color.RGB{R: 9, G: 9, B: 9}, color.RGB{B: 200}
 	const pen = "\x1b[0;1;38;2;200;0;0;48;2;9;9;9mx"
@@ -570,15 +638,15 @@ func TestAnAttributeChangeSendsWhatChanged(t *testing.T) {
 			"\x1b[0;1;9;38;2;200;0;0;48;2;9;9;9mx\x1b[29my"},
 		{"an underline's shape", ColorModeTrueColor, []Cell{{Rune: 'x', Fg: red, Bg: gray, Attrs: AttrUnderlineCurly}, {Rune: 'y', Fg: red, Bg: gray, Attrs: AttrUnderlineDotted},
 			{Rune: 'z', Fg: red, Bg: gray, Attrs: AttrUnderline}, {Rune: 'w', Fg: red, Bg: gray, Attrs: AttrUnderlineDouble}, {Rune: 'v', Fg: red, Bg: gray}},
-			"\x1b[0;4:3;38;2;200;0;0;48;2;9;9;9mx\x1b[4:4my\x1b[4mz\x1b[4:2mw\x1b[24mv"},
+			"\x1b[0;4:3;38;2;200;0;0;48;2;9;9;9mx\x1b[4:4;38;2;200;0;0my\x1b[4mz\x1b[4:2;38;2;200;0;0mw\x1b[24mv"},
 		{"a shape beside another style", ColorModeTrueColor, []Cell{{Rune: 'x', Fg: red, Bg: gray, Attrs: AttrBold | AttrUnderlineCurly | AttrStrikethrough}},
 			"\x1b[0;1;4:3;9;38;2;200;0;0;48;2;9;9;9mx"},
 		{"a shape alone is no underline", ColorModeTrueColor, []Cell{{Rune: 'x', Fg: red, Bg: gray, Attrs: AttrUnderlineShape}, {Rune: 'y', Fg: red, Bg: gray, Attrs: AttrUnderlineCurly &^ AttrUnderline},
 			{Rune: 'z', Fg: red, Bg: gray, Attrs: AttrUnderline}}, "\x1b[0;38;2;200;0;0;48;2;9;9;9mxy\x1b[4mz"},
 		{"16 colors draw a shape single", ColorMode16, []Cell{{Rune: 'x', Fg: red, Attrs: AttrUnderlineCurly}, {Rune: 'y', Fg: red, Attrs: AttrUnderlineDotted}}, "\x1b[0;4;31;40mxy"},
 		{"no color draws a shape single", ColorModeNone, []Cell{{Rune: 'x', Fg: red, Attrs: AttrUnderlineCurly}}, "\x1b[0;4mx"},
-		{"a shape, shorter than a reset", ColorMode256, []Cell{{Rune: 'x', Fg: color.RGB{R: 7}, Attrs: AttrFg256 | AttrBg256 | AttrBold | AttrItalic},
-			{Rune: 'y', Fg: color.RGB{R: 7}, Attrs: AttrFg256 | AttrBg256 | AttrUnderlineCurly}}, "\x1b[0;1;3;38;5;7;40mx\x1b[22;23;4:3my"},
+		{"a shape, shorter than a reset", ColorMode256, []Cell{{Rune: 'x', Fg: color.RGB{R: 7}, Bg: color.RGB{R: 236}, Attrs: AttrFg256 | AttrBg256 | AttrBold | AttrItalic},
+			{Rune: 'y', Fg: color.RGB{R: 7}, Bg: color.RGB{R: 236}, Attrs: AttrFg256 | AttrBg256 | AttrUnderlineCurly}}, "\x1b[0;1;3;38;5;7;48;5;236mx\x1b[22;23;4:3;37my"},
 		{"a shape from a reset, shorter", ColorMode256, []Cell{{Rune: 'x', Fg: color.RGB{R: 7}, Attrs: AttrFg256 | AttrBg256 | AttrBold | AttrItalic | AttrReverse},
 			{Rune: 'y', Fg: color.RGB{R: 7}, Attrs: AttrFg256 | AttrBg256 | AttrUnderlineDotted}}, "\x1b[0;1;3;7;38;5;7;40mx\x1b[0;4:4;37;40my"},
 	} {
@@ -685,24 +753,45 @@ func FuzzChangedCells(f *testing.F) {
 	})
 }
 
-// vt is a terminal as far as frames drive one: cursor moves, its shape and whether
-// it shows, a scroll margin and reverse index, SGR, runes and REP, the cursor held at
-// the right edge as auto-wrap off holds it. A cell holds what it shows, a color as an
-// index, RGB or the terminal's own (Attrs' color bits), a wide rune under AttrWide
-// and a spacer; a scroll brings rows in in the pen's background, as xterm does.
+// vt is a terminal as far as frames drive one: cursor moves, its shape and whether it
+// shows, a scroll margin and reverse index, SGR, links, erases, runes and REP, the cursor
+// held at the right edge as auto-wrap off holds it. A cell holds what it shows, a color as
+// an index, RGB or the terminal's own (Attrs' color bits), a wide rune under AttrWide and a
+// spacer; a scroll brings rows in in the pen's background, as xterm does.
 type vt struct {
 	screen              []Cell
+	beside              []beside // what each cell holds past its twelve bytes
 	width, height, x, y int
 	top, bottom         int // the scroll margin's first and last rows
 	pen                 Cell
 	last                rune // the last rune put, which REP repeats
 	shown               bool
 	shape               CursorShape
+	wet                 beside // what a cell put now takes, its text aside
+	at                  int    // the cell last put, which a rune that joins one joins
+	joins               int    // how it joins a cluster's runes: joinsNone and those after it
 }
+
+// beside is a cell's text whole, the URI of its link and its underline's color, zero for
+// the text's own
+type beside struct {
+	text, link string
+	under      Extra
+}
+
+// How a terminal joins a cluster's runes: none, each a glyph of its own in a column at
+// least; those of no width to the cell last put, as xterm, Alacritty and VTE do; or most of
+// them, to the cell before its cursor, as tmux does, which U+FE0F widens
+const (
+	joinsNone = iota
+	joinsMarks
+	joinsAll
+	joinKinds
+)
 
 func newVT(width, height int) *vt {
 	v := &vt{screen: make([]Cell, width*height), width: width, height: height, bottom: height - 1,
-		pen: Cell{Rune: ' ', Attrs: AttrFgDefault | AttrBgDefault}}
+		pen: Cell{Rune: ' ', Attrs: AttrFgDefault | AttrBgDefault}, beside: make([]beside, width*height)}
 	for i := range v.screen {
 		v.screen[i] = v.pen
 	}
@@ -723,6 +812,14 @@ func (v *vt) play(t *testing.T, s string) {
 			v.feed(v.top, v.bottom, -1)
 			s = s[2:]
 			continue
+		case strings.HasPrefix(s, "\x1b]8;"):
+			seq, rest, ok := strings.Cut(s[4:], "\x1b\\")
+			params, uri, _ := strings.Cut(seq, ";")
+			if !ok || (uri == "") != (params == "") || uri != "" && !strings.HasPrefix(params, "id=") {
+				t.Fatalf("a link %q", seq)
+			}
+			v.wet.link, s = uri, rest
+			continue
 		case s[0] != 0x1b:
 			r, n := utf8.DecodeRuneInString(s)
 			v.put(t, r)
@@ -739,6 +836,18 @@ func (v *vt) play(t *testing.T, s string) {
 		// A parameter's sub-parameter, after a colon, is -1 where it has none
 		n, sub := make([]int, len(params)), make([]int, len(params))
 		for i, p := range params {
+			if strings.HasPrefix(p, "58:") { // an underline's color, whole in its sub-parameters
+				var c Extra
+				if _, err := fmt.Sscanf(p, "58:2::%d:%d:%d", &c.Under.R, &c.Under.G, &c.Under.B); err == nil {
+					c.Kind = UnderRGB
+				} else if _, err := fmt.Sscanf(p, "58:5:%d", &c.Under.R); err == nil {
+					c.Kind = UnderIndex
+				} else {
+					t.Fatalf("SGR %s", p)
+				}
+				n[i], sub[i], v.wet.under = 58, -1, c
+				continue
+			}
 			p, q, ok := strings.Cut(p, ":")
 			n[i], _ = strconv.Atoi(p)
 			if sub[i] = -1; ok {
@@ -765,7 +874,13 @@ func (v *vt) play(t *testing.T, s string) {
 			}
 		case final == 'J':
 			for i := range v.screen {
-				v.screen[i] = v.erased()
+				v.screen[i], v.beside[i] = v.erased(), beside{}
+			}
+		case final == 'X':
+			row := v.y * v.width
+			for i := row + v.x; i < min(row+v.x+arg(0, 1), row+v.width); i++ {
+				v.halve(i)
+				v.screen[i], v.beside[i] = v.erased(), beside{}
 			}
 		case final == 'm':
 			v.sgr(t, n, sub)
@@ -789,11 +904,13 @@ func (v *vt) feed(edge, from, step int) {
 	w := v.width
 	if step > 0 {
 		copy(v.screen[from*w:edge*w], v.screen[(from+1)*w:(edge+1)*w])
+		copy(v.beside[from*w:edge*w], v.beside[(from+1)*w:(edge+1)*w])
 	} else {
 		copy(v.screen[(edge+1)*w:(from+1)*w], v.screen[edge*w:from*w])
+		copy(v.beside[(edge+1)*w:(from+1)*w], v.beside[edge*w:from*w])
 	}
 	for i := range w {
-		v.screen[edge*w+i] = v.erased()
+		v.screen[edge*w+i], v.beside[edge*w+i] = v.erased(), beside{}
 	}
 }
 
@@ -807,36 +924,91 @@ func (v *vt) erased() Cell {
 func (v *vt) garble(rng *rand.Rand) {
 	for i := range v.screen {
 		v.screen[i] = Cell{Rune: '?', Fg: color.RGB{R: 7}, Bg: color.RGB{R: uint8(rng.IntN(9))}, Attrs: AttrBold}
+		v.beside[i] = beside{"?", "none's", Extra{Kind: UnderIndex}}
 	}
 	v.x, v.y = rng.IntN(v.width), rng.IntN(v.height)
 }
 
-// put draws r at the cursor in the pen and moves on, held at the right edge: a
-// rune RuneWidth makes two columns wide fills the cell and the next. A write to
-// half of a wide rune erases its other half, to a cell no frame draws, as each
-// terminal erases it its own way.
+// put draws r at the cursor in the pen and moves on, held at the right edge: a rune
+// RuneWidth makes two columns wide fills the cell and the next, one of no width that joins
+// no cell fills one. A write to half of a wide rune erases its other half, to a cell no
+// frame draws, as each terminal erases it its own way.
 func (v *vt) put(t *testing.T, r rune) {
-	n, row := 1, v.screen[v.y*v.width:(v.y+1)*v.width]
-	if RuneWidth(r) == 2 {
-		if n = 2; v.x+1 == v.width {
-			t.Fatalf("a wide rune %q at the right edge", r)
-		}
+	n, row := max(RuneWidth(r), 1), v.y*v.width
+	if v.join(row, r) {
+		return
 	}
-	for _, x := range []int{v.x, v.x + n - 1} {
-		switch {
-		case row[x].Attrs&AttrSpacer != 0:
-			row[x-1] = Cell{Rune: -1}
-		case row[x].Attrs&AttrWide != 0:
-			row[x+1] = Cell{Rune: -1}
+	if v.x+n > v.width {
+		if v.joins == joinsAll {
+			return
 		}
+		n = 1 // what a terminal draws of one that does not fit is its own
 	}
-	v.pen.Rune, v.last = r, r
-	row[v.x] = v.pen
+	v.halve(row + v.x)
+	v.halve(row + v.x + n - 1)
+	v.pen.Rune, v.last, v.at = r, r, row+v.x
+	v.screen[v.at], v.beside[v.at] = v.pen, beside{string(r), v.wet.link, v.wet.under}
 	if n == 2 {
-		row[v.x].Attrs |= AttrWide
-		row[v.x+1] = Cell{Fg: v.pen.Fg, Bg: v.pen.Bg, Attrs: v.pen.Attrs | AttrSpacer}
+		v.widen(v.at)
 	}
 	v.x = min(v.x+n, v.width-1)
+}
+
+// halve erases the other half of the wide rune cell i is a half of
+func (v *vt) halve(i int) {
+	switch {
+	case v.screen[i].Attrs&AttrSpacer != 0:
+		v.screen[i-1] = Cell{Rune: -1}
+	case v.screen[i].Attrs&AttrWide != 0:
+		v.screen[i+1] = Cell{Rune: -1}
+	}
+}
+
+// widen gives cell i its spacer
+func (v *vt) widen(i int) {
+	c := v.screen[i]
+	v.screen[i].Attrs |= AttrWide
+	v.screen[i+1] = Cell{Fg: c.Fg, Bg: c.Bg, Attrs: c.Attrs | AttrSpacer}
+	v.beside[i+1] = beside{"", v.beside[i].link, v.beside[i].under}
+}
+
+// join draws r in the cell that takes it, of those whose row starts at row, and reports
+// whether one did, or tmux drew it nowhere
+func (v *vt) join(row int, r rune) bool {
+	at := v.at
+	if v.joins == joinsAll {
+		if at = row + v.x - 1; v.x == 0 {
+			return RuneWidth(r) == 0
+		}
+		if v.screen[at].Attrs&AttrSpacer != 0 {
+			at--
+		} else if v.screen[at].Attrs&AttrWide != 0 { // the cursor held on its second column
+			return RuneWidth(r) == 0
+		}
+	}
+	to := &v.beside[at]
+	if !v.joined(to.text, r) {
+		return false
+	}
+	if to.text += string(r); r == styled && v.joins == joinsAll && v.screen[at].Attrs&AttrWide == 0 {
+		v.halve(row + v.x)
+		v.widen(at)
+		v.x = min(v.x+1, v.width-1)
+	}
+	return true
+}
+
+// joined reports whether the terminal draws r in the cell that holds text
+func (v *vt) joined(text string, r rune) bool {
+	last, _ := utf8.DecodeLastRuneInString(text)
+	region := func(r rune) bool { return r >= 0x1f1e6 && r <= 0x1f1ff }
+	switch v.joins {
+	case joinsNone:
+		return false
+	case joinsMarks:
+		return RuneWidth(r) == 0
+	}
+	return RuneWidth(r) == 0 || last == 0x200d || r >= 0x1f3fb && r <= 0x1f3ff || region(last) && region(r) && utf8.RuneCountInString(text) == 1
 }
 
 // sgrOn and sgrOff are the SGR parameters that set and clear style bits;
@@ -855,6 +1027,10 @@ func (v *vt) sgr(t *testing.T, n, sub []int) {
 		switch p := n[i]; {
 		case p == 0:
 			v.pen = Cell{Rune: ' ', Attrs: AttrFgDefault | AttrBgDefault}
+			v.wet.under = Extra{}
+		case p == 58:
+		case p == 59:
+			v.wet.under = Extra{}
 		case p == 4:
 			k := sub[i]
 			if k < 0 {
@@ -904,7 +1080,7 @@ func shownRow(row []Cell, mode ColorMode) []Cell {
 	out := make([]Cell, len(row))
 	for x := 0; x < len(row); x++ {
 		c := shown(row[x], mode)
-		if x+1 < len(row) && row[x].Attrs&(AttrWide|AttrSpacer) == AttrWide && RuneWidth(row[x].Rune) == 2 &&
+		if x+1 < len(row) && row[x].Attrs&(AttrWide|AttrSpacer) == AttrWide && (RuneWidth(row[x].Rune) == 2 || row[x].Rune > utf8.MaxRune) &&
 			row[x+1].Attrs&AttrSpacer != 0 && row[x+1].Rune == 0 {
 			out[x], out[x+1] = c, Cell{Fg: c.Fg, Bg: c.Bg, Attrs: c.Attrs | AttrSpacer}
 			out[x].Rune, out[x].Attrs = row[x].Rune, c.Attrs|AttrWide

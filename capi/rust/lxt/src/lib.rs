@@ -75,14 +75,30 @@ newtype! {
     Selection(u8);
     /// A cell's style, and how to read its colors, as bits
     Attr(u16);
+    /// How an `Extra` colors its cell's underline
+    Under(u8);
 }
 
 bits!(Modifier, KeyReport, KeySource, MouseMode, Attr);
 
 include!("consts.rs");
 
-/// One glyph in one column, or under `Attr::WIDE` a wide rune in this one and
-/// the next, an `Attr::SPACER` with no rune, as the Go package's terminal.Cell;
+impl Under {
+    /// The text's color
+    pub const TEXT: Under = Under(sys::LXT_UNDER_TEXT);
+    /// `under` as RGB
+    pub const RGB: Under = Under(sys::LXT_UNDER_RGB);
+    /// The palette index in `under`'s first byte
+    pub const INDEX: Under = Under(sys::LXT_UNDER_INDEX);
+}
+
+/// A cell's `rune` from here on is a cluster's number, one of `CLUSTER_MOST` that
+/// `Terminal::set_cluster` names
+pub const CLUSTER_FIRST: u32 = sys::LXT_CLUSTER_FIRST;
+pub const CLUSTER_MOST: u32 = sys::LXT_CLUSTER_MOST;
+
+/// One glyph in one column, or under `Attr::WIDE` a wide rune or a cluster in this
+/// one and the next, an `Attr::SPACER` with no rune, as the Go package's terminal.Cell;
 /// with `Attr::FG256` or `Attr::BG256` the color's first byte is a palette index
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -105,6 +121,18 @@ impl Cell {
         }
     }
 }
+
+/// What a cell holds past its 12 bytes, in the plane `Terminal::flush_extras` takes:
+/// the link it is part of, a number `set_link` names or 0, and its underline's color
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Extra {
+    pub link: u32,
+    pub under: [u8; 3],
+    pub kind: Under,
+}
+
+const _: () = assert!(std::mem::size_of::<Extra>() == std::mem::size_of::<sys::lxt_extra>());
 
 /// The character a cell draws for `ch`: itself, or a space or U+FFFD in its place
 pub fn cell_rune(ch: char) -> char {
@@ -320,17 +348,53 @@ impl Terminal {
     /// Hands over a frame, `cells[y * cols + x]`: never waits on the terminal, and a
     /// frame of another size than the terminal's is dropped
     pub fn flush(&self, cells: &[Cell], cols: usize, rows: usize) -> Result<()> {
+        self.flush_extras(cells, &[], cols, rows)
+    }
+
+    /// `flush` with `extras[y * cols + x]` beside each cell, or none of them: after a
+    /// frame with none no underline has a color of its own and no cell a link
+    pub fn flush_extras(
+        &self,
+        cells: &[Cell],
+        extras: &[Extra],
+        cols: usize,
+        rows: usize,
+    ) -> Result<()> {
         let n = cols
             .checked_mul(rows)
             .ok_or_else(|| invalid("lxt: the frame is too large"))?;
-        if n > cells.len() {
-            return Err(invalid("lxt: fewer cells than the frame holds"));
+        if n > cells.len() || !extras.is_empty() && n > extras.len() {
+            return Err(invalid("lxt: fewer cells or extras than the frame holds"));
         }
         let (c, r) = (c_int::try_from(cols), c_int::try_from(rows));
         let (Ok(c), Ok(r)) = (c, r) else {
             return Err(invalid("lxt: the frame is too large"));
         };
-        self.check(unsafe { sys::lxt_flush(self.raw(), cells.as_ptr().cast(), c, r) })
+        let cells = cells.as_ptr().cast();
+        self.check(if extras.is_empty() {
+            unsafe { sys::lxt_flush(self.raw(), cells, c, r) }
+        } else {
+            unsafe { sys::lxt_flush_extras(self.raw(), cells, extras.as_ptr().cast(), c, r) }
+        })
+    }
+
+    /// Has a cell whose `rune` is `n` draw `runes`, one grapheme cluster, none for "",
+    /// and returns whether `n` names one now. The next frame draws anew each cell on
+    /// the screen that holds `n`
+    pub fn set_cluster(&self, n: u32, runes: &str) -> bool {
+        length(runes).is_ok_and(|len| {
+            let runes = runes.as_ptr().cast();
+            unsafe { sys::lxt_set_cluster(self.raw(), n, runes, len) > 0 }
+        })
+    }
+
+    /// Has an `Extra` whose `link` is `n`, any but 0, lead to `uri` as `set_cluster`
+    /// names a cluster: none past 2048 bytes, and the 4096 named last are held
+    pub fn set_link(&self, n: u32, uri: &str) -> bool {
+        length(uri).is_ok_and(|len| {
+            let uri = uri.as_ptr().cast();
+            unsafe { sys::lxt_set_link(self.raw(), n, uri, len) > 0 }
+        })
     }
 
     /// The next frame clears the screen and draws every cell

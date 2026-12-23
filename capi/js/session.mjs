@@ -1,5 +1,6 @@
 // A session on the terminal capi/testdata/host.py plays, under Node, Bun or Deno:
-// a title, a copy, a bell and a frame drawn, then from the loop a key, Ctrl+C as a
+// a title, a copy, a bell and a frame drawn, a cluster, an underline's color and a
+// link in it, then from the loop a key, Ctrl+C as a
 // key, a resize, a key in full and a kill as the event to close by, the loop left
 // with nothing to hold it
 import fs from 'node:fs';
@@ -33,6 +34,11 @@ want(t.copy(lxt.SELECTION_CLIPBOARD, 'x'.repeat((512 << 10) + 1)) === false, 'a 
 t.bell();
 t.setCursorShape(lxt.CURSOR_BAR);
 t.showCursor(true);
+f.set(1, 0, lxt.CLUSTER_FIRST, 0xffffff, 0x101418);
+f.text(2, 0, 'ul', 0xffffff, null, lxt.ATTR_UNDERLINE);
+f.setExtra(2, 0, 0, 0x010203, lxt.UNDER_RGB);
+f.setExtra(3, 0, 7);
+want(t.setCluster(lxt.CLUSTER_FIRST, 'e\u0301') && t.setLink(7, 'u:7'), 'a name was refused');
 t.flush(f);
 say('drawn');
 let ev = await first(lxt.EVENT_KEY);

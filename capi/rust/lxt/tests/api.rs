@@ -4,7 +4,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use lxt::{cell_rune, Attr, Cell, ColorMode, CursorShape, Event, Key, Selection, Terminal};
+use lxt::{
+    cell_rune, Attr, Cell, ColorMode, CursorShape, Event, Extra, Key, Selection, Terminal, Under,
+    CLUSTER_FIRST, CLUSTER_MOST,
+};
 
 #[test]
 fn a_cell_is_the_c_cell() {
@@ -48,6 +51,33 @@ fn a_frame_short_of_its_size_is_refused() {
     let cells = vec![Cell::new(' ', [0; 3], [0; 3], Attr::NONE); 4];
     assert!(t.flush(&cells, 2, 2).is_ok());
     assert!(t.flush(&cells, 3, 2).is_err());
+    let extras = vec![
+        Extra {
+            link: 1,
+            under: [1, 2, 3],
+            kind: Under::RGB
+        };
+        4
+    ];
+    assert!(t.flush_extras(&cells, &extras, 2, 2).is_ok());
+    assert!(t.flush_extras(&cells, &extras[..3], 2, 2).is_err());
+}
+
+#[test]
+fn a_number_names_what_it_was_told_last() {
+    let t = Terminal::new(None).unwrap();
+    assert!(t.set_cluster(CLUSTER_FIRST, "e\u{301}"));
+    assert!(!t.set_cluster(CLUSTER_FIRST, ""));
+    assert!(!t.set_cluster(CLUSTER_FIRST + CLUSTER_MOST, "e\u{301}"));
+    assert!(t.set_link(1, "https://a.example/"));
+    assert!(!t.set_link(1, "") && !t.set_link(0, "u:"));
+    assert_eq!(
+        (
+            std::mem::size_of::<Extra>(),
+            std::mem::offset_of!(Extra, kind)
+        ),
+        (8, 7)
+    );
 }
 
 #[test]

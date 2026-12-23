@@ -9,6 +9,9 @@ EXPORTS
 	lxt_size
 	lxt_color_mode
 	lxt_flush
+	lxt_flush_extras
+	lxt_set_cluster
+	lxt_set_link
 	lxt_sync
 	lxt_clear
 	lxt_show_cursor

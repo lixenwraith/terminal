@@ -23,6 +23,7 @@ int main(void) {
 	setsid(); // no controlling terminal, whoever runs the test
 #endif
 	EXPECT(offsetof(lxt_cell, fg) == 4 && offsetof(lxt_cell, bg) == 7 && offsetof(lxt_cell, attrs) == 10);
+	EXPECT(offsetof(lxt_extra, link) == 0 && offsetof(lxt_extra, under) == 4 && offsetof(lxt_extra, kind) == 7);
 	EXPECT(lxt_abi() >> 16 == LXT_ABI_MAJOR);
 	EXPECT(lxt_new(LXT_COLOR_MODE_NONE + 1) == NULL && lxt_new(-2) == NULL);
 	EXPECT(lxt_init(NULL) == LXT_EINVAL && strcmp(lxt_error(NULL), "") != 0);
@@ -38,6 +39,14 @@ int main(void) {
 	EXPECT(lxt_flush(t, &cell, 1, 1) == LXT_OK); // dropped, as before Init
 	EXPECT(lxt_flush(t, NULL, 1, 1) == LXT_EINVAL && lxt_flush(t, &cell, -1, 1) == LXT_EINVAL);
 	EXPECT(lxt_flush(t, &cell, 1 << 16, 1 << 16) == LXT_EINVAL);
+	lxt_extra extra = {7, {1, 2, 3}, LXT_UNDER_RGB};
+	EXPECT(lxt_flush_extras(t, &cell, &extra, 1, 1) == LXT_OK && lxt_flush_extras(t, &cell, NULL, 1, 1) == LXT_OK);
+	EXPECT(lxt_flush_extras(t, NULL, &extra, 1, 1) == LXT_EINVAL && lxt_flush_extras(t, &cell, &extra, 1 << 16, 1 << 16) == LXT_EINVAL);
+	EXPECT(lxt_set_cluster(t, LXT_CLUSTER_FIRST, "e\xcc\x81", 3) == 1 && lxt_set_cluster(t, LXT_CLUSTER_FIRST, NULL, 0) == 0);
+	EXPECT(lxt_set_cluster(t, LXT_CLUSTER_FIRST + LXT_CLUSTER_MOST, "e", 1) == LXT_EINVAL && lxt_set_cluster(t, 'e', "e", 1) == LXT_EINVAL);
+	EXPECT(lxt_set_cluster(t, LXT_CLUSTER_FIRST, NULL, 1) == LXT_EINVAL && lxt_set_cluster(t, LXT_CLUSTER_FIRST, "e", -1) == LXT_EINVAL);
+	EXPECT(lxt_set_link(t, 0xffffffff, "u:", 2) == 1 && lxt_set_link(t, 0xffffffff, "", 0) == 0);
+	EXPECT(lxt_set_link(t, 0, "u:", 2) == LXT_EINVAL && lxt_set_link(t, 1, NULL, 2) == LXT_EINVAL);
 
 	EXPECT(lxt_set_cursor_shape(t, LXT_CURSOR_BAR) == LXT_OK && lxt_bell(t) == LXT_OK); // dropped as well
 	EXPECT(lxt_set_cursor_shape(t, LXT_CURSOR_BAR + 1) == LXT_EINVAL && lxt_set_cursor_shape(t, -1) == LXT_EINVAL);
@@ -70,7 +79,8 @@ int main(void) {
 	if (pid == 0) {
 		int cols, rows;
 		_exit(lxt_size(t, &cols, &rows) == LXT_EFORK && lxt_poll(t, ev, 4, -1) == LXT_EFORK &&
-		              lxt_new(-1) == NULL && lxt_cell_rune('a') == LXT_EFORK && lxt_fill(&whole, 0, 0, 0) == LXT_EFORK
+		              lxt_new(-1) == NULL && lxt_cell_rune('a') == LXT_EFORK && lxt_fill(&whole, 0, 0, 0) == LXT_EFORK &&
+		              lxt_flush_extras(t, &cell, &extra, 1, 1) == LXT_EFORK && lxt_set_link(t, 1, "u:", 2) == LXT_EFORK
 		          ? 0
 		          : 1);
 	}

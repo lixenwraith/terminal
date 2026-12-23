@@ -87,6 +87,7 @@ type termSink struct {
 	b      *nullBackend
 	t      terminal.Terminal
 	frames [][]terminal.Cell
+	extras [][][]terminal.Extra // nil for a scene with none
 }
 
 func newTermSink(s *scene, mode terminal.ColorMode) (*termSink, error) {
@@ -95,7 +96,18 @@ func newTermSink(s *scene, mode terminal.ColorMode) (*termSink, error) {
 	if err := t.Init(); err != nil {
 		return nil, err
 	}
-	return &termSink{b: b, t: t, frames: s.frames}, nil
+	name(t, s)
+	return &termSink{b: b, t: t, frames: s.frames, extras: s.extras}, nil
+}
+
+// name has t name the numbers in s's frames
+func name(t terminal.Terminal, s *scene) {
+	for n, runes := range s.clusters {
+		t.SetCluster(n, runes)
+	}
+	for n, uri := range s.links {
+		t.SetLink(n, uri)
+	}
 }
 
 // frame flushes and, as a frame that changed a cell always writes, waits for the
@@ -103,7 +115,11 @@ func newTermSink(s *scene, mode terminal.ColorMode) (*termSink, error) {
 func (s *termSink) frame(i int, changed bool) time.Duration {
 	w0 := s.b.writes.Load()
 	t0 := time.Now()
-	s.t.Flush(s.frames[i], s.b.w, s.b.h)
+	if s.extras == nil {
+		s.t.Flush(s.frames[i], s.b.w, s.b.h)
+	} else {
+		s.t.FlushExtras(s.frames[i], s.extras[i], s.b.w, s.b.h)
+	}
 	d := time.Since(t0)
 	if changed {
 		for deadline := time.Now().Add(time.Second); s.b.writes.Load() == w0 && time.Now().Before(deadline); {

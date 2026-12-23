@@ -21,6 +21,8 @@ import (
 // not as it asks would be passed over without a word
 var _ interface {
 	terminal.Host
+	FlushExtras([]terminal.Cell, [][]terminal.Extra, int, int)
+	SetCluster(rune, string)
 	SetCursor(terminal.Cursor)
 	SetTitle(string)
 	Copy(terminal.Selection, string) bool

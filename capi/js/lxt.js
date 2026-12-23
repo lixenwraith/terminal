@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import process from 'node:process';
 import * as abi from './abi.js';
 
-const E = abi.LAYOUT.event, C = abi.LAYOUT.cell;
+const E = abi.LAYOUT.event, C = abi.LAYOUT.cell, X = abi.LAYOUT.extra;
 export const CELL = C.size;
 
 // located is a native file's path: the one the variable env names, or file in
@@ -85,6 +85,7 @@ export function api(load) {
             this.frame = this; this.cols = cols; this.rows = rows;
             this.bytes = new Uint8Array(buffer, 0, cols * rows * CELL);
             this.view = new DataView(buffer, 0, cols * rows * CELL);
+            this.extras = null; // what setExtra wrote, flushed with the cells
         }
 
         // set writes cell (x, y) from this side, as lxt_cell lays one out
@@ -94,6 +95,19 @@ export function api(load) {
             b[at + C.fg] = fg >>> 16; b[at + C.fg + 1] = fg >>> 8; b[at + C.fg + 2] = fg;
             b[at + C.bg] = bg >>> 16; b[at + C.bg + 1] = bg >>> 8; b[at + C.bg + 2] = bg;
             this.view.setUint16(at + C.attrs, attrs, true);
+        }
+
+        // setExtra writes what cell (x, y) holds past its 12 bytes: the link it is part
+        // of, a number setLink names or 0, and its underline's color by an UNDER_ kind,
+        // 0xRRGGBB or a palette index. They stay until written again, whatever set, text
+        // or fill draw.
+        setExtra(x, y, link, under = 0, kind = abi.UNDER_TEXT) {
+            this.extras ??= new Uint8Array(this.cols * this.rows * X.size);
+            const at = (y * this.cols + x) * X.size, b = this.extras;
+            new DataView(b.buffer).setUint32(at + X.link, link, true);
+            b[at + X.under] = kind === abi.UNDER_INDEX ? under : under >>> 16;
+            b[at + X.under + 1] = under >>> 8; b[at + X.under + 2] = under;
+            b[at + X.kind] = kind;
         }
     }
 
@@ -147,7 +161,19 @@ export function api(load) {
 
         // flush hands a frame over: it never waits on the terminal, and one of
         // another size than the terminal's is dropped
-        flush(frame) { check(lib().flush(this.#h, frame.bytes, frame.cols, frame.rows), this.#h); }
+        flush(frame) {
+            check(frame.extras ? lib().flushExtras(this.#h, frame.bytes, frame.extras, frame.cols, frame.rows) :
+                lib().flush(this.#h, frame.bytes, frame.cols, frame.rows), this.#h);
+        }
+
+        // setCluster has a cell whose rune is n, one of CLUSTER_MOST from CLUSTER_FIRST
+        // on, draw text, one grapheme cluster, none for '', and returns whether n names
+        // one now. The next frame draws anew each cell on the screen that holds n
+        setCluster(n, text) { return check(lib().setCluster(this.#h, n, text), this.#h) === 1; }
+
+        // setLink has an extra whose link is n, any but 0, lead to uri as setCluster names
+        // a cluster: none past 2048 bytes, and the 4096 named last are held
+        setLink(n, uri) { return check(lib().setLink(this.#h, n, uri), this.#h) === 1; }
 
         sync() { check(lib().sync(this.#h), this.#h); }
         clear(rgb) { check(lib().clear(this.#h, rgb), this.#h); }

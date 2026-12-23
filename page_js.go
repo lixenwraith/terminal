@@ -100,10 +100,19 @@ func (p *Page) setGrid(cols, rows int) {
 	p.grid.Store(uint64(max(cols, 1))<<32 | uint64(uint32(max(rows, 1))))
 }
 
-// Flush keeps the frame as the newest and hands it to the page if none is on its way
-func (p *Page) Flush(cells []Cell, width, height int) {
-	p.Frames.Flush(cells, width, height)
+// Flush is FlushExtras with no plane
+func (p *Page) Flush(cells []Cell, width, height int) { p.FlushExtras(cells, nil, width, height) }
+
+// FlushExtras keeps the frame as the newest and hands it to the page if none is on its way
+func (p *Page) FlushExtras(cells []Cell, extras [][]Extra, width, height int) {
+	p.Frames.FlushExtras(cells, extras, width, height)
 	p.present()
+}
+
+// SetCluster hands the page the text n names, ahead of the frames that hold it
+func (p *Page) SetCluster(n rune, runes string) {
+	PagePost("cluster", map[string]any{"n": int(n), "text": runes})
+	p.Frames.SetCluster(n, runes)
 }
 
 // SetCursor draws c in the frames the page is handed, the newest again for it

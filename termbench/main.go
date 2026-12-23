@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 	"unsafe"
 
 	"github.com/lixenwraith/color"
@@ -39,6 +40,8 @@ examples:
   go run . encode -scenes sparse,plasma -sizes 200x60 -modes tc -runs 3
   go run . encode -libs terminal -procs 4               the terminal module alone, writer on its own core
   go run . encode -capture frames.bin -libs terminal,tcell   frames dumped from the game
+  go run . encode -libs terminal -scenes colors,colors-bare   underlines in a color against the same page without:
+                                                        so links, marks and joined, which the module alone draws
   go run . encode -libs terminal,tcell -runs 3          back to back alone: a paced row takes frames x runs / 120 seconds
   native/build.sh /tmp/nb && go run . encode -native /tmp/nb -libs terminal,tcell,tcell-full,ncurses,ncurses-full
   go run . check -native /tmp/nb                        every C, C++ and Rust library draws each scene's screen
@@ -89,9 +92,21 @@ type scene struct {
 	name   string
 	w, h   int
 	frames [][]terminal.Cell
+
+	// a pageScenes scene's: the plane beside each frame, and what its numbers name
+	extras   [][][]terminal.Extra
+	clusters map[rune]string
+	links    map[uint32]string
 }
 
 var sceneNames = []string{"idle", "sparse", "plasma", "text", "pal256"}
+
+// pageScenes are pages of letters, each cell another's by the next page, that the module
+// alone draws: a tenth of the cells underlined in a color, five links of 30 cells, a tenth
+// of the cells a letter with a mark, and a tenth pairs of an emoji joined of several. Under
+// -bare each is the page without: underlined in the text's color, no link, no mark, and the
+// emoji the joined one starts with.
+var pageScenes = []string{"colors", "links", "marks", "joined"}
 
 var (
 	bgField  = color.RGB{R: 10, G: 12, B: 18}
@@ -104,8 +119,12 @@ var (
 
 // buildScene makes n frames of kind at w x h, deterministic for a seed
 func buildScene(kind string, w, h, n int) (*scene, error) {
+	if page, bare := strings.CutSuffix(kind, "-bare"); slices.Contains(pageScenes, page) {
+		return pages(kind, page, bare, w, h, n), nil
+	}
 	if !slices.Contains(sceneNames, kind) {
-		return nil, fmt.Errorf("unknown scene %q (have %s)", kind, strings.Join(sceneNames, ","))
+		return nil, fmt.Errorf("unknown scene %q (have %s, and the module's own %s, each with -bare)",
+			kind, strings.Join(sceneNames, ","), strings.Join(pageScenes, ","))
 	}
 	s := &scene{name: kind, w: w, h: h}
 	rng := rand.New(rand.NewPCG(1, 2))
@@ -136,6 +155,67 @@ func buildScene(kind string, w, h, n int) (*scene, error) {
 		s.frames = append(s.frames, cells)
 	}
 	return s, nil
+}
+
+// joined are emoji of several runes that a font joins to one
+var joined = [...]string{"\U0001f469\u200d\U0001f469\u200d\U0001f467", "\U0001f468\u200d\U0001f469\u200d\U0001f467\u200d\U0001f466",
+	"\U0001f469\u200d\U0001f4bb", "\U0001f9d1\u200d\U0001f680"}
+
+// pages makes the n pages of a pageScenes scene. A row's letters lie at the square of its
+// place, so no page is the last one scrolled.
+func pages(name, kind string, bare bool, w, h, n int) *scene {
+	s := &scene{name: name, w: w, h: h, clusters: map[rune]string{}, links: map[uint32]string{}}
+	for i := range rune(26) {
+		s.clusters[terminal.ClusterFirst+i] = string('a'+i) + string(0x300+i%5)
+	}
+	for i, runes := range joined {
+		s.clusters[terminal.ClusterFirst+26+rune(i)] = runes
+	}
+	colors := [...]color.RGB{{R: 230, G: 60, B: 60}, {R: 230, G: 190, B: 40}, {R: 70, G: 140, B: 250}}
+	plane := make([][]terminal.Extra, h) // each page's: a program keeps one, and its rows here none past their last
+	beside := func(x, y int, e terminal.Extra) {
+		for len(plane[y]) <= x {
+			plane[y] = append(plane[y], terminal.Extra{})
+		}
+		plane[y][x] = e
+	}
+	for range n {
+		if !bare && (kind == "colors" || kind == "links") {
+			s.extras = append(s.extras, plane)
+		}
+	}
+	for f := range n {
+		cells := make([]terminal.Cell, w*h)
+		for y := range h {
+			for x := range w {
+				c, letter := &cells[y*w+x], rune((x*7+y*y*3+f)%26)
+				if c.Attrs&terminal.AttrSpacer != 0 {
+					continue
+				}
+				*c = terminal.Cell{Rune: 'a' + letter, Fg: fgStatus, Bg: bgField}
+				switch at := x + y*11; {
+				case kind == "colors" && at%60 < 6:
+					c.Attrs = terminal.AttrUnderlineCurly
+					beside(x, y, terminal.Extra{Under: colors[at/60%len(colors)], Kind: terminal.UnderRGB})
+				case kind == "links" && y%(h/5) == 1 && y/(h/5) < 5 && x < 30:
+					n := uint32(1 + y/(h/5))
+					s.links[n] = fmt.Sprintf("https://pkg.example/doc/%d#Section", n)
+					beside(x, y, terminal.Extra{Link: n})
+				case kind == "marks" && at%10 == 0 && !bare:
+					c.Rune = terminal.ClusterFirst + letter
+				case kind == "joined" && at%20 == 0 && x+1 < w:
+					k := (at/20 + f) % len(joined)
+					if c.Rune = terminal.ClusterFirst + 26 + rune(k); bare {
+						c.Rune, _ = utf8.DecodeRuneInString(joined[k])
+					}
+					c.Attrs = terminal.AttrWide
+					cells[y*w+x+1] = terminal.Cell{Fg: fgStatus, Bg: bgField, Attrs: terminal.AttrSpacer}
+				}
+			}
+		}
+		s.frames = append(s.frames, cells)
+	}
+	return s
 }
 
 // field is a dark map with walls, the backdrop most game frames share
@@ -290,7 +370,7 @@ type encodeResult struct {
 
 func runEncode(args []string) error {
 	fs := flag.NewFlagSet("encode", flag.ExitOnError)
-	scenes := fs.String("scenes", strings.Join(sceneNames, ","), "scenes to run")
+	scenes := fs.String("scenes", strings.Join(sceneNames, ","), "scenes to run; of the terminal lib alone, "+strings.Join(pageScenes, ",")+" and each with -bare")
 	sizes := fs.String("sizes", "120x40,240x66", "WxH sizes")
 	modes := fs.String("modes", "tc,256", "color modes: tc, 256")
 	libs := fs.String("libs", "terminal,tcell,terminal-paced,bubbletea",
@@ -388,6 +468,9 @@ func wakeCost(frames int) float64 {
 
 // encode runs frames of s through lib against a sink that counts and drops bytes
 func encode(lib string, s *scene, mode terminal.ColorMode, frames, runs int) (encodeResult, error) {
+	if base, _ := pacing(lib); s.clusters != nil && base != "terminal" {
+		return encodeResult{}, fmt.Errorf("scene %s is the terminal lib's alone", s.name)
+	}
 	if r, ok, err := encodeNative(lib, s, mode, frames, runs); ok {
 		return r, err
 	}
@@ -498,6 +581,9 @@ func runLive(args []string) error {
 	mode, err := parseMode(*m)
 	if err != nil {
 		return err
+	}
+	if !slices.Contains(sceneNames, *kind) {
+		return fmt.Errorf("live draws no scene %q (have %s)", *kind, strings.Join(sceneNames, ","))
 	}
 
 	scr, err := openScreen(*lib, mode)

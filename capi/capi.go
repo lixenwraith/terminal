@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"os"
 	"runtime/cgo"
+	"slices"
 	"sync"
 	"time"
 	"unsafe"
@@ -29,12 +30,19 @@ import (
 
 func main() {}
 
-// A frame crosses as it is: the C cell is the Go cell, field for field
+// A frame crosses as it is: the C cell and extra are Go's, field for field
 var (
 	_ = [1]struct{}{}[unsafe.Sizeof(C.lxt_cell{})-unsafe.Sizeof(terminal.Cell{})]
 	_ = [1]struct{}{}[unsafe.Offsetof(C.lxt_cell{}.fg)-unsafe.Offsetof(terminal.Cell{}.Fg)]
 	_ = [1]struct{}{}[unsafe.Offsetof(C.lxt_cell{}.bg)-unsafe.Offsetof(terminal.Cell{}.Bg)]
 	_ = [1]struct{}{}[unsafe.Offsetof(C.lxt_cell{}.attrs)-unsafe.Offsetof(terminal.Cell{}.Attrs)]
+	_ = [1]struct{}{}[unsafe.Sizeof(C.lxt_extra{})-unsafe.Sizeof(terminal.Extra{})]
+	_ = [1]struct{}{}[unsafe.Offsetof(C.lxt_extra{}.under)-unsafe.Offsetof(terminal.Extra{}.Under)]
+	_ = [1]struct{}{}[unsafe.Offsetof(C.lxt_extra{}.kind)-unsafe.Offsetof(terminal.Extra{}.Kind)]
+	_ = [1]struct{}{}[C.LXT_CLUSTER_FIRST-terminal.ClusterFirst]
+	_ = [1]struct{}{}[C.LXT_CLUSTER_MOST-terminal.ClusterMost]
+	_ = [1]struct{}{}[C.LXT_UNDER_RGB-terminal.UnderRGB]
+	_ = [1]struct{}{}[C.LXT_UNDER_INDEX-terminal.UnderIndex]
 )
 
 // queueMost bounds the events waiting for a poll; past it an event is dropped, as
@@ -56,6 +64,9 @@ type handle struct {
 	err      *C.char       // the last failure's reason
 	text     *C.char       // the texts of the events the last poll returned
 	textCap  int
+
+	planeMu sync.Mutex
+	plane   [][]terminal.Extra // a plane's rows as a Flush takes them, here so that no frame allocates
 
 	hookMu  sync.Mutex // held while the hook runs, so a new one waits for the old
 	hook    C.lxt_resize_fn
@@ -274,12 +285,53 @@ func lxtgo_flush(p C.uintptr_t, cells *C.lxt_cell, cols, rows C.int) (rc C.int) 
 		return C.LXT_EINVAL
 	}
 	defer h.rescue(&rc)
-	var frame []terminal.Cell
-	if n := int(cols) * int(rows); n > 0 {
-		frame = unsafe.Slice((*terminal.Cell)(unsafe.Pointer(cells)), n)
-	}
-	h.t.Flush(frame, int(cols), int(rows))
+	h.t.Flush(frame(cells, cols, rows), int(cols), int(rows))
 	return C.LXT_OK
+}
+
+// frame is a caller's cells as a Flush takes them
+func frame(cells *C.lxt_cell, cols, rows C.int) []terminal.Cell {
+	if n := int(cols) * int(rows); n > 0 {
+		return unsafe.Slice((*terminal.Cell)(unsafe.Pointer(cells)), n)
+	}
+	return nil
+}
+
+//export lxtgo_flush_extras
+func lxtgo_flush_extras(p C.uintptr_t, cells *C.lxt_cell, extras *C.lxt_extra, cols, rows C.int) (rc C.int) {
+	h := lookup(p)
+	if h == nil {
+		return C.LXT_EINVAL
+	}
+	defer h.rescue(&rc)
+	h.planeMu.Lock()
+	defer h.planeMu.Unlock()
+	h.plane = h.plane[:0]
+	if n := int(cols) * int(rows); n > 0 && extras != nil {
+		h.plane = slices.AppendSeq(h.plane, slices.Chunk(unsafe.Slice((*terminal.Extra)(unsafe.Pointer(extras)), n), int(cols)))
+	}
+	h.t.FlushExtras(frame(cells, cols, rows), h.plane, int(cols), int(rows))
+	return C.LXT_OK
+}
+
+//export lxtgo_set_cluster
+func lxtgo_set_cluster(p C.uintptr_t, n C.uint32_t, runes *C.char, size C.int) (rc C.int) {
+	h := lookup(p)
+	if h == nil {
+		return C.LXT_EINVAL
+	}
+	defer h.rescue(&rc)
+	return C.int(bit(h.t.SetCluster(rune(n), C.GoStringN(runes, size)), 1))
+}
+
+//export lxtgo_set_link
+func lxtgo_set_link(p C.uintptr_t, n C.uint32_t, uri *C.char, size C.int) (rc C.int) {
+	h := lookup(p)
+	if h == nil {
+		return C.LXT_EINVAL
+	}
+	defer h.rescue(&rc)
+	return C.int(bit(h.t.SetLink(uint32(n), C.GoStringN(uri, size)), 1))
 }
 
 //export lxtgo_sync

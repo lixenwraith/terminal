@@ -62,6 +62,15 @@ const tests = {
         assert.equal(t.copy(lxt.SELECTION_PRIMARY, '\u00e9'.repeat(400)), false);
         assert.throws(() => t.copy(lxt.SELECTION_PRIMARY + 1, ''), RangeError);
         assert.throws(() => t.setCursorShape(lxt.CURSOR_BAR + 1), RangeError);
+        assert.deepEqual(['e\u0301', ''].map(s => t.setCluster(lxt.CLUSTER_FIRST, s)), [true, false]);
+        assert.deepEqual(['u:' + 'a'.repeat(400), ''].map(s => t.setLink(0xffffffff, s)), [true, false]);
+        assert.throws(() => t.setCluster(lxt.CLUSTER_FIRST - 1, 'a'), RangeError);
+        assert.throws(() => t.setLink(0, 'u:'), RangeError);
+        const f = new lxt.Frame(2, 2);
+        f.setExtra(0, 0, 0, 196, lxt.UNDER_INDEX);
+        f.setExtra(1, 1, 0xfffffffe, 0x010203, lxt.UNDER_RGB);
+        assert.deepEqual([...f.extras.subarray(4, 8), ...f.extras.subarray(24)], [196, 0, 196, 2, 0xfe, 0xff, 0xff, 0xff, 1, 2, 3, 1]);
+        t.flush(f);
         const waiting = t.poll();
         const soon = new Promise(resolve => setTimeout(resolve, 50, 'waiting'));
         assert.equal(await Promise.race([waiting, soon]), 'waiting');

@@ -565,6 +565,234 @@ func TestACellFramePaintedFromTheTextureIsTheRastersPixels(t *testing.T) {
 				}
 			}
 		}
+		// Every other cell with a color for its underline, and clusters, one of no name
+		cells, cols, rows := p.Cells()
+		cells = slices.Clone(cells)
+		plane := make([][]terminal.Extra, rows)
+		for i := range cells {
+			kind := uint8(i * 5 % 4)
+			plane[i/cols] = append(plane[i/cols], terminal.Extra{Under: color.RGB{R: uint8(i), G: uint8(i * 7), B: 9}, Kind: kind})
+			if i%9 == 8 && cells[i].Attrs&terminal.AttrSpacer == 0 {
+				cells[i].Rune = terminal.ClusterFirst + rune(i%3)
+			}
+		}
+		live := NewRaster(c.a)
+		for i, runes := range []string{"x\u0301", "一\u0301"} {
+			cell.SetCluster(terminal.ClusterFirst+rune(i), runes)
+			live.SetCluster(terminal.ClusterFirst+rune(i), runes)
+		}
+		cell.SetCursor(terminal.Cursor{})
+		cell.FlushExtras(cells, plane, cols, rows)
+		cell.Sync()
+		live.FlushExtras(cells, plane, cols, rows)
+		if !bytes.Equal(paint(t, mask, cell.Take()), live.Pix()) {
+			t.Fatalf("%dx%d: a cell frame of clusters and colored underlines differs from the raster", c.a.Width, c.a.Height)
+		}
+	}
+}
+
+// TestAnUnderlineTakesItsOwnColor: each shape is drawn in the color of the plane beside
+// it, RGB or a palette index, whatever reverse and dim make of the cell's own, and in the
+// text's again once a frame has none; a strikethrough and the cursor's line over it stay
+// the text's. A color changed alone draws its row, at any size and in either byte order.
+func TestAnUnderlineTakesItsOwnColor(t *testing.T) {
+	const under = terminal.AttrUnderline
+	fg, bg := color.RGB{R: 250, G: 30}, color.RGB{G: 200, B: 90}
+	var cells []terminal.Cell
+	for _, attrs := range []terminal.Attr{0, under, terminal.AttrUnderlineDouble, terminal.AttrUnderlineCurly, terminal.AttrUnderlineDotted,
+		under | terminal.AttrReverse, under | terminal.AttrDim, under | terminal.AttrStrikethrough, under} {
+		cells = append(cells, terminal.Cell{Rune: 'x', Fg: fg, Bg: bg, Attrs: attrs})
+	}
+	n := len(cells)
+	row := make([]terminal.Extra, n)
+	for i := range row {
+		row[i] = terminal.Extra{Under: color.RGB{B: 255, R: 7}, Kind: terminal.UnderRGB}
+	}
+	row[2] = terminal.Extra{Under: color.RGB{R: 45, G: 99}, Kind: terminal.UnderIndex}
+	a := family(t).Strike(12)
+	for _, cell := range [][3]int{{a.Width, a.Height, 0}, {a.Width, a.Height, 1}, {2*a.Width + 1, 3*a.Height - 2, 0}} {
+		cw, ch := cell[0], cell[1]
+		pixels := func(cells []terminal.Cell, extras [][]terminal.Extra) *Raster {
+			r := NewRaster(a)
+			r.SetCell(cw, ch)
+			r.SetBGRA(cell[2] == 1)
+			r.SetCursor(terminal.Cursor{X: n - 1, Visible: true, Shape: terminal.CursorUnderline})
+			r.FlushExtras(cells, extras, n, 1)
+			return r
+		}
+		got, want := pixels(cells, [][]terminal.Extra{row}), pixels(cells, nil)
+		if bytes.Equal(got.Pix(), want.Pix()) {
+			t.Fatal("a color of its own changes no underline")
+		}
+		plain := bytes.Clone(want.Pix())
+		// The lines drawn over the text's own: each shape in its color, then those above it
+		for i, c := range cells {
+			if c.Attrs&under == 0 {
+				continue
+			}
+			paint := func(kind int, c color.RGB) {
+				if cell[2] == 1 {
+					c.R, c.B = c.B, c.R
+				}
+				for _, b := range lineBars(kind, cw, ch) {
+					for p := range b.w * b.h {
+						binary.LittleEndian.PutUint32(want.Pix()[4*((b.y+p/b.w)*n*cw+i*cw+b.x+p%b.w):], pixel(c))
+					}
+				}
+			}
+			own := row[i].Under
+			if row[i].Kind == terminal.UnderIndex {
+				own = color.Xterm256(own.R)
+			}
+			paint(int(c.Attrs&terminal.AttrUnderlineShape>>11), own)
+			if fore, _ := terminal.CellColors(c); c.Attrs&terminal.AttrStrikethrough != 0 {
+				paint(lineStrike, fore)
+			} else if i == n-1 {
+				paint(lineCursor, fore)
+			}
+		}
+		if !bytes.Equal(got.Pix(), want.Pix()) {
+			t.Errorf("at %v an underline is not drawn in its color alone", cell)
+		}
+		got.Flush(cells, n, 1)
+		if _, drawn := got.Changed(); !bytes.Equal(got.Pix(), plain) || !slices.Equal(drawn, []Rows{{0, 1}}) {
+			t.Errorf("at %v an underline with no color of its own any more is not in the text's, drawn as %v", cell, drawn)
+		}
+	}
+}
+
+// TestAClusterIsDrawnWholeWhereAFaceHasItElseItsBase: a cluster is the picture of one rune
+// the same face draws alike where it has all of its runes, in the columns the cell says and
+// with no U+FE0F in one, else its first rune's, on its own in a pair's left half where that
+// takes one column. One of no name is U+FFFD there, as is a wide one in one column.
+func TestAClusterIsDrawnWholeWhereAFaceHasItElseItsBase(t *testing.T) {
+	f := family(t)
+	f.Fallback = []Face{shaded, faceFunc(func(mask []byte, runes []rune, width, height, baseline int) bool {
+		if len(runes) == 0 || runes[0] == '\u0301' {
+			t.Errorf("a face is asked for %q", runes)
+		}
+		if s := string(runes); s != "x\u0301" && s != "一\u0301" && s != "x\ufe0f" {
+			return false
+		}
+		return shaded(mask, []rune{'z'}, width, height, baseline)
+	})}
+	const n = terminal.ClusterFirst + 300
+	fg, bg := color.RGB{R: 250, G: 30}, color.RGB{G: 200, B: 90}
+	one := func(r rune) []terminal.Cell { return []terminal.Cell{{Rune: r, Fg: fg, Bg: bg}, {Rune: 'y', Fg: bg}} }
+	two := func(r rune) []terminal.Cell {
+		return []terminal.Cell{{Rune: r, Fg: fg, Bg: bg, Attrs: terminal.AttrWide}, {Fg: bg, Bg: fg, Attrs: terminal.AttrSpacer}}
+	}
+	alone := func(r rune) []terminal.Cell { // in a pair's left half
+		cells := two(r)
+		cells[0].Attrs, cells[1].Attrs = 0, 0
+		return cells
+	}
+	r, want := NewRaster(f.Strike(12)), NewRaster(f.Strike(12))
+	for _, c := range []struct {
+		runes      string
+		cells, was []terminal.Cell // what holds the cluster, and what it is drawn as
+	}{
+		{"x\u0301", one(n), one('z')}, {"x\u0302", one(n), one('x')}, {"x\ufe0f", one(n), one('x')}, {"z\u0302", one(n), one('z')},
+		{"一\u0301", one(n), one('\ufffd')}, {"", one(n), one('\ufffd')}, {"\u0301", one(n), one('\ufffd')},
+		{"一\u0301", two(n), two('一')}, {"一\u0302", two(n), two('一')}, {"國\u0301", two(n), two('國')}, {"", two(n), alone('\ufffd')},
+		{"x\ufe0f", two(n), two('一')}, {"x\u0301", two(n), two('一')}, {"x\u0302", two(n), alone('x')},
+	} {
+		r.SetCluster(n, c.runes)
+		for _, size := range [][2]int{{6, 12}, {13, 25}} {
+			r.SetCell(size[0], size[1])
+			want.SetCell(size[0], size[1])
+			r.Flush(c.cells, 2, 1)
+			if want.Flush(c.was, 2, 1); !bytes.Equal(r.Pix(), want.Pix()) {
+				t.Errorf("%q in %d columns at %v is not drawn as %+v", c.runes, 1+int(c.cells[0].Attrs/terminal.AttrWide), size, c.was)
+			}
+		}
+	}
+}
+
+// TestAPictureFollowsItsPlaneAndItsNames: whatever changed or moved, cells, underlines'
+// colors and clusters' names alike, the picture is the one a raster new to the frame draws,
+// and a copy that follows Changed is it too; a frame the same again changes nothing
+func TestAPictureFollowsItsPlaneAndItsNames(t *testing.T) {
+	const clusters = 4
+	f := family(t)
+	f.Fallback = []Face{shaded, faceFunc(func(mask []byte, runes []rune, _, _, _ int) bool {
+		for i := range mask {
+			mask[i] = share(i) ^ byte(runes[len(runes)-1])
+		}
+		return len(runes) > 1
+	})}
+	rng := rand.New(rand.NewPCG(7, 8))
+	names := map[rune]string{}
+	cell := func() terminal.Cell {
+		c := terminal.Cell{Rune: []rune{'x', ' ', 'z', terminal.ClusterFirst + rune(rng.IntN(clusters))}[rng.IntN(4)], Fg: color.RGB{R: 60 * uint8(1+rng.IntN(4))}}
+		if c.Attrs = terminal.Attr(rng.Uint32()&rng.Uint32()) & terminal.AttrStyle; c.Rune >= terminal.ClusterFirst && rng.IntN(2) == 0 {
+			c.Attrs |= terminal.AttrWide
+		} else if rng.IntN(4) == 0 {
+			c.Rune, c.Attrs = 0, c.Attrs|terminal.AttrSpacer
+		}
+		return c
+	}
+	for round := range 150 {
+		cols, rows := 1+rng.IntN(9), 2+rng.IntN(20)
+		cells, plane := make([]terminal.Cell, cols*rows), make([][]terminal.Extra, rows)
+		for i := range cells {
+			cells[i] = cell()
+		}
+		r := NewRaster(f.Strike(12))
+		r.SetCell(1+rng.IntN(9), 1+rng.IntN(9))
+		var picture []byte
+		for step := range 25 {
+			if by := 1 + rng.IntN(rows-1); rng.IntN(3) == 0 { // the plane goes with its rows
+				copy(cells, cells[by*cols:])
+				copy(plane, plane[by:])
+			}
+			for range rng.IntN(4) {
+				cells[rng.IntN(len(cells))] = cell()
+			}
+			if rng.IntN(2) == 0 {
+				colors := make([]terminal.Extra, 1+rng.IntN(cols+1))
+				for i := range colors {
+					colors[i] = terminal.Extra{Under: color.RGB{G: uint8(rng.IntN(3))}, Kind: uint8(rng.IntN(4)), Link: rng.Uint32()}
+				}
+				plane[rng.IntN(rows)] = colors
+			}
+			if n := terminal.ClusterFirst + rune(rng.IntN(clusters)); rng.IntN(3) == 0 {
+				names[n] = []string{"x\u0301", "x\u0302", "一\u0301", "z", ""}[rng.IntN(5)]
+				r.SetCluster(n, names[n])
+			}
+			extras := plane
+			if rng.IntN(6) == 0 {
+				extras = nil
+			}
+			fresh := NewRaster(f.Strike(12))
+			fresh.SetCell(r.Cell())
+			for n, runes := range names {
+				if fresh.SetCluster(n, runes); step == 0 {
+					r.SetCluster(n, runes)
+				}
+			}
+			fresh.FlushExtras(cells, extras, cols, rows)
+			r.FlushExtras(cells, extras, cols, rows)
+			moved, drawn := r.Changed()
+			if step == 0 {
+				picture = make([]byte, len(r.Pix()))
+			}
+			line := len(picture) / rows
+			copy(picture[moved.First*line:moved.Last*line], picture[(moved.First+moved.By)*line:])
+			for _, b := range drawn {
+				copy(picture[b.First*line:b.Last*line], r.Pix()[b.First*line:])
+			}
+			switch where := fmt.Sprintf("round %d, step %d, %dx%d cells, moved %v, drew %v", round, step, cols, rows, moved, drawn); {
+			case !bytes.Equal(r.Pix(), fresh.Pix()):
+				t.Fatalf("%s: the picture is not the frame's", where)
+			case !bytes.Equal(picture, r.Pix()):
+				t.Fatalf("%s: a copy that followed is not the picture", where)
+			}
+			r.FlushExtras(cells, extras, cols, rows)
+			if moved, drawn := r.Changed(); moved.By != 0 || len(drawn) > 0 {
+				t.Fatalf("round %d, step %d: the same frame again moved %v and drew %v", round, step, moved, drawn)
+			}
+		}
 	}
 }
 
@@ -577,7 +805,10 @@ func paint(t *testing.T, mask, frame []byte) []byte {
 	if n != cols*rows {
 		t.Fatalf("frame of %d records for %dx%d cells", n, cols, rows)
 	}
-	pix := make([]byte, cols*w*rows*h*4)
+	pix, under := make([]byte, cols*w*rows*h*4), map[int]uint32{}
+	for at := 3 + 4*n; at < len(frame)/4; at += 2 {
+		under[int(word(frame, at))] = word(frame, at+1)
+	}
 	for r := range n {
 		idx, slot, fg, bg := int(word(frame, 3+4*r)), int(int32(word(frame, 4+4*r))), word(frame, 5+4*r), word(frame, 6+4*r)
 		attrs := terminal.Attr(fg>>24 | bg>>24<<8)
@@ -604,7 +835,11 @@ func paint(t *testing.T, mask, frame []byte) []byte {
 			slotted(slot, fg, from)
 		}
 		if attrs&terminal.AttrUnderline != 0 {
-			slotted(int(attrs&terminal.AttrUnderlineShape>>11), fg, own)
+			line, ok := under[idx]
+			if !ok {
+				line = fg
+			}
+			slotted(int(attrs&terminal.AttrUnderlineShape>>11), line, own)
 		}
 		for bit, slot := range map[terminal.Attr]int{terminal.AttrStrikethrough: 4, 0x40: 5, 0x80: 6} { // the cursor's
 			if attrs&bit != 0 {
@@ -775,17 +1010,19 @@ func TestAFacesPixelMixesTheColorsByItsShare(t *testing.T) {
 }
 
 // TestAFacesGlyphIsDrawnWithNoAllocationAndNotKept: frames of a face's glyphs alone, a
-// pair's among them, once two of their size were drawn, and no mask of theirs stays
+// pair's and a cluster's among them, and of underlines in a color, once two of their size
+// were drawn, and no mask of theirs stays
 func TestAFacesGlyphIsDrawnWithNoAllocationAndNotKept(t *testing.T) {
 	f := family(t)
 	f.Fallback = []Face{shaded}
 	frames := [2][]terminal.Cell{{{Rune: 'z'}, {Rune: 'z'}, {Rune: 'z'}}, {{Rune: 'z', Attrs: terminal.AttrBold}, {Rune: '一', Attrs: terminal.AttrWide}, {Attrs: terminal.AttrSpacer}}}
-	r := NewRaster(f.Strike(12))
+	r, plane := NewRaster(f.Strike(12)), [][]terminal.Extra{{{Kind: terminal.UnderRGB}}}
 	r.SetCell(8, 15)
+	r.SetCluster(terminal.ClusterFirst, "z\u0301")
+	frames[0][1].Rune, frames[0][0].Attrs = terminal.ClusterFirst, terminal.AttrUnderline
 	cycle := func() {
-		for _, cells := range frames {
-			r.Flush(cells, len(cells), 1)
-		}
+		r.FlushExtras(frames[0], plane, 3, 1)
+		r.Flush(frames[1], 3, 1)
 	}
 	cycle()
 	if n := testing.AllocsPerRun(20, cycle); n != 0 || len(r.masks) != 0 {
