@@ -1391,7 +1391,11 @@ func TestACellAtItsLargestIsShown(t *testing.T) {
 				if pw, ph := w.raster.Bounds(); pw >= w.winW+2*w.cw || ph >= w.winH+2*w.ch {
 					t.Errorf("a window of %dx%d pixels has %dx%d drawn", w.winW, w.winH, pw, ph)
 				}
-				if ev := <-w.events; w.cw != 48 || w.ch != 96 || ev.Type != terminal.EventResize || ev.Width != size[2] || ev.Height != size[3] {
+				ev := <-w.events
+				for ev.Type == terminal.EventFocus { // which a window manager gives
+					ev = <-w.events
+				}
+				if w.cw != 48 || w.ch != 96 || ev.Type != terminal.EventResize || ev.Width != size[2] || ev.Height != size[3] {
 					t.Fatalf("a %dx%d cell posted %+v; want 48x96 and a resize to %dx%d", w.cw, w.ch, ev, size[2], size[3])
 				}
 				cfg.Cols, cfg.Rows = size[2], size[3]
