@@ -511,3 +511,48 @@ drawn eight times as wide until the program draws the new grid: 30,720 pixels in
 4K window, past the 16,384 many a GPU's viewport ends at, so a quarter of the window
 is black for that frame. The raster is handed no cells that lie outside the window
 (`rasterize`). Closes with the cells' drawer handed the frame less those too.
+
+## `canvas.Light` tones and blurs by itself
+
+- Priority: P2
+- Affected files: `canvas/light.go`, `canvas/canvas.go`
+
+`fx` and `canvas` each hold light in float32 and tone it: `canvas.Light` by
+`math.Exp` a channel of each lit pixel, at another exposure, with a blur of one
+pixel a pass, and `Pixels.Draw` writes `'▀'` where both halves are one color.
+Have `Light` keep `color.Light`, tone by `color.Tone`, and both draws leave a
+cell of one color blank, as `fx.Present` does. Its pictures move: a minor
+version.
+
+## `fx.Present` wakes its workers for each stage
+
+- Priority: P3
+- Affected files: `fx/fx.go`, `fx/finish.go`
+
+A `Present` with a glow hands its bands over four times, each a chain of
+wake-ups, and its last stage tests each finish for each pixel. One hand-over a
+`Present`, its rows shared out, measured 17 to 49% faster on four cores, and
+the last stage with its tests lifted out of the loop 20 to 32% faster on one,
+each with every bit the same. Closes with `BenchmarkPresent` before and after.
+
+## `fx` dithers for 24-bit color alone
+
+- Priority: P3
+- Affected files: `fx/finish.go`, `color`
+
+`Dither` spreads one step of 255. A terminal of 256 colors then takes each
+pixel to its palette, where the cube's first step is 95: dim colors fall to
+black or gray, and the dither does nothing. A `Grade` that names the palette,
+and a dither as wide as that palette's steps, would hold a dim picture there.
+
+## A cell of `fx` differs by a step where multiply-adds fuse
+
+- Priority: P3
+- Affected files: `fx/finish.go`
+
+The tone's input is `light*gain + flash*lit`. Where the compiler fuses one
+product into the sum (arm64, `GOAMD64=v3`) it rounds apart from the plain
+build: one cell in some 450,000 in a frame with a flash and a vignette. A
+picture is then a machine's own by that much. Writing the sum so no target
+fuses it closes it, at what the conversions cost.
+
