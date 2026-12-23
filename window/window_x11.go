@@ -303,7 +303,11 @@ func (w *Window) watch(wake chan<- struct{}) (end func(), err error) {
 
 // present shows the newest frame posted, by what it changed: a frame that changed
 // nothing, at the cell drawn last, is not drawn again
-func (w *Window) present() { w.presenter.show(w) }
+func (w *Window) present() {
+	if !w.lost { // as a zoom's hints may have found
+		w.presenter.show(w)
+	}
+}
 
 // draw shows the frame last shown in the window as it now is
 func (w *Window) draw() { w.presenter.draw(w) }
@@ -374,10 +378,10 @@ func (w *Window) hint(baseW, baseH int) {
 	h := sizeHints{flags: hintMinSize | hintResizeInc | hintBaseSize,
 		minW: int32(min(baseW+w.cw, w.winW)), minH: int32(min(baseH+w.ch, w.winH)),
 		incW: int32(w.cw), incH: int32(w.ch), baseW: int32(baseW), baseH: int32(baseH)}
-	if h == w.hints {
+	if h == w.hints || w.lost {
 		return
 	}
-	if _, held := w.states(); !held {
+	if _, held := w.states(); !held && !w.lost {
 		w.hints = h
 		xSetWMNormalHints(w.dpy, w.win, &w.hints)
 	}

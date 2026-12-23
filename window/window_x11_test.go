@@ -26,6 +26,7 @@ import (
 	"github.com/lixenwraith/terminal"
 	"github.com/lixenwraith/terminal/atlas"
 	"github.com/lixenwraith/terminal/glyph"
+	"golang.org/x/sys/unix"
 )
 
 // TestAKeyPressIsTheKeyInFullItsKeysymsName: a press is the key its keysym names,
@@ -1070,6 +1071,8 @@ func TestAServerKilledUnderAWindowIsItsClose(t *testing.T) {
 		})
 		close(ended)
 	}
+	tell, put := xSetWMNormalHints, xPutImage
+	defer func() { xSetWMNormalHints, xPutImage = tell, put }()
 	for _, with := range presenters {
 		server := xvfb(t)
 		within(with, func() {
@@ -1082,6 +1085,16 @@ func TestAServerKilledUnderAWindowIsItsClose(t *testing.T) {
 			for k := 0; w.pump(); k++ {
 				if k == 10 {
 					kill(server)
+					// Once the server's end is closed a zoom's hints find it gone, ahead of its frame
+					unix.Poll([]unix.PollFd{{Fd: xConnectionNumber(w.dpy), Events: unix.POLLIN}}, 5000)
+					xSetWMNormalHints = func(uintptr, uintptr, *sizeHints) { t.Errorf("%s: hints told a server that went", with) }
+					xPutImage = func(uintptr, uintptr, uintptr, *xImage, int32, int32, int32, int32, uint32, uint32) int32 {
+						t.Errorf("%s: a frame put on a server that went", with)
+						return 0
+					}
+					w.SetCell(36)
+					w.heed()
+					xSetWMNormalHints, xPutImage = tell, put
 				}
 				p.step(k)
 				w.Flush(p.cells, cfg.Cols, cfg.Rows)
