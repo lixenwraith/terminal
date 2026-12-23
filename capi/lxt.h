@@ -111,6 +111,7 @@ typedef void (*lxt_resize_fn)(void *ctx, int cols, int rows);
 #define LXT_EVENT_CLOSED 5
 #define LXT_EVENT_FOCUS 6
 #define LXT_EVENT_KEY_REPORT 7
+#define LXT_EVENT_MOUSE_LEAVE 8
 
 /* Key */
 #define LXT_KEY_NONE 0

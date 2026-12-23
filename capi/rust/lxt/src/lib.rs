@@ -174,6 +174,8 @@ pub enum Event {
         report: KeyReport,
         source: KeySource,
     },
+    /// The pointer left the window; a terminal says no such thing
+    MouseLeave,
     Error(String),
     Closed,
 }
@@ -226,6 +228,7 @@ impl Event {
                 report: KeyReport(e.report),
                 source: KeySource(e.source),
             },
+            sys::LXT_EVENT_MOUSE_LEAVE => Event::MouseLeave,
             sys::LXT_EVENT_ERROR => Event::Error(text()),
             _ => Event::Closed,
         }

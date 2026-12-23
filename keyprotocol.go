@@ -420,7 +420,7 @@ func protoCodeKey(num, shifted, mods int32, text []rune, ev *Event) bool {
 	ch := rune(num)
 	if k := protoKey(num); keypad(k) {
 		var twin Key
-		switch twin, ch = keypadTwin(k); twin {
+		switch twin, ch = KeypadTwin(k); twin {
 		case KeyNone:
 			return false
 		case KeyEnter:

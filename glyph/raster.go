@@ -27,7 +27,8 @@ type Raster struct {
 	faces      [4]*Atlas        // the strike in each of its font's faces
 	masks      []byte           // the glyphs drawn so far, each's coverage of its cell, cw*ch bytes, or of a pair's two
 	placed     [4][]int32       // by face and glyph, 1 past where masks holds it: 0 until drawn, -1 when blank
-	pair       int32            // the same for U+FFFD across a pair
+	missing    int              // the glyph of a rune no face has, -1 for none
+	pair       int32            // where masks holds that across a pair, as placed has it
 	fallback   [4][]Face        // the faces asked for a rune no strike holds, by a cell's bold and twice its italic
 	runes      [1]rune          // what a face is asked for, here so that no call allocates
 	clusters   map[rune]cluster // by the number a cell holds
@@ -62,7 +63,7 @@ func (o overlay) mark(m []uint64, by, n int) {
 // NewRaster draws with a, and with the faces of its font at its size, a cell
 // a.Width by a.Height pixels
 func NewRaster(a *Atlas) *Raster {
-	r := &Raster{atlas: a, cw: a.Width, ch: a.Height, faces: a.faces(), fallback: a.font.fallbacks(), whole: true}
+	r := &Raster{atlas: a, cw: a.Width, ch: a.Height, faces: a.faces(), fallback: a.font.fallbacks(), missing: a.missing(), whole: true}
 	for i, face := range r.faces {
 		if face != nil {
 			r.placed[i] = make([]int32, face.font.Len())
@@ -502,8 +503,8 @@ func stamp(pix, mask []byte, mix *[256]uint32, cw, ch, stride, wide int) {
 }
 
 // mask is the coverage of a cell's pixels by the glyph CellGlyph gives it, a row
-// every wide bytes, nil for a blank glyph or one nothing draws. No strike holds a wide
-// rune, so a pair no face draws is U+FFFD across it, each half from its own column on.
+// every wide bytes, nil for a blank glyph. A rune no face has is ▯, in a pair, which no
+// strike holds, across it, each half from its own column on.
 func (r *Raster) mask(ch rune, attrs terminal.Attr) (mask []byte, wide int) {
 	if attrs&(terminal.AttrWide|terminal.AttrSpacer) == 0 {
 		if style, i, ok := find(&r.faces, ch, attrs); ok {
@@ -513,7 +514,10 @@ func (r *Raster) mask(ch rune, attrs terminal.Attr) (mask []byte, wide int) {
 			return r.narrow(r.clusters[ch].one, attrs)
 		}
 		r.runes[0] = ch
-		return r.asked(r.runes[:], attrs, 1), r.cw
+		if mask = r.asked(r.runes[:], attrs, 1); mask == nil && r.missing >= 0 && !inkless(ch) {
+			mask = r.covered(&r.placed[0][r.missing], r.atlas, r.missing, r.cw)
+		}
+		return mask, r.cw
 	}
 	r.runes[0] = ch
 	runes := r.runes[:]
@@ -528,10 +532,8 @@ func (r *Raster) mask(ch rune, attrs terminal.Attr) (mask []byte, wide int) {
 	if mask == nil {
 		mask = r.asked(runes[:1], attrs, 2)
 	}
-	if mask == nil {
-		if i, ok := r.atlas.font.index(utf8.RuneError); ok {
-			mask = r.covered(&r.pair, r.atlas, i, 2*r.cw)
-		}
+	if mask == nil && r.missing >= 0 && !inkless(runes[0]) {
+		mask = r.covered(&r.pair, r.atlas, r.missing, 2*r.cw)
 	}
 	if mask != nil && attrs&terminal.AttrSpacer != 0 {
 		mask = mask[r.cw:]
@@ -755,7 +757,8 @@ func NewProbe(tex *Texture, cols int) *Probe {
 			continue
 		}
 		bold, italic := terminal.Attr(face&1)*terminal.AttrBold, terminal.Attr(face>>1)*terminal.AttrItalic
-		for i, r := range append(strike.font.Runes(), ' ', '一') { // blank, and a wide rune on its own: U+FFFD's glyph, if any
+		// Blank, a wide rune on its own, which is U+FFFD, and one no strike holds come last
+		for i, r := range append(strike.font.Runes(), ' ', '一', '\U000f0000') {
 			add(r, styles[i%len(styles)]|bold|italic)
 		}
 	}

@@ -26,7 +26,7 @@ func AppendKey(dst []byte, ev Event, m KeyModes) []byte {
 	if ev.Type != EventKey {
 		return dst
 	}
-	ev = unfold(ev)
+	ev = UnfoldKey(ev)
 	f, mods := m.Protocol, ev.Modifiers
 	event := 1 + int(ev.Action) // the protocol's event type: press, repeat, release
 	if f&protoEventTypes == 0 {
@@ -57,8 +57,7 @@ func AppendKey(dst []byte, ev Event, m KeyModes) []byte {
 		k, info = info.twin, keyInfo[info.twin] // a legacy terminal sends its twin
 	case info.code >= protoFirst && info.seq == "":
 		// The keys only the protocol sends; a lone modifier or lock with all keys alone
-		lone := k >= KeyCapsLock && k <= KeyNumLock || k >= KeyLeftShift
-		if !coded || lone && f&protoAllKeys == 0 {
+		if !coded || LoneKey(k) && f&protoAllKeys == 0 {
 			return dst
 		}
 		return appendCSIu(dst, info.code, 0, 0, mods, event, "")

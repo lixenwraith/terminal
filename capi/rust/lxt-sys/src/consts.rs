@@ -9,6 +9,7 @@ pub const LXT_EVENT_ERROR: u8 = 4;
 pub const LXT_EVENT_CLOSED: u8 = 5;
 pub const LXT_EVENT_FOCUS: u8 = 6;
 pub const LXT_EVENT_KEY_REPORT: u8 = 7;
+pub const LXT_EVENT_MOUSE_LEAVE: u8 = 8;
 
 // Key
 pub const LXT_KEY_NONE: u16 = 0;

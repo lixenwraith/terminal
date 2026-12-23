@@ -13,12 +13,13 @@ type EventType uint8
 const (
 	EventKey EventType = iota
 	EventResize
-	EventPaste     // Bracketed paste, Text holds it
-	EventMouse     // SGR mouse reporting
-	EventError     // Read error
-	EventClosed    // Input closed
-	EventFocus     // The screen gained or lost focus, after SetFocusMode asked
-	EventKeyReport // What a SetKeyReport ask came to: Report through Source
+	EventPaste      // Bracketed paste, Text holds it
+	EventMouse      // SGR mouse reporting
+	EventError      // Read error
+	EventClosed     // Input closed
+	EventFocus      // The screen gained or lost focus, after SetFocusMode asked
+	EventKeyReport  // What a SetKeyReport ask came to: Report through Source
+	EventMouseLeave // The pointer left the window, while MouseModeMotion asks for every motion
 )
 
 // Event represents a terminal input event. A key in full (KeyReportFull) is
@@ -687,7 +688,7 @@ func (r *inputReader) named(ev Event) Event {
 		return ev
 	}
 	if r.report&KeyReportFull == 0 {
-		ev.Key, ev.Rune = keypadTwin(ev.Key)
+		ev.Key, ev.Rune = KeypadTwin(ev.Key)
 		return ev
 	}
 	if c := keyInfo[ev.Key].char; c != 0 {
@@ -874,7 +875,7 @@ func (r *inputReader) sendKey(code uint32, ev Event) {
 // sendReported is sendKey at releases or in full, off the path of presses
 func (r *inputReader) sendReported(code uint32, ev Event) {
 	if r.report&KeyReportFull != 0 {
-		ev = unfold(ev)
+		ev = UnfoldKey(ev)
 	}
 	switch {
 	case r.report&KeyReportReleases == 0:

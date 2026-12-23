@@ -26,6 +26,7 @@ import (
 	"github.com/lixenwraith/terminal"
 	"github.com/lixenwraith/terminal/atlas"
 	"github.com/lixenwraith/terminal/glyph"
+	"golang.org/x/sys/unix"
 )
 
 // TestAKeyPressIsTheKeyInFullItsKeysymsName: a press is the key its keysym names,
@@ -169,6 +170,73 @@ func TestFocusLeavingAndComingBackIsPosted(t *testing.T) {
 	} {
 		if w.handle(event(c.kind, c.detail)); !slices.Equal(posted(), c.want) {
 			t.Errorf("%s: posted other than %+v", c.name, c.want)
+		}
+	}
+}
+
+// TestThePointersLeavingIsPosted: where every motion is asked for the window posts that
+// the pointer left it, and its next move in whatever cell; not in a drag, which is followed
+// past the edge until its button comes up, nor as another program grabs the pointer, nor
+// where less is asked for
+func TestThePointersLeavingIsPosted(t *testing.T) {
+	xvfb(t)
+	lib, err := purego.Dlopen(libX11, purego.RTLD_NOW|purego.RTLD_GLOBAL)
+	if err != nil {
+		t.Skip(err)
+	}
+	var warp func(dpy, from, to uintptr, x, y int32, w, h uint32, toX, toY int32) int32
+	var grab func(dpy, win uintptr, owner int32, mask uint32, pointer, keyboard int32, confine, cursor uintptr, time uint64) int32
+	purego.RegisterLibFunc(&warp, lib, "XWarpPointer")
+	purego.RegisterLibFunc(&grab, lib, "XGrabPointer")
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	cfg := Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 10}
+	w := newWindow(cfg)
+	if err := w.open(cfg); err != nil {
+		t.Skip(err)
+	}
+	defer w.release()
+	other := xOpenDisplay(0) // a second program
+	defer func() { xCloseDisplay(other) }()
+	root := xRootWindow(w.dpy, xDefaultScreen(w.dpy))
+	to := func(x, y int32) { warp(w.dpy, 0, root, 0, 0, 0, 0, x, y) }
+	crosses := func(mode int32, state uint32) {
+		var ev xEvent
+		*(*int32)(unsafe.Pointer(&ev)) = xLeaveNotify
+		ev[3], ev[4] = int64(w.dpy), int64(w.win)
+		*(*int32)(unsafe.Add(unsafe.Pointer(&ev), 80)), *(*uint32)(unsafe.Add(unsafe.Pointer(&ev), 96)) = mode, state
+		w.handle(&ev)
+	}
+	move := terminal.Event{Type: terminal.EventMouse, MouseX: 100 / 12, MouseY: 100 / 24, MouseAction: terminal.MouseActionMove}
+	left := terminal.Event{Type: terminal.EventMouseLeave}
+	w.SetPointerMode(true, true)
+	to(500, 400)
+	for _, c := range []struct {
+		name string
+		do   func()
+		want []terminal.Event
+	}{
+		{"it comes in", func() { to(100, 100) }, []terminal.Event{move}},
+		{"it leaves", func() { to(500, 400) }, []terminal.Event{left}},
+		{"it comes back to the cell it was in", func() { to(100, 100) }, []terminal.Event{move}},
+		{"another program grabs it", func() {
+			grab(other, xRootWindow(other, xDefaultScreen(other)), 0, 0, 1, 1, 0, 0, 0)
+			xSync(other, 0)
+		}, nil},
+		{"and is gone", func() { xCloseDisplay(other); other = xOpenDisplay(0) }, nil},
+		{"a drag crosses the edge", func() { crosses(0, stateButton1) }, nil},
+		{"its button comes up there", func() { crosses(2, 0) }, []terminal.Event{left}},
+		{"only buttons are asked for", func() { w.SetPointerMode(true, false); to(110, 110); to(500, 400) }, nil},
+	} {
+		c.do()
+		xSync(w.dpy, 0)
+		w.pump()
+		var got []terminal.Event
+		for len(w.events) > 0 {
+			got = append(got, <-w.events)
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: posted %+v, want %+v", c.name, got, c.want)
 		}
 	}
 }
@@ -358,6 +426,88 @@ func TestFullScreenIsTheManagersToGive(t *testing.T) {
 	says("by the manager's own shortcut", true)
 	writes()
 	says("and back", false)
+}
+
+// TestTheManagerIsToldTheCellAZoomLeaves: the size hints step by the zoomed cell, from a
+// base the window's size is already a whole step from, so that no manager resizes it for
+// them, and from none once its manager sized it; a window maximized or in full screen is
+// left as it is, its hints told as it is given back
+func TestTheManagerIsToldTheCellAZoomLeaves(t *testing.T) {
+	xvfb(t)
+	lib, err := purego.Dlopen(libX11, purego.RTLD_NOW|purego.RTLD_GLOBAL)
+	if err != nil {
+		t.Skip(err)
+	}
+	var xResizeWindow func(dpy, win uintptr, w, h uint32) int32
+	purego.RegisterLibFunc(&xResizeWindow, lib, "XResizeWindow")
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	cfg := Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 10}
+	w := newWindow(cfg)
+	if err := w.open(cfg); err != nil {
+		t.Skip(err)
+	}
+	defer w.release()
+	manager := xOpenDisplay(0)
+	defer xCloseDisplay(manager)
+	hints := xInternAtom(manager, "WM_NORMAL_HINTS", 0)
+	state := xInternAtom(manager, "_NET_WM_STATE", 0)
+	hears := func(dpy uintptr) { // what was asked on dpy, once the server has done it
+		xSync(dpy, 0)
+		xSync(w.dpy, 0)
+		w.pump()
+	}
+	zoom := func(px float64) {
+		w.SetCell(px)
+		<-w.told
+		w.heed()
+		hears(w.dpy)
+	}
+	size := func(width, height uint32) {
+		xResizeWindow(manager, w.win, width, height)
+		hears(manager)
+	}
+	states := func(names ...string) {
+		atoms := make([]uintptr, len(names)+1)
+		for i, name := range names {
+			atoms[i] = xInternAtom(manager, "_NET_WM_STATE_"+name, 0)
+		}
+		xChangeProperty(manager, w.win, state, xaAtom, 32, propModeReplace, &atoms[0], int32(len(names)))
+		hears(manager)
+	}
+	type told struct{ incW, incH, baseW, baseH, minW, minH int64 }
+	for _, c := range []struct {
+		name string
+		do   func()
+		want told
+	}{
+		{"as it opens, 240x240", func() {}, told{12, 24, 0, 0, 12, 24}},
+		{"a cell it holds whole ones of", func() { zoom(16) }, told{8, 16, 0, 0, 8, 16}},
+		{"one it does not", func() { zoom(36) }, told{18, 36, 6, 24, 24, 60}},
+		{"its manager sizes it", func() { size(18*9+6, 36*3+24) }, told{18, 36, 0, 0, 18, 36}},
+		{"a cell larger than it", func() { size(60, 60); zoom(96) }, told{48, 96, 12, 60, 60, 60}},
+		{"maximized", func() { states("MAXIMIZED_HORZ"); size(601, 401); zoom(16) }, told{48, 96, 12, 60, 60, 60}},
+		{"given back", func() { states("ABOVE"); size(240, 240) }, told{8, 16, 0, 0, 8, 16}},
+		{"in full screen", func() { states("FULLSCREEN"); size(640, 480); zoom(36) }, told{8, 16, 0, 0, 8, 16}},
+		{"and back", func() { size(240, 240); states() }, told{18, 36, 0, 0, 18, 36}},
+		{"another state alone", func() { zoom(0); zoom(36); states("ABOVE") }, told{18, 36, 6, 24, 24, 60}},
+	} {
+		c.do()
+		xSync(w.dpy, 0) // the last hints are the server's
+		var kind uintptr
+		var format int32
+		var n, after uint64
+		var data *byte
+		xGetWindowProperty(manager, w.win, hints, 0, 18, 0, 0, &kind, &format, &n, &after, &data)
+		if data == nil || n != 18 {
+			t.Fatalf("%s: %d words of hints", c.name, n)
+		}
+		h := unsafe.Slice((*int64)(unsafe.Pointer(data)), n) // as ICCCM lays out WM_SIZE_HINTS
+		if got := (told{h[9], h[10], h[15], h[16], h[5], h[6]}); got != c.want {
+			t.Errorf("%s: the manager is told %+v, want %+v", c.name, got, c.want)
+		}
+		xFree(data)
+	}
 }
 
 // TestCtrlShiftVOrShiftInsertPastesTheClipboard: either chord posts the
@@ -921,6 +1071,8 @@ func TestAServerKilledUnderAWindowIsItsClose(t *testing.T) {
 		})
 		close(ended)
 	}
+	tell, put := xSetWMNormalHints, xPutImage
+	defer func() { xSetWMNormalHints, xPutImage = tell, put }()
 	for _, with := range presenters {
 		server := xvfb(t)
 		within(with, func() {
@@ -933,6 +1085,16 @@ func TestAServerKilledUnderAWindowIsItsClose(t *testing.T) {
 			for k := 0; w.pump(); k++ {
 				if k == 10 {
 					kill(server)
+					// Once the server's end is closed a zoom's hints find it gone, ahead of its frame
+					unix.Poll([]unix.PollFd{{Fd: xConnectionNumber(w.dpy), Events: unix.POLLIN}}, 5000)
+					xSetWMNormalHints = func(uintptr, uintptr, *sizeHints) { t.Errorf("%s: hints told a server that went", with) }
+					xPutImage = func(uintptr, uintptr, uintptr, *xImage, int32, int32, int32, int32, uint32, uint32) int32 {
+						t.Errorf("%s: a frame put on a server that went", with)
+						return 0
+					}
+					w.SetCell(36)
+					w.heed()
+					xSetWMNormalHints, xPutImage = tell, put
 				}
 				p.step(k)
 				w.Flush(p.cells, cfg.Cols, cfg.Rows)
@@ -1229,7 +1391,11 @@ func TestACellAtItsLargestIsShown(t *testing.T) {
 				if pw, ph := w.raster.Bounds(); pw >= w.winW+2*w.cw || ph >= w.winH+2*w.ch {
 					t.Errorf("a window of %dx%d pixels has %dx%d drawn", w.winW, w.winH, pw, ph)
 				}
-				if ev := <-w.events; w.cw != 48 || w.ch != 96 || ev.Type != terminal.EventResize || ev.Width != size[2] || ev.Height != size[3] {
+				ev := <-w.events
+				for ev.Type == terminal.EventFocus { // which a window manager gives
+					ev = <-w.events
+				}
+				if w.cw != 48 || w.ch != 96 || ev.Type != terminal.EventResize || ev.Width != size[2] || ev.Height != size[3] {
 					t.Fatalf("a %dx%d cell posted %+v; want 48x96 and a resize to %dx%d", w.cw, w.ch, ev, size[2], size[3])
 				}
 				cfg.Cols, cfg.Rows = size[2], size[3]

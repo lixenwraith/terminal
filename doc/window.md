@@ -51,6 +51,22 @@ How the window shows a frame, and what that was measured to save.
   one that names any is the system's and is drawn whole; `ScrollDC` moves rows and
   names what it left to draw.
 
+## The cell and the window manager
+
+An X window manager resizes a window by the step its size hints give it, from a base
+of pixels on, and is told both again at each cell a zoom or `SetCell` leaves.
+
+- The pixels the window has past whole cells are the base, so its size is one the steps
+  reach. With no base openbox, metacity, KWin and mutter resize the window as the hints
+  change, 960x576 to 952x560 at a cell of 28x56; with it none of these moves it, nor
+  xfwm4, icewm, fluxbox, fvwm3, jwm or awesome.
+- Once its manager has sized the window the base is 0: an edge dragged stops at whole
+  cells, as the Windows window's own does, and leaves no black around the grid.
+- In full screen or maximized nothing is told until the manager gives the window back.
+  Told meanwhile, icewm gives it back as large as it was maximized, and openbox a row
+  short. The window's states are read as the hints are told, since xfwm4 and icewm size
+  it before they write them.
+
 ## Measured
 
 `BenchmarkPresent` on a desktop, a GeForce GTX 1060 by NVIDIA's driver 580
@@ -166,6 +182,12 @@ fifteen runs each in turn: microseconds a frame.
   against v0.29.0, the least moved by -9 to +5 %, where a second copy of v0.29.0
   moved by -10 to +21. A frame whose cursor alone moved takes 3.0 µs at 12x24 as a
   block, as before, and 2.4 as a line.
+- v0.37.0 finds a glyph by its block of 64 code points, where v0.36.1 searched for it, in
+  a file of Hack's with 1,669 runes more. The records of a 240x66 frame with every cell
+  changed, `BenchmarkTextureFrame`, take 249 µs where they took 443, the least of nine
+  runs in turn, and a frame of `BenchmarkRasterFlush` 1.3 to 3.8 % fewer instructions.
+  `BenchmarkPresent` on Xvfb, six runs in turn: +0.4 % over the rows that change cells,
+  a second copy of v0.36.1 -1.0.
 
 Why the server copies where GL draws on the CPU: v0.19.0 through GL against the
 release after it through the copy, measured the same way, a second copy of v0.19.0

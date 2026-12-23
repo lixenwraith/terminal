@@ -202,8 +202,12 @@ built for other targets too opens the window in a file under that constraint.
   a cell's height in dp, 0 for the font's own, kept from the font's smallest strike
   (12 dp in Hack at `Config.Scale` 1) to four times its largest (96), past which a
   glyph is that strike scaled. `Cell` reads the size that holds, and the grid
-  follows as an `EventResize`. Where a cell is larger than the window the grid is
-  one column or one row, the cell cut at the window's edges.
+  follows as an `EventResize`. `Density` says how many pixels a dp is, `Config.Scale`
+  times a Windows display's own scale, so a cell `n` pixels high is one of
+  `n/Density()`. Where a cell is larger than the window the grid is one column or one
+  row, the cell cut at the window's edges. The window keeps its size, and an edge
+  dragged from then on stops at whole cells
+  ([doc/window.md](doc/window.md#the-cell-and-the-window-manager)).
 - `SetFullscreen` takes the window to full screen and back, whatever
   `Config.NoFullscreenChords` is: on Windows over its monitor, and on X11 by asking
   the window manager. `Fullscreen` reads the state last reported, which a manager's
@@ -518,9 +522,9 @@ A window, a page and a phone's view draw every style, a blink steady: the lines 
 code at the cell's size, bold and italic in the faces of the font handed to them,
 which a page's browser makes of a font without. A page draws a wide rune from the
 system's fonts, an emoji in shades of the cell's color, and a cluster as those fonts
-join it; a window and a view hold no glyph for a wide rune and draw U+FFFD across its
-two cells, and of a cluster draw the first rune. A window whose raster draws asks the
-faces a font falls back to ([`glyph`](glyph/README.md)) for either whole.
+join it; a window and a view draw ▯ for a rune their font lacks, any wide one across
+its two cells, and of a cluster draw the first rune. A window whose raster draws asks
+the faces a font falls back to ([`glyph`](glyph/README.md)) for either whole.
 
 `Attr` is 16 bits wide; past the styles, bits say how to read a cell's colors:
 - With `AttrFg256` / `AttrBg256` set, `Fg.R` / `Bg.R` holds an xterm-256
@@ -669,6 +673,11 @@ frame rate, is `color`'s too: its README has each.
   where the pointer is, so a drop that copies with Ctrl follows the key before
   the pointer moves: in a window, and in a terminal whose key protocol reports
   releases (below); a legacy terminal sends nothing for a lone modifier.
+- `EventMouseLeave` — the pointer left the window, and is over none of its cells. A
+  window posts it while `MouseModeMotion` is on, once no button is held, as a drag is
+  followed past the edge; the pointer's next move back in is reported whatever its cell.
+  In a terminal, on a page and in a phone's view nothing says so: the pointer is where
+  it was last reported until the next event.
 - `EventResize` — new `Width`/`Height`
 - `EventPaste` — `Text` holds a whole paste, as sent, control characters
   included. Enable via `SetPasteMode(true)` (bracketed paste); off, a paste
@@ -855,6 +864,15 @@ where keys come from, zero for the terminal's bytes. Each key event in full has
   and `ModCapsLock` and `ModNumLock` while those are on, which a chord matched
   by its modifiers masks.
 
+A program that reads its keys from settings asks for the folds rather than list them:
+
+- `UnfoldKey(ev)` is a key as a legacy terminal sends it, in full: `KeyCtrlB` is `b`
+  with `ModCtrl`, `KeyBacktab` is `KeyTab` with `ModShift`, `B` is `b` with it. A key
+  in full is left as it is.
+- `KeypadTwin(k)` is a keypad key on the main block: `KeyEnter` for `KeyKPEnter`,
+  `KeyRune` and `1` for `KeyKP1`, and `KeyNone` for `KeyKPBegin`, which has no twin.
+- `LoneKey(k)` is whether `k` is a modifier or a lock, no chord by itself.
+
 What each source knows of a key differs, as
 [doc/key-releases.md](doc/key-releases.md#keys-in-full) has it: a page and a
 phone's view have no layout to look beneath Shift, so they name a character
@@ -911,11 +929,12 @@ script, which draws them, rather than as a module a page calls into.
   frames encoded for it. Its README lays out the font file, the texture, the
   frames and the lines.
 - `atlas` — Hack as such a face, at 6x12, 8x16 and 12x24, regular alone (`Hack`,
-  for a window's `Config.Font` or a view's) or with its bold, italic and bold
+  for a window's `Config.Font` or a view's, 270 KB) or with its bold, italic and bold
   italic (`HackFamily`, 270 KB more), and as a web font (`HackWeb`, for
-  `PageConfig.Font`). The application imports it and hands the face to its
-  renderer, and no renderer imports it, so a binary embeds only what it names.
-  Hack comes under the MIT and Bitstream Vera licenses:
+  `PageConfig.Font`). What Hack lacks is DejaVu Sans Mono's: 1,669 signs, dingbats and
+  letters of one column, as ❤ ☀ ✔ ➜. The application imports it and hands the face to
+  its renderer, and no renderer imports it, so a binary embeds only what it names.
+  They come under the MIT, Bitstream Vera and Arev licenses:
   [`atlas/LICENSE`](atlas/LICENSE) travels with any binary that embeds the face.
   [`tool/font-atlas`](tool/font-atlas/README.md) regenerates its files.
 - `android` — the Go half of an Android view, with no binding of its own. A

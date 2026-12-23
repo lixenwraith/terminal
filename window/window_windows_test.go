@@ -361,6 +361,66 @@ func TestAButtonHeldAsFocusLeavesIsLetGo(t *testing.T) {
 	}
 }
 
+// TestThePointersLeavingIsPosted: where every motion is asked for the window posts that
+// the pointer left it, and its next move in whatever cell; not in a drag, which is followed
+// past the edge until its button comes up, whichever way the system tells of that; and
+// nothing where less is asked for
+func TestThePointersLeavingIsPosted(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if err := load(); err != nil {
+		t.Skip(err)
+	}
+	cfg := Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 10}
+	w := newWindow(cfg)
+	if err := w.open(cfg); err != nil {
+		t.Skip(err)
+	}
+	defer w.release()
+	in, out := uintptr(3*w.ch+1)<<16|uintptr(2*w.cw+1), uintptr(uint16(0xffff-40))<<16|uintptr(2*w.cw+1) // out: above it
+	x, y := w.cellAt(2*w.cw+1, 3*w.ch+1)
+	event := func(y int, b terminal.MouseButton, a terminal.MouseAction) terminal.Event {
+		return terminal.Event{Type: terminal.EventMouse, MouseX: x, MouseY: y, MouseBtn: b, MouseAction: a}
+	}
+	const none, button = terminal.MouseBtnNone, terminal.MouseBtnLeft
+	const move, press, drag, release = terminal.MouseActionMove, terminal.MouseActionPress, terminal.MouseActionDrag, terminal.MouseActionRelease
+	left := terminal.Event{Type: terminal.EventMouseLeave}
+	w.SetPointerMode(true, true)
+	for len(w.events) > 0 {
+		<-w.events // what opening the window posted
+	}
+	for _, c := range []struct {
+		name string
+		do   func()
+		want []terminal.Event
+	}{
+		{"it comes in", func() { w.handle(wmMouseMove, 0, in) }, []terminal.Event{event(y, none, move)}},
+		{"it leaves", func() { w.handle(wmMouseLeave, 0, 0) }, []terminal.Event{left}},
+		{"it comes back to the cell it was in", func() { w.handle(wmMouseMove, 0, in) }, []terminal.Event{event(y, none, move)}},
+		{"a drag crosses the edge", func() {
+			w.handle(wmLButtonDown, mkLButton, in)
+			w.handle(wmMouseMove, mkLButton, out)
+			w.handle(wmMouseLeave, 0, 0) // as Wine has it, and Windows not
+		}, []terminal.Event{event(y, button, press), event(0, button, drag)}},
+		{"its button comes up there", func() { w.handle(wmLButtonUp, 0, out) }, []terminal.Event{event(0, button, release), left}},
+		{"the system tells of it after", func() { w.handle(wmMouseLeave, 0, 0) }, nil},
+		{"only buttons are asked for", func() {
+			w.SetPointerMode(true, false)
+			w.handle(wmMouseMove, 0, in)
+			w.handle(wmMouseLeave, 0, 0)
+		}, nil},
+	} {
+		c.do()
+		var got []terminal.Event
+		for len(w.events) > 0 {
+			got = append(got, <-w.events)
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: posted %+v, want %+v", c.name, got, c.want)
+		}
+	}
+}
+
 // TestOnlyAWholeMultipleOfTheStrikeIsStretched: where a cell is a whole number of
 // its strike's each way the raster draws at the strike's size, for GDI to stretch
 // to blocks; any other cell it draws at the cell's own size, shown as it is
@@ -510,7 +570,8 @@ func TestAMinimizedWindowHoldsItsFrame(t *testing.T) {
 }
 
 // TestAScaleChangeRescalesTheCellAndKeepsTheGrid: on WM_DPICHANGED the cell takes
-// the new DPI's size and the window the rectangle the system suggests; the frame is
+// the new DPI's size, whose pixels to a dp Density says, and the window the rectangle
+// the system suggests; the frame is
 // drawn in the raster that cell needs before the window is resized, and no resize
 // is posted while the rectangle holds the grid it held
 func TestAScaleChangeRescalesTheCellAndKeepsTheGrid(t *testing.T) {
@@ -545,6 +606,9 @@ func TestAScaleChangeRescalesTheCellAndKeepsTheGrid(t *testing.T) {
 	if w.cw != cw || w.ch != ch || w.winW != cfg.Cols*cw || w.winH != cfg.Rows*ch {
 		t.Errorf("at %d DPI a cell is %dx%d in a window of %dx%d pixels, want %dx%d in %dx%d",
 			dpi, w.cw, w.ch, w.winW, w.winH, cw, ch, cfg.Cols*cw, cfg.Rows*ch)
+	}
+	if got, want := w.Density(), w.scale*float64(dpi)/96; got != want {
+		t.Errorf("at %d DPI a dp is %v pixels, want %v", dpi, got, want)
 	}
 	rw, rh := w.raster.Cell()
 	if fw, fh := w.raster.Bounds(); fw != cfg.Cols*rw || fh != cfg.Rows*rh || rw != cw && rw != w.atlas.Width {

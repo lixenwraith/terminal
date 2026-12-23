@@ -181,7 +181,7 @@ text past one request of the server's, 16 MB where it takes big ones. Closes,
 once a program wants it, with the window selecting as the page does, a copy of
 any length sent in pieces (INCR), then a finger's selection.
 
-## A page and a phone's view post no focus event
+## A page and a phone's view post no focus event, nor that a mouse left
 
 - Priority: P2
 - Affected files: `page_js.go`, `web/page.js`, `android/input.go`
@@ -192,8 +192,12 @@ it. A page's `blur` also comes when the page moves focus off its own input and
 back within one tap, which is no loss, and a view has no call for focus coming
 back.
 
+A mouse that leaves either is reported no more and nothing says so, where a window
+posts `EventMouseLeave`.
+
 Closes with both posting `EventFocus` where focus leaves the program, and where
-it comes back.
+it comes back, and `EventMouseLeave` as a mouse goes (`pointerleave` on the page's
+canvas, `ACTION_HOVER_EXIT` in a view).
 
 ## Neovim's terminal confirms key flags it does not act on
 
@@ -270,19 +274,22 @@ where plasma or a full background keeps it full; a slow-state room of 20 to 60
 ms more did not move it. Closes with where the idle time falls, and a limit that
 keeps such a link full at no cost in latency.
 
-## Benchmark `glyph` on Hack
+## The rest of Unicode is not in the atlas
 
-- Priority: P3
-- Affected files: `atlas/atlas_test.go`, `glyph/atlas.go` (`Texture.Slot`)
+- Priority: P2, its second half after a texture makes slots on demand
+- Affected files: `atlas/`, `tool/font-atlas/font-atlas.py`, `glyph/atlas.go`,
+  `glyph/raster.go`
 
-`BenchmarkRasterFlush` draws a packed fixture of 300 glyphs: a test in package
-`glyph` cannot import `atlas`, which imports it. A glyph is found by binary
-search, which over Hack's 1,799 runes takes 45 to 75 ns for a rune out of order
-where the map it replaced took 7; a whole cell frame on a phone is not
-measured. In the window's cell drawer the search is half of what a frame of 4K
-cells, all changed, takes to encode, 0.8 of 1.5 ms. Closes with a benchmark of a
-whole `Texture.Frame` on `atlas.Hack()` in `atlas`'s tests, and a map in
-`Texture` if the search shows there.
+`hack.bin` holds 3,468 runes, 271 KB. Of Unicode 17's that a cell draws 26,651 of one
+column are missing, which come to 2.0 MB at the three strikes, and 126,725 of two, 16.0
+MB, 13.0 of it Han. GNU Unifont, under the SIL OFL 1.1, has 23,150 and 44,870 of them,
+1.8 and 5.6 MB. Each shows ▯, but where a window's raster has a font of `Font.Fallback`.
+
+Closes with a file and a function of its own for each chunk, the scripts of one column,
+kana and Hangul, Han and emoji, so that a binary carries those it calls and a program may
+call all; a font file's glyphs two columns wide; and a `Font` made of several. A
+texture of 45,000 pairs is 26 MB at the largest strike, so the wide chunks wait for its
+slots made as frames bring runes (below).
 
 ## Nerd Fonts icon sets
 
@@ -362,7 +369,7 @@ focus comes in.
 - Affected files: `glyph/raster.go` (`asked`), `glyph/atlas.go` (`Texture`),
   `window/gl.go`, `android/view.go`, `README.md`, `doc/window.md`
 
-Hack holds no wide rune, so a pair draws U+FFFD across its two cells, where a page
+Hack holds no wide rune, so a pair draws ▯ across its two cells, where a page
 draws the rune from the system's fonts. A raster asks the faces of `Font.Fallback`,
 and none reads a file yet: lixenwraith/font's own todo has the engine, and what
 x/image refuses or cannot draw. Owed here:
@@ -370,7 +377,7 @@ x/image refuses or cannot draw. Owed here:
 - What a face covered is kept, once a rune, a size and a style, within a bound, so
   `Cover` is never on a frame's path twice. Until then a raster asks at each draw.
 - A texture takes a face's glyph, in a slot made as a frame first brings the rune or the
-  cluster, two for a pair. Until then a GPU's window and a phone's view draw U+FFFD, and
+  cluster, two for a pair. Until then a GPU's window and a phone's view draw ▯, and
   a cluster's first rune alone. The shader has to read a texel in the raster's 64 shades,
   or it is a shade off, and a phone's drawer asks `AtlasChanged` before `Take`, so it
   would not hold a slot that `Take` made.

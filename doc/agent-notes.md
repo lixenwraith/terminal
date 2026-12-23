@@ -38,6 +38,7 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   sorted, from the hash above.
 - `go build` of one command leaves the binary in the working directory
   (`example-tui.exe` for `GOOS=windows`): build `./...`, or pass `-o /dev/null`.
+  `.gitignore` names those there are, and a command of a new name takes a line in it.
 
 ## The browser build
 
@@ -227,6 +228,12 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   file) keeps the file in every binary that links the package, named or not: each
   face is parsed by the call that names it. `grep -c -a "Hack Bold"` of a binary
   tells, a font file starting with its face's name.
+- A glyph's cut at the cell shows by drawing it on a canvas with room about it: at 8x16 a
+  fifth of DejaVu Sans Mono's runes that Hack lacks pass the cell, a Greek capital's
+  accent or a side of an APL box. A sign of hairlines falls apart at the threshold letters
+  keep: its parts and holes, counted against those it has drawn at 48x96, tell.
+- Runes added to the atlas slow each cell drawn if its glyph is searched for: 1,669 more
+  cost 12 % a lookup by binary search, and nothing by `Font.blocks`.
 - Python 3.13 (Unicode 15.1) with the README's Pillow, fontTools and brotli,
   installed by pip in a venv, bakes `atlas/` byte for byte: bake the tool as it
   is first, and any difference after a change is the change's.
@@ -276,6 +283,13 @@ techniques, a bullet each. Delete a note the code has since made impossible.
 - Under Wine a button's own release still reaches the window after focus left
   it, as X's grab sends it: a let-go is checked end to end there with xdotool's
   `mousedown`, another window activated, then `mouseup`.
+- Under Wine `WM_MOUSELEAVE` comes while a drag is captured, and `TrackMouseEvent`
+  asked with the pointer outside posts none, where Windows documents one at once: what
+  ends a drag is judged by its release's own place.
+- X's `LeaveNotify` is the pointer leaving in mode Normal or Ungrab with no button in
+  its state. KWin takes a click on a window without the focus first, a leave in mode
+  Grab with the pointer still inside; a drag let go outside sends its own, Ungrab,
+  behind the release.
 - `SetKeyboardState` sets the keys of the calling OS thread, which Go hands the
   next test that locks one: a test that holds keys lets go of them as it returns,
   or `held()` reads them into that test's events, as one run in three did.
@@ -413,6 +427,11 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   one key bound to `ToggleFullscreen`, for the state changed behind the program's back;
   `xprop -id` shows `_NET_WM_STATE`. A test plays the manager on a second connection of
   its own thread, whose `XSync` and the window's put the events in order.
+- What a window manager makes of new size hints is read under each on an Xvfb of its own
+  (`apt-get install openbox metacity xfwm4 kwin-x11 mutter icewm fluxbox`; KWin and mutter
+  inside `dbus-run-session`): a C client writes the hints and prints its geometry. Its
+  corner is dragged by the manager itself on `_NET_WM_MOVERESIZE`, direction 4, sent by a
+  client that has just let go of the pointer with `xdotool`'s button still down.
 - A window at rest is timed by scratch's `render-eval/idlewin`.
 - Xlib reads the locale by `setlocale` as `XOpenIM` runs and never after, and a
   plain C locale's compose table is Latin-1's alone. purego hands Go's `Setenv` on
@@ -697,8 +716,6 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   `pprof.StartCPUProfile` around `runEncode` profiles one scene.
 - `android.DefaultCell` is 12 dp, so at density 1 a view draws with the 6x12
   strike: a test that wants 12x24 cells runs at density 2.
-- Tried for `Font.index` and no faster: a search without a branch (the probes
-  chain) and `sort.Find` (twice as slow, a closure a probe).
 - `Frames.Take` of 160x45 cells all changed took 75 µs, and each thing added to a
   record showed: an append a word where two words go in one, or a look at both
   neighbors a cell where a run's ends do, 20 to 25 % each.

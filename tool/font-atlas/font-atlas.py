@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
 """Bake Hack into what package atlas embeds. `bake` renders each of its TrueTypes
-at each strike's cell size into a packed font file package glyph parses, and subsets
-the regular to a woff2 of the same code points; `dump` prints a font file as rows of
-`.` and `#`, the form a reviewer diffs. Needs Pillow, fontTools and brotli."""
+at each strike's cell size into a packed font file package glyph parses, DejaVu Sans
+Mono's runes that Hack lacks in the regular's, and subsets that to a woff2 of Hack's own
+code points; `dump` prints a font file as rows of `.` and `#`, the form a reviewer
+diffs. Needs Pillow, fontTools and brotli."""
 
 from __future__ import annotations
 
 import argparse
+import functools
 import hashlib
 import io
 import os
 import struct
 import sys
+import tarfile
 import unicodedata
 import urllib.request
 from pathlib import Path
@@ -22,6 +25,7 @@ from fontTools.ttLib import TTFont
 from PIL import Image, ImageDraw, ImageFont
 
 URL = "https://raw.githubusercontent.com/source-foundry/Hack/v3.003/build/ttf/"
+DEJAVU = "https://github.com/dejavu-fonts/dejavu-fonts/releases/download/version_2_37/dejavu-fonts-ttf-2.37.tar.bz2"
 REPO = Path(__file__).resolve().parents[2]
 MAGIC = b"TGF1"
 
@@ -29,6 +33,10 @@ MAGIC = b"TGF1"
 # draws as a space or U+FFFD. Go's terminal.OneColumn is the
 # authority: atlas's test holds the baked file to it
 NOT_DRAWN = frozenset(("Mn", "Me", "Mc", "Cc", "Cf", "Zl", "Zp", "Cs", "Cn"))
+
+# And by name what Python's tables let through and OneColumn does not, and U+FFFC, which
+# DejaVu draws as nothing
+LEFT_OUT = frozenset((0x0EB3, 0x268A, 0x268B, 0xFFFC))
 
 # Box drawing and block elements join from cell to cell. The font's hinting moves
 # a line by a row from one glyph to the next, so these are drawn without it, and
@@ -40,6 +48,9 @@ BOX = range(0x2500, 0x2580)
 class Draw(NamedTuple):
     size: float  # pixels an em, a whole count of 64ths: FreeType keeps no more
     threshold: int  # the coverage, of 255, from which a pixel is set
+
+
+Glyphs = dict[int, list[bytes]]  # a code point's rows, a strike each
 
 
 class Strike(NamedTuple):
@@ -64,9 +75,10 @@ STRIKES = (
 
 class Face(NamedTuple):
     file: str  # what package atlas embeds
-    ttf: str  # its name in Hack 3.003
+    ttf: str  # its name in Hack 3.003, or in the release of DejaVu's named
     sha256: str
     thresholds: tuple[int, int, int]  # text's, by strike
+    archive: str = ""  # the tar it is published in, where that is not alone
 
 
 # The regular first, whose thresholds keep the most strokes and counters. A bold's
@@ -82,9 +94,15 @@ FACES = (
          "64f74a079700b7dfe128551a1e28875d5ba980971e55f5e0f0596e37bdc6a6bc", (96, 120, 104)),
 )
 
+# The font Hack was made from, its cell and its baseline Hack's own: what it has and
+# Hack lacks goes into the regular's file, in every style one glyph. Hack's thresholds
+# draw it as heavy as Hack; at 6x12 theirs would leave the faintest runes blank
+MORE = Face("hack.bin", "DejaVuSansMono.ttf",
+            "b4a6c3e4faab8773f4ff761d56451646409f29abedd68f05d38c2df667d3c582", (64, 80, 96), DEJAVU)
+
 
 def verified(data: bytes, face: Face, where: str) -> bytes:
-    """data when it is the face's TTF of Hack 3.003; anything else stops the tool"""
+    """data when it is the TTF the face names; anything else stops the tool"""
     got = hashlib.sha256(data).hexdigest()
     if got != face.sha256:
         sys.exit(f"{where}: SHA-256 {got}, not {face.sha256}")
@@ -100,8 +118,13 @@ def source(face: Face, fonts: str | None, cache: Path) -> bytes:
     if REPO in path.resolve().parents:
         sys.exit(f"{cache}: a TTF is not kept inside the repository")
     if not path.exists():
-        with urllib.request.urlopen(URL + face.ttf) as response:
-            data = verified(response.read(), face, URL + face.ttf)
+        url = face.archive or URL + face.ttf
+        with urllib.request.urlopen(url) as response:
+            data = response.read()
+        if face.archive:
+            with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+                data = next(tar.extractfile(m).read() for m in tar if m.isfile() and Path(m.name).name == face.ttf)
+        data = verified(data, face, url)
         cache.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
     return verified(path.read_bytes(), face, str(path))
@@ -112,7 +135,9 @@ def code_points(ttf: bytes) -> list[int]:
     return sorted(
         c
         for c in TTFont(io.BytesIO(ttf)).getBestCmap()
-        if unicodedata.category(chr(c)) not in NOT_DRAWN and unicodedata.east_asian_width(chr(c)) not in "WF"
+        if unicodedata.category(chr(c)) not in NOT_DRAWN
+        and unicodedata.east_asian_width(chr(c)) not in "WF"
+        and c not in LEFT_OUT
     )
 
 
@@ -144,6 +169,71 @@ def render(font: ImageFont.FreeTypeFont, ch: str, width: int, height: int, thres
     img = Image.new("L", (width, height), 0)
     ImageDraw.Draw(img).text((0, 0), ch, font=font, fill=255)
     return img.point(lambda v: 255 * (v >= threshold), "1").tobytes()
+
+
+def fitted(font, ch: str, strike: Strike, threshold: int) -> Image.Image:
+    """A glyph as render draws it, but moved where the cell would cut it, and drawn smaller
+    where it is larger than the cell: an accent beside its capital, a box around a sign.
+    font is the face at a size"""
+    line, room = font(strike.text).getmetrics()[0], strike.height
+    size = strike.text
+    while True:
+        img = Image.new("L", (strike.width + 2 * room, strike.height + 2 * room), 0)
+        ImageDraw.Draw(img).text((room, room + line), ch, font=font(size), fill=255, anchor="ls")
+        img = img.point(lambda v: 255 * (v >= threshold), "1")
+        left, top, right, bottom = img.getbbox() or (room, room, room, room)
+        if right - left <= strike.width and bottom - top <= strike.height:
+            x = min(max(room, right - strike.width), left)
+            y = min(max(room, bottom - strike.height), top)
+            return img.crop((x, y, x + strike.width, y + strike.height))
+        size -= 0.25
+
+
+def shape(img: Image.Image) -> tuple[int, int]:
+    """The parts a glyph is in, whose pixels may touch at a corner, and the holes in it"""
+    w, h = img.width + 2, img.height + 2
+    framed = Image.new("1", (w, h))
+    framed.paste(img, (1, 1))
+    px, left = framed.load(), {(x, y) for x in range(w) for y in range(h)}
+    found = [-1, 0]  # regions of ground, less the one around the glyph, and of ink
+    while left:
+        stack = [left.pop()]
+        ink = px[stack[0]] != 0
+        found[ink] += 1
+        while stack:
+            x, y = stack.pop()
+            for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1))[: 8 if ink else 4]:
+                at = (x + dx, y + dy)
+                if at in left and (px[at] != 0) == ink:
+                    left.remove(at)
+                    stack.append(at)
+    return found[1], found[0]
+
+
+LARGE = Strike(48, 96, 80, Draw(80, 96), (0, 0))  # where a hairline is pixels wide
+
+
+def filled(ttf: bytes, runes: list[int], thresholds: tuple[int, int, int]) -> Glyphs:
+    """The runes a second face fills in. A letter takes the threshold, so all keep one
+    weight; a sign, which may be hairlines, the first from there down that comes nearest
+    the parts and holes it has drawn LARGE: a heart's outline is whole, a face in a disc open"""
+    font = functools.cache(functools.partial(face, ttf))
+
+    def drawn(ch: str, strike: Strike, threshold: int) -> Image.Image:
+        best = fitted(font, ch, strike, threshold)
+        if unicodedata.category(ch)[0] in "LN":
+            return best
+        want = shape(fitted(font, ch, LARGE, LARGE.lines.threshold))
+        off = [abs(a - b) for a, b in zip(shape(best), want)]
+        for fainter in range(threshold - 8, 32, -8):
+            if not any(off):
+                break
+            img = fitted(font, ch, strike, fainter)
+            if sum(now := [abs(a - b) for a, b in zip(shape(img), want)]) < sum(off):
+                best, off = img, now
+        return best
+
+    return {c: [drawn(chr(c), s, t).tobytes() for s, t in zip(STRIKES, thresholds)] for c in runes}
 
 
 def diamond(width: int, height: int) -> bytes:
@@ -243,9 +333,6 @@ OWN = {
 }
 
 
-Glyphs = dict[int, list[bytes]]  # a code point's rows, a strike each
-
-
 def regular(ttf: bytes, runes: list[int], thresholds: tuple[int, int, int]) -> Glyphs:
     """Every rune of the regular face, the tool's own among them"""
     glyphs: Glyphs = {c: [] for c in runes}
@@ -314,6 +401,8 @@ def bake(args: argparse.Namespace) -> None:
     ttf = source(first, args.fonts, Path(args.cache))
     runes = code_points(ttf)
     base = regular(ttf, sorted({*runes, *OWN}), first.thresholds)
+    more = source(MORE, args.fonts, Path(args.cache))
+    base |= filled(more, [c for c in code_points(more) if c not in base], MORE.thresholds)
     write(first.file, pack(ttf, base), len(base))
     write("hack.woff2", web(ttf, runes), len(runes))
     for f in others:
