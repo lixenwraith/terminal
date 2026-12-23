@@ -855,6 +855,15 @@ where keys come from, zero for the terminal's bytes. Each key event in full has
   and `ModCapsLock` and `ModNumLock` while those are on, which a chord matched
   by its modifiers masks.
 
+A program that reads its keys from settings asks for the folds rather than list them:
+
+- `UnfoldKey(ev)` is a key as a legacy terminal sends it, in full: `KeyCtrlB` is `b`
+  with `ModCtrl`, `KeyBacktab` is `KeyTab` with `ModShift`, `B` is `b` with it. A key
+  in full is left as it is.
+- `KeypadTwin(k)` is a keypad key on the main block: `KeyEnter` for `KeyKPEnter`,
+  `KeyRune` and `1` for `KeyKP1`, and `KeyNone` for `KeyKPBegin`, which has no twin.
+- `LoneKey(k)` is whether `k` is a modifier or a lock, no chord by itself.
+
 What each source knows of a key differs, as
 [doc/key-releases.md](doc/key-releases.md#keys-in-full) has it: a page and a
 phone's view have no layout to look beneath Shift, so they name a character

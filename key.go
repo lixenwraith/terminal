@@ -398,13 +398,23 @@ func protoKey(code int32) Key {
 // keypad reports whether k is one of the keypad's keys
 func keypad(k Key) bool { return k >= KeyKP0 && k <= KeyKPBegin }
 
-// keypadTwin is a keypad key as a legacy terminal sends it: KeyRune with the
-// character it types, or its twin on the main block; KeyNone for Begin
-func keypadTwin(k Key) (Key, rune) {
+// KeypadTwin is a keypad key as the main block has it, which a legacy terminal sends
+// in its place: KeyRune and the character it types, or its twin there; KeyNone for
+// Begin, which has none, and for a key off the keypad
+func KeypadTwin(k Key) (Key, rune) {
+	if !keypad(k) {
+		return KeyNone, 0
+	}
 	if c := keyInfo[k].char; c != 0 {
 		return KeyRune, c
 	}
 	return keyInfo[k].twin, 0
+}
+
+// LoneKey reports whether k is a modifier or a lock: a key that goes with the next
+// one pressed, no chord by itself
+func LoneKey(k Key) bool {
+	return k >= KeyCapsLock && k <= KeyNumLock || k >= KeyLeftShift && k <= KeyISOLevel5Shift
 }
 
 // asciiText holds every ASCII character, so a key's text of one is a slice of it
@@ -420,11 +430,11 @@ func runeText(r rune) string {
 	return string(r)
 }
 
-// unfold is ev, a key as a legacy terminal sends it, in full as far as those
+// UnfoldKey is ev, a key as a legacy terminal sends it, in full as far as those
 // bytes say: a Ctrl key is its character with Ctrl, Backtab is Tab with Shift,
 // a capital is its letter with Shift, and a character typed with no Alt or Ctrl
 // is its text. A key in full already is left as it is.
-func unfold(ev Event) Event {
+func UnfoldKey(ev Event) Event {
 	if ev.Type != EventKey || ev.Report&KeyReportFull != 0 {
 		return ev
 	}

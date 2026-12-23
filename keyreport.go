@@ -207,7 +207,7 @@ func (k *HostKeys) form(ev Event) (Event, bool) {
 	}
 	legacy, ok := hostLegacy(ev)
 	if ok && k.report&KeyReportFull != 0 {
-		legacy = unfold(legacy)
+		legacy = UnfoldKey(legacy)
 	}
 	return legacy, ok
 }
@@ -222,7 +222,7 @@ func hostLegacy(ev Event) (Event, bool) {
 	mods := ev.Modifiers & modLegacy
 	k, ch := ev.Key, ev.Rune
 	if keypad(k) {
-		k, ch = keypadTwin(k)
+		k, ch = KeypadTwin(k)
 	} else if mods&ModShift != 0 && ev.Shifted != 0 {
 		ch = ev.Shifted
 	}

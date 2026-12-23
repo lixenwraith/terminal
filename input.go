@@ -687,7 +687,7 @@ func (r *inputReader) named(ev Event) Event {
 		return ev
 	}
 	if r.report&KeyReportFull == 0 {
-		ev.Key, ev.Rune = keypadTwin(ev.Key)
+		ev.Key, ev.Rune = KeypadTwin(ev.Key)
 		return ev
 	}
 	if c := keyInfo[ev.Key].char; c != 0 {
@@ -874,7 +874,7 @@ func (r *inputReader) sendKey(code uint32, ev Event) {
 // sendReported is sendKey at releases or in full, off the path of presses
 func (r *inputReader) sendReported(code uint32, ev Event) {
 	if r.report&KeyReportFull != 0 {
-		ev = unfold(ev)
+		ev = UnfoldKey(ev)
 	}
 	switch {
 	case r.report&KeyReportReleases == 0:
