@@ -757,7 +757,8 @@ func NewProbe(tex *Texture, cols int) *Probe {
 			continue
 		}
 		bold, italic := terminal.Attr(face&1)*terminal.AttrBold, terminal.Attr(face>>1)*terminal.AttrItalic
-		for i, r := range append(strike.font.Runes(), ' ', '一', '\U000f0000') { // blank, a wide rune on its own, U+FFFD, and one no strike holds
+		// Blank, a wide rune on its own, which is U+FFFD, and one no strike holds come last
+		for i, r := range append(strike.font.Runes(), ' ', '一', '\U000f0000') {
 			add(r, styles[i%len(styles)]|bold|italic)
 		}
 	}
