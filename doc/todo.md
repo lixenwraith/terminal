@@ -181,7 +181,7 @@ text past one request of the server's, 16 MB where it takes big ones. Closes,
 once a program wants it, with the window selecting as the page does, a copy of
 any length sent in pieces (INCR), then a finger's selection.
 
-## A page and a phone's view post no focus event
+## A page and a phone's view post no focus event, nor that a mouse left
 
 - Priority: P2
 - Affected files: `page_js.go`, `web/page.js`, `android/input.go`
@@ -192,8 +192,12 @@ it. A page's `blur` also comes when the page moves focus off its own input and
 back within one tap, which is no loss, and a view has no call for focus coming
 back.
 
+A mouse that leaves either is reported no more and nothing says so, where a window
+posts `EventMouseLeave`.
+
 Closes with both posting `EventFocus` where focus leaves the program, and where
-it comes back.
+it comes back, and `EventMouseLeave` as a mouse goes (`pointerleave` on the page's
+canvas, `ACTION_HOVER_EXIT` in a view).
 
 ## Neovim's terminal confirms key flags it does not act on
 

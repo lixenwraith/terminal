@@ -13,12 +13,13 @@ type EventType uint8
 const (
 	EventKey EventType = iota
 	EventResize
-	EventPaste     // Bracketed paste, Text holds it
-	EventMouse     // SGR mouse reporting
-	EventError     // Read error
-	EventClosed    // Input closed
-	EventFocus     // The screen gained or lost focus, after SetFocusMode asked
-	EventKeyReport // What a SetKeyReport ask came to: Report through Source
+	EventPaste      // Bracketed paste, Text holds it
+	EventMouse      // SGR mouse reporting
+	EventError      // Read error
+	EventClosed     // Input closed
+	EventFocus      // The screen gained or lost focus, after SetFocusMode asked
+	EventKeyReport  // What a SetKeyReport ask came to: Report through Source
+	EventMouseLeave // The pointer left the window, while MouseModeMotion asks for every motion
 )
 
 // Event represents a terminal input event. A key in full (KeyReportFull) is

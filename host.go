@@ -19,7 +19,7 @@ type Host interface {
 	Blocked() time.Duration // how long it has held a frame it has not drawn
 	Events() <-chan Event
 	// SetPointerMode selects the pointer events reported: none, buttons and
-	// drags, or every motion as well
+	// drags, or every motion as well, with EventMouseLeave where the host tells of it
 	SetPointerMode(enabled, motion bool)
 	// SetKeyReport is answered with an EventKeyReport on Events, as HostKeys.Ask posts
 	SetKeyReport(report KeyReport, allow KeySource) error

@@ -173,6 +173,73 @@ func TestFocusLeavingAndComingBackIsPosted(t *testing.T) {
 	}
 }
 
+// TestThePointersLeavingIsPosted: where every motion is asked for the window posts that
+// the pointer left it, and its next move in whatever cell; not in a drag, which is followed
+// past the edge until its button comes up, nor as another program grabs the pointer, nor
+// where less is asked for
+func TestThePointersLeavingIsPosted(t *testing.T) {
+	xvfb(t)
+	lib, err := purego.Dlopen(libX11, purego.RTLD_NOW|purego.RTLD_GLOBAL)
+	if err != nil {
+		t.Skip(err)
+	}
+	var warp func(dpy, from, to uintptr, x, y int32, w, h uint32, toX, toY int32) int32
+	var grab func(dpy, win uintptr, owner int32, mask uint32, pointer, keyboard int32, confine, cursor uintptr, time uint64) int32
+	purego.RegisterLibFunc(&warp, lib, "XWarpPointer")
+	purego.RegisterLibFunc(&grab, lib, "XGrabPointer")
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	cfg := Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 10}
+	w := newWindow(cfg)
+	if err := w.open(cfg); err != nil {
+		t.Skip(err)
+	}
+	defer w.release()
+	other := xOpenDisplay(0) // a second program
+	defer func() { xCloseDisplay(other) }()
+	root := xRootWindow(w.dpy, xDefaultScreen(w.dpy))
+	to := func(x, y int32) { warp(w.dpy, 0, root, 0, 0, 0, 0, x, y) }
+	crosses := func(mode int32, state uint32) {
+		var ev xEvent
+		*(*int32)(unsafe.Pointer(&ev)) = xLeaveNotify
+		ev[3], ev[4] = int64(w.dpy), int64(w.win)
+		*(*int32)(unsafe.Add(unsafe.Pointer(&ev), 80)), *(*uint32)(unsafe.Add(unsafe.Pointer(&ev), 96)) = mode, state
+		w.handle(&ev)
+	}
+	move := terminal.Event{Type: terminal.EventMouse, MouseX: 100 / 12, MouseY: 100 / 24, MouseAction: terminal.MouseActionMove}
+	left := terminal.Event{Type: terminal.EventMouseLeave}
+	w.SetPointerMode(true, true)
+	to(500, 400)
+	for _, c := range []struct {
+		name string
+		do   func()
+		want []terminal.Event
+	}{
+		{"it comes in", func() { to(100, 100) }, []terminal.Event{move}},
+		{"it leaves", func() { to(500, 400) }, []terminal.Event{left}},
+		{"it comes back to the cell it was in", func() { to(100, 100) }, []terminal.Event{move}},
+		{"another program grabs it", func() {
+			grab(other, xRootWindow(other, xDefaultScreen(other)), 0, 0, 1, 1, 0, 0, 0)
+			xSync(other, 0)
+		}, nil},
+		{"and is gone", func() { xCloseDisplay(other); other = xOpenDisplay(0) }, nil},
+		{"a drag crosses the edge", func() { crosses(0, stateButton1) }, nil},
+		{"its button comes up there", func() { crosses(2, 0) }, []terminal.Event{left}},
+		{"only buttons are asked for", func() { w.SetPointerMode(true, false); to(110, 110); to(500, 400) }, nil},
+	} {
+		c.do()
+		xSync(w.dpy, 0)
+		w.pump()
+		var got []terminal.Event
+		for len(w.events) > 0 {
+			got = append(got, <-w.events)
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: posted %+v, want %+v", c.name, got, c.want)
+		}
+	}
+}
+
 // TestAWindowOpensAtTheSizeItsManagerGivesIt: a window settles on the grid of the
 // last size its manager gave and posts no resize for it, whether the manager sizes
 // it before mapping it, after, or late for a state asked of it, and Open returns

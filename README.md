@@ -669,6 +669,11 @@ frame rate, is `color`'s too: its README has each.
   where the pointer is, so a drop that copies with Ctrl follows the key before
   the pointer moves: in a window, and in a terminal whose key protocol reports
   releases (below); a legacy terminal sends nothing for a lone modifier.
+- `EventMouseLeave` — the pointer left the window, and is over none of its cells. A
+  window posts it while `MouseModeMotion` is on, once no button is held, as a drag is
+  followed past the edge; the pointer's next move back in is reported whatever its cell.
+  In a terminal, on a page and in a phone's view nothing says so: the pointer is where
+  it was last reported until the next event.
 - `EventResize` — new `Width`/`Height`
 - `EventPaste` — `Text` holds a whole paste, as sent, control characters
   included. Enable via `SetPasteMode(true)` (bracketed paste); off, a paste

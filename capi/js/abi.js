@@ -23,6 +23,7 @@ export const EVENT_ERROR = 4;
 export const EVENT_CLOSED = 5;
 export const EVENT_FOCUS = 6;
 export const EVENT_KEY_REPORT = 7;
+export const EVENT_MOUSE_LEAVE = 8;
 export const KEY_NONE = 0;
 export const KEY_RUNE = 1;
 export const KEY_ESCAPE = 2;

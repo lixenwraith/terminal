@@ -34,6 +34,7 @@ type native struct {
 
 	wheelV, wheelH int    // wheel movement short of a step
 	buttons        uint16 // a bit by terminal.MouseButton for each press posted and not let go
+	tracked        bool   // the system was asked to tell of the pointer leaving, and has not
 }
 
 // The system libraries, loaded from System32 alone, and every entry point taken
@@ -80,6 +81,7 @@ var (
 	procMapVirtualKeyW                = proc(user32, "MapVirtualKeyW")
 	procSetCapture                    = proc(user32, "SetCapture")
 	procReleaseCapture                = proc(user32, "ReleaseCapture")
+	procTrackMouseEvent               = proc(user32, "TrackMouseEvent")
 	procOpenClipboard                 = proc(user32, "OpenClipboard")
 	procCloseClipboard                = proc(user32, "CloseClipboard")
 	procGetClipboardData              = proc(user32, "GetClipboardData")
@@ -122,6 +124,7 @@ const (
 	wmRButtonDown, wmRButtonUp, wmMButtonDown, wmMButtonUp   = 0x0204, 0x0205, 0x0207, 0x0208
 	wmMouseWheel, wmXButtonDown, wmXButtonUp, wmMouseHWheel  = 0x020A, 0x020B, 0x020C, 0x020E
 	wmEnterMenuLoop, wmSizing, wmEnterSizeMove, wmDpiChanged = 0x0211, 0x0214, 0x0231, 0x02E0
+	wmMouseLeave                                             = 0x02A3
 	wmStop, wmIconify, wmTold                                = 0x8000, 0x8001, 0x8002 // WM_APP on
 )
 
@@ -133,6 +136,7 @@ const (
 	swpNoActivate, swpFrameChanged        = 0x0010, 0x0020
 	sizeMaximized, monitorNearest         = 2, 2
 	pmNoRemove, mapvkVKToChar, wheelDelta = 0, 2, 120
+	tmeLeave                              = 0x0002
 	mkLButton, mkRButton, mkMButton       = 0x0001, 0x0002, 0x0010
 	mkButtons                             = mkLButton | mkRButton | mkMButton | 0x0020 | 0x0040 // and the X buttons
 	cfUnicodeText, srcCopy                = 13, 0x00CC0020
@@ -164,6 +168,13 @@ type msg struct {
 	time    uint32
 	pt      [2]int32
 	_       uint32
+}
+
+// trackMouse is TRACKMOUSEEVENT
+type trackMouse struct {
+	size, flags uint32
+	hwnd        uintptr
+	hover       uint32
 }
 
 // monitorInfo is MONITORINFO: a monitor's rectangle, and what its taskbar leaves
@@ -571,6 +582,11 @@ func (w *Window) handle(message uint32, wParam, lParam uintptr) uintptr {
 	case wmXButtonDown, wmXButtonUp:
 		w.mouse(message, wParam, lParam)
 		return 1
+	case wmMouseLeave: // which Wine sends in a drag too
+		if w.tracked = false; w.buttons == 0 {
+			w.left()
+		}
+		return 0
 	case wmMouseWheel, wmMouseHWheel:
 		w.wheel(message == wmMouseHWheel, wParam)
 		return 0
@@ -620,8 +636,9 @@ var mouseButtons = [...]struct {
 
 // mouse posts a button or a move message as a terminal reports it, a move carrying
 // the first button held; a button is reported from its press posted until its
-// release or until letGo
+// release or until letGo, and past the window's edge the pointer then has left it
 func (w *Window) mouse(message uint32, wParam, lParam uintptr) {
+	px, py := int(int16(lParam)), int(int16(lParam>>16))
 	button, action := terminal.MouseBtnNone, terminal.MouseActionMove
 	switch {
 	case message != wmMouseMove:
@@ -643,7 +660,7 @@ func (w *Window) mouse(message uint32, wParam, lParam uintptr) {
 	case wParam&mkRButton != 0:
 		button = terminal.MouseBtnRight
 	}
-	ev, ok := w.pointerEvent(int(int16(lParam)), int(int16(lParam>>16)), button, action, held())
+	ev, ok := w.pointerEvent(px, py, button, action, held())
 	switch action {
 	case terminal.MouseActionPress:
 		if ok {
@@ -655,6 +672,16 @@ func (w *Window) mouse(message uint32, wParam, lParam uintptr) {
 	}
 	if ok {
 		w.post(ev)
+	}
+	switch {
+	case w.buttons != 0:
+	case px < 0 || py < 0 || px >= w.winW || py >= w.winH:
+		w.left()
+	case !w.tracked: // asked again after each leave, which ends the asking
+		ask := trackMouse{flags: tmeLeave, hwnd: w.hwnd}
+		ask.size = uint32(unsafe.Sizeof(ask))
+		asked, _, _ := procTrackMouseEvent.Call(uintptr(unsafe.Pointer(&ask)))
+		w.tracked = asked != 0
 	}
 }
 

@@ -63,6 +63,7 @@ const (
 	xButtonPress      = 4
 	xButtonRelease    = 5
 	xMotionNotify     = 6
+	xLeaveNotify      = 8
 	xFocusIn          = 9
 	xFocusOut         = 10
 	xExpose           = 12
@@ -74,7 +75,7 @@ const (
 	xClientMessage    = 33
 	xSelectionClear   = 29
 	xSelectionRequest = 30
-	xEventMask        = 1<<0 | 1<<1 | 1<<2 | 1<<3 | 1<<6 | 1<<15 | 1<<17 | 1<<21 | 1<<22
+	xEventMask        = 1<<0 | 1<<1 | 1<<2 | 1<<3 | 1<<5 | 1<<6 | 1<<15 | 1<<17 | 1<<21 | 1<<22
 	xManagerMask      = 1<<19 | 1<<20 // on the root window, what a manager hears
 	xaPrimary         = 1             // the PRIMARY selection's atom
 	xaAtom            = 4             // the ATOM property type
@@ -83,6 +84,7 @@ const (
 	propWhole         = 1<<29 - 1 // in 32-bit units: whatever a property holds
 	notifyInferior    = 2         // focus event details
 	notifyPointer     = 5
+	notifyGrab        = 1 // the mode of a crossing that is another program's grab
 )
 
 // xEvent is Xlib's XEvent union, 24 longs; fields are read at their LP64 offsets
@@ -409,6 +411,10 @@ func (w *Window) handle(ev *xEvent) bool {
 		}
 		if m, ok := w.mouseEvent(ev); ok {
 			return w.post(m)
+		}
+	case xLeaveNotify: // but by a grab, which leaves the pointer where it is, or in a drag
+		if ev.int32At(80) != notifyGrab && heldButton(uint32(ev.int32At(96))) == terminal.MouseBtnNone {
+			return w.left()
 		}
 	case xExpose, xGraphicsExpose: // uncovered, or moved from where it was covered
 		if ev.int32At(56) == 0 { // the last of a run

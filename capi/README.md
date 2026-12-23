@@ -109,6 +109,8 @@ int main(void) {
   descriptor is readable while any wait, for epoll, kqueue or an event loop, and
   `lxt_wake` ends a poll from another thread. After `lxt_fini` a poll returns an
   `LXT_EVENT_CLOSED` of its own, whatever closed before.
+- `LXT_EVENT_MOUSE_LEAVE`, the pointer gone from a window, is Go's: no terminal says
+  so, and `lxt_poll` never returns one.
 - Keys in full: asked for with `LXT_KEY_REPORT_FULL`, a key event names the key
   apart from what it types, `LXT_KEY_REPORT_FULL` in its `report`: `rune` its
   character unshifted, `shifted` and `base` the one Shift types and the base

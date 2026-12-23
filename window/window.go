@@ -101,6 +101,7 @@ type Window struct {
 	cw, ch     int  // a cell's window pixels, at the density and the zoom
 	cut        bool // the raster was handed the frame less its cells outside the window
 	lastCell   [2]int
+	away       bool // the pointer left the window: its next move is reported in whatever cell
 }
 
 type keyAsk struct {
@@ -265,7 +266,7 @@ func (w *Window) Blocked() time.Duration {
 }
 
 // SetPointerMode selects the pointer events posted: none, buttons and drags, or
-// every motion as well
+// every motion as well, and with it EventMouseLeave
 func (w *Window) SetPointerMode(enabled, motion bool) {
 	mode := uint32(pointerOff)
 	if enabled {
@@ -453,8 +454,8 @@ func (w *Window) pointerEvent(px, py int, button terminal.MouseButton, action te
 	}
 	m := terminal.Event{Type: terminal.EventMouse, Modifiers: mods, MouseBtn: button, MouseAction: action}
 	m.MouseX, m.MouseY = w.cellAt(px, py)
-	moved := [2]int{m.MouseX, m.MouseY} != w.lastCell
-	w.lastCell = [2]int{m.MouseX, m.MouseY}
+	moved := w.away || [2]int{m.MouseX, m.MouseY} != w.lastCell
+	w.lastCell, w.away = [2]int{m.MouseX, m.MouseY}, false
 	if action != terminal.MouseActionMove {
 		return m, true
 	}
@@ -462,6 +463,16 @@ func (w *Window) pointerEvent(px, py int, button terminal.MouseButton, action te
 		m.MouseAction = terminal.MouseActionDrag
 	}
 	return m, moved && (button != terminal.MouseBtnNone || mode == pointerMotion)
+}
+
+// left tells a program that asks for every motion, once, that the pointer left the window
+// with no button held: a drag is followed past the edge, and leaves as its button comes up
+func (w *Window) left() bool {
+	if w.away {
+		return true
+	}
+	w.away = true
+	return w.pointer.Load() != pointerMotion || w.post(terminal.Event{Type: terminal.EventMouseLeave})
 }
 
 // cellAt is the cell under a window pixel, the frame being drawn centered; a pixel

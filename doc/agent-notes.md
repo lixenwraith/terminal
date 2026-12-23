@@ -276,6 +276,13 @@ techniques, a bullet each. Delete a note the code has since made impossible.
 - Under Wine a button's own release still reaches the window after focus left
   it, as X's grab sends it: a let-go is checked end to end there with xdotool's
   `mousedown`, another window activated, then `mouseup`.
+- Under Wine `WM_MOUSELEAVE` comes while a drag is captured, and `TrackMouseEvent`
+  asked with the pointer outside posts none, where Windows documents one at once: what
+  ends a drag is judged by its release's own place.
+- X's `LeaveNotify` is the pointer leaving in mode Normal or Ungrab with no button in
+  its state. KWin takes a click on a window without the focus first, a leave in mode
+  Grab with the pointer still inside; a drag let go outside sends its own, Ungrab,
+  behind the release.
 - `SetKeyboardState` sets the keys of the calling OS thread, which Go hands the
   next test that locks one: a test that holds keys lets go of them as it returns,
   or `held()` reads them into that test's events, as one run in three did.

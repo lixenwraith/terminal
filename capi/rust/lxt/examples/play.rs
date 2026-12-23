@@ -427,6 +427,7 @@ impl Play {
                 self.add_line(format!("report {r} {s}"));
                 self.keys = pick(source.0 == 0, r.into(), format!("{r} from {s}"));
             }
+            Event::MouseLeave => self.add_line("mouse leave".into()),
             Event::Error(text) => {
                 self.add_line(format!("error {text}"));
                 (self.err, self.quit) = (text, true);
