@@ -899,6 +899,10 @@ script, which draws them, rather than as a module a page calls into.
   widgets, scroll/editor state) built on the cell buffer model.
 - [`canvas`](canvas/README.md) — drawing below the size of a cell on a `tui`
   region: half-block pixels, braille dots, and a layer of light that adds up.
+- [`fx`](fx/README.md) — a picture made in light: an unbounded buffer cast a
+  pixel at a time in bands over the cores, lines, flares, smoke and spheres
+  drawn over it by depth, and the finishes (glow, blur, fringe, dither,
+  vignette) and the tone that make half blocks of it. A game's renderer.
 - [`inline`](inline/README.md) — styled text and in-place progress in the
   scrollback, for a CLI tool that does not own the screen.
 - [`glyph`](glyph/README.md) — for a host that draws cells itself: a bitmap face

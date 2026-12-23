@@ -718,3 +718,20 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   run the program in it under Xvfb, shrink it with `xdotool windowsize --sync`
   and take it with `import -window`. Alacritty, xterm and tmux all keep the
   cursor's row as rows go, so a cursor left low scrolls the screen up.
+
+## fx
+
+- `fx` is held to tunnel's bits: the same frames give the same cells. To change
+  its drawing or its finishes, copy the last release's `fx` beside the new one
+  in a scratch module, feed both random pictures, grades and things to draw, and
+  compare every float32 by its bits and every cell. Leave out what no program
+  draws (a width under zero, a coordinate past a million, light that is no
+  number): the two part there by design, since the older drew what is no number
+  and the newer draws nothing.
+- A skip in a pixel's loop is written `!(q >= least)`, never `q < least`: what
+  is no number passes the second and is added to the light.
+- A kept picture is settled to none under 1e-30: left to halve it turns
+  subnormal, and a `Present` took 24 times as long for some twenty frames.
+- Benchmarks of `Present` move by half with what else the machine runs: compare
+  two builds turn by turn, least of several.
+
