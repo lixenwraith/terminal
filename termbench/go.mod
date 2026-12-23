@@ -10,7 +10,7 @@ require (
 	github.com/charmbracelet/x/ansi v0.12.0
 	github.com/gdamore/tcell/v3 v3.6.0
 	github.com/lixenwraith/color v0.2.1
-	github.com/lixenwraith/terminal v0.34.0
+	github.com/lixenwraith/terminal v0.35.0
 	golang.org/x/sys v0.51.0
 	golang.org/x/term v0.49.0
 )
