@@ -45,6 +45,10 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   large (`total length of command line and environment variables exceeds limit`):
   `wasm_exec.js` holds argv and the environment in 8 KB.
 - The gate runs `-run Page`: a js test without Page in its name is not run by it.
+- `js.ValueOf` ranges over a Go map, so an object made from one holds its fields in
+  any order, and a test comparing it as text fails in some runs alone, one in eight
+  for two fields: compare fields by name, as `pageWorker` records them, and run a new
+  js test with `-count=100`.
 - A fake `terminalPage` that calls a missing `event` from inside its own `post`
   hangs the Node test binary for minutes and fails nothing: check that `event` is
   a function first, as `pageWorker` does.
