@@ -227,6 +227,12 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   file) keeps the file in every binary that links the package, named or not: each
   face is parsed by the call that names it. `grep -c -a "Hack Bold"` of a binary
   tells, a font file starting with its face's name.
+- A glyph's cut at the cell shows by drawing it on a canvas with room about it: at 8x16 a
+  fifth of DejaVu Sans Mono's runes that Hack lacks pass the cell, a Greek capital's
+  accent or a side of an APL box. A sign of hairlines falls apart at the threshold letters
+  keep: its parts and holes, counted against those it has drawn at 48x96, tell.
+- Runes added to the atlas slow each cell drawn if its glyph is searched for: 1,669 more
+  cost 12 % a lookup by binary search, and nothing by `Font.blocks`.
 - Python 3.13 (Unicode 15.1) with the README's Pillow, fontTools and brotli,
   installed by pip in a venv, bakes `atlas/` byte for byte: bake the tool as it
   is first, and any difference after a change is the change's.
@@ -709,8 +715,6 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   `pprof.StartCPUProfile` around `runEncode` profiles one scene.
 - `android.DefaultCell` is 12 dp, so at density 1 a view draws with the 6x12
   strike: a test that wants 12x24 cells runs at density 2.
-- Tried for `Font.index` and no faster: a search without a branch (the probes
-  chain) and `sort.Find` (twice as slow, a closure a probe).
 - `Frames.Take` of 160x45 cells all changed took 75 µs, and each thing added to a
   record showed: an append a word where two words go in one, or a look at both
   neighbors a cell where a run's ends do, 20 to 25 % each.

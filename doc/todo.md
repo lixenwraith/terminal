@@ -274,19 +274,22 @@ where plasma or a full background keeps it full; a slow-state room of 20 to 60
 ms more did not move it. Closes with where the idle time falls, and a limit that
 keeps such a link full at no cost in latency.
 
-## Benchmark `glyph` on Hack
+## The rest of Unicode is not in the atlas
 
-- Priority: P3
-- Affected files: `atlas/atlas_test.go`, `glyph/atlas.go` (`Texture.Slot`)
+- Priority: P2, its second half after a texture makes slots on demand
+- Affected files: `atlas/`, `tool/font-atlas/font-atlas.py`, `glyph/atlas.go`,
+  `glyph/raster.go`
 
-`BenchmarkRasterFlush` draws a packed fixture of 300 glyphs: a test in package
-`glyph` cannot import `atlas`, which imports it. A glyph is found by binary
-search, which over Hack's 1,799 runes takes 45 to 75 ns for a rune out of order
-where the map it replaced took 7; a whole cell frame on a phone is not
-measured. In the window's cell drawer the search is half of what a frame of 4K
-cells, all changed, takes to encode, 0.8 of 1.5 ms. Closes with a benchmark of a
-whole `Texture.Frame` on `atlas.Hack()` in `atlas`'s tests, and a map in
-`Texture` if the search shows there.
+`hack.bin` holds 3,468 runes, 271 KB. Of Unicode 17's that a cell draws 26,651 of one
+column are missing, which come to 2.0 MB at the three strikes, and 126,725 of two, 16.0
+MB, 13.0 of it Han. GNU Unifont, under the SIL OFL 1.1, has 23,150 and 44,870 of them,
+1.8 and 5.6 MB. Each shows ▯, but where a window's raster has a font of `Font.Fallback`.
+
+Closes with a file and a function of its own for each chunk, the scripts of one column,
+kana and Hangul, Han and emoji, so that a binary carries those it calls and a program may
+call all; a font file's glyphs two columns wide; and a `Font` made of several. A
+texture of 45,000 pairs is 26 MB at the largest strike, so the wide chunks wait for its
+slots made as frames bring runes (below).
 
 ## Nerd Fonts icon sets
 

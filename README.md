@@ -929,11 +929,12 @@ script, which draws them, rather than as a module a page calls into.
   frames encoded for it. Its README lays out the font file, the texture, the
   frames and the lines.
 - `atlas` — Hack as such a face, at 6x12, 8x16 and 12x24, regular alone (`Hack`,
-  for a window's `Config.Font` or a view's) or with its bold, italic and bold
+  for a window's `Config.Font` or a view's, 280 KB) or with its bold, italic and bold
   italic (`HackFamily`, 270 KB more), and as a web font (`HackWeb`, for
-  `PageConfig.Font`). The application imports it and hands the face to its
-  renderer, and no renderer imports it, so a binary embeds only what it names.
-  Hack comes under the MIT and Bitstream Vera licenses:
+  `PageConfig.Font`). What Hack lacks is DejaVu Sans Mono's: 1,669 signs, dingbats and
+  letters of one column, as ❤ ☀ ✔ ➜. The application imports it and hands the face to
+  its renderer, and no renderer imports it, so a binary embeds only what it names.
+  They come under the MIT, Bitstream Vera and Arev licenses:
   [`atlas/LICENSE`](atlas/LICENSE) travels with any binary that embeds the face.
   [`tool/font-atlas`](tool/font-atlas/README.md) regenerates its files.
 - `android` — the Go half of an Android view, with no binding of its own. A

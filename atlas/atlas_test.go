@@ -7,13 +7,14 @@ import (
 	"testing"
 	"unicode"
 
+	"github.com/lixenwraith/color"
 	"github.com/lixenwraith/terminal"
 	"github.com/lixenwraith/terminal/glyph"
 	"github.com/lixenwraith/terminal/tui"
 )
 
 // A frame never asks for a rune no cell draws as itself, so the face holds none,
-// and it holds all of printable ASCII
+// and it holds all of printable ASCII, and signs that DejaVu Sans Mono has and Hack not
 func TestEveryRuneIsOneColumnAndPrintableASCIIIsThere(t *testing.T) {
 	for _, r := range Hack().Runes() {
 		if !terminal.OneColumn(r) {
@@ -24,6 +25,24 @@ func TestEveryRuneIsOneColumnAndPrintableASCIIIsThere(t *testing.T) {
 		if !Hack().Strikes()[0].Has(r) {
 			t.Errorf("%q is not in the face", r)
 		}
+	}
+	for _, r := range "❤♡☀☎✔➜⌘" {
+		if !Hack().Strikes()[0].Has(r) {
+			t.Errorf("%q is not in the face", r)
+		}
+	}
+}
+
+// BenchmarkTextureFrame: a 240x66 frame whose every cell changed, its runes out of order,
+// encoded on Hack for a drawer of cells
+func BenchmarkTextureFrame(b *testing.B) {
+	tex, cells := glyph.NewTexture(Hack().Strike(24)), make([]terminal.Cell, 240*66)
+	for i := range cells {
+		cells[i] = terminal.Cell{Rune: rune('!' + i*7%94), Fg: color.RGB{R: uint8(i)}}
+	}
+	var frame []byte
+	for b.Loop() {
+		frame = tex.Frame(frame[:0], cells, 240, 66, nil)
 	}
 }
 

@@ -1,9 +1,10 @@
 # font-atlas
 
-Makes the files package `atlas` embeds, from Hack 3.003's TrueTypes:
+Makes the files package `atlas` embeds, from the TrueTypes of Hack 3.003 and, for what
+Hack lacks, of DejaVu Sans Mono 2.37, which it was made from:
 
 - `atlas/hack.bin`: `Hack-Regular.ttf` as bitmaps at 6x12, 8x16 and 12x24, in the
-  font file `glyph/README.md` lays out.
+  font file `glyph/README.md` lays out, and `DejaVuSansMono.ttf`'s runes it has none of.
 - `atlas/hack-bold.bin`, `atlas/hack-italic.bin` and `atlas/hack-bolditalic.bin`:
   the other three faces so, each the runes it has an outline of its own for.
 - `atlas/hack.woff2`: the regular's code points as a web font, without layout
@@ -19,8 +20,9 @@ Needs Python 3 with Pillow, fontTools and brotli. Each TTF is held to its SHA-25
 whether named or fetched, and a cache inside the repository is refused: no TTF is
 ever committed.
 
-The code points are those of the font's cmap a cell draws as itself, 1,537 of
-them: `terminal.OneColumn` decides and `atlas`'s test holds the file to it. The
+The code points are those of a font's cmap a cell draws as itself, 1,537 of Hack's and
+1,669 more of DejaVu's: signs, dingbats, more Latin and Greek, Arabic and Lao letters.
+`terminal.OneColumn` decides and `atlas`'s test holds the file to it. The
 tool reads the same from Python's Unicode tables; a code point those tables let
 through and the test turns up is left out in the tool by name.
 
@@ -35,6 +37,12 @@ tool's own glyphs or a symbol it draws as the regular does, so those stay one
 glyph in every style. After a change to `STRIKES` or `FACES`, review the diff of
 `dump` before and after: the test checks six lines and the full block, and the eye
 the rest.
+
+DejaVu's glyphs have Hack's em, cell and baseline, so none is scaled to match. One the
+cell would cut, an accent beside a Greek capital or a box around an APL sign, is moved,
+and drawn smaller where it is larger than the cell. A letter takes the strike's
+threshold; a sign, which may be drawn in hairlines, the first from there down that comes
+nearest the parts and holes it has when drawn large.
 
 262 glyphs are the tool's own, drawn where Hack has none (`OWN`): the diamond
 suit, U+2666, which a text console's font holds, as a rhombus so a program's

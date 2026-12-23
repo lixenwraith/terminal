@@ -1199,7 +1199,7 @@ func TestAFileOffTheLayoutIsRefused(t *testing.T) {
 }
 
 // FuzzParse: Parse returns whatever the bytes, and a file it takes is one pack
-// writes, read back without leaving it
+// writes, read back without leaving it, each rune found at its place and none beside it
 func FuzzParse(f *testing.F) {
 	f.Add(twoFile)
 	for _, file := range broken() {
@@ -1212,6 +1212,13 @@ func FuzzParse(f *testing.F) {
 		}
 		if again := pack(font.Name, unpack(font)...); !bytes.Equal(again, file) {
 			t.Fatalf("a file was taken that packs again as another:\n%x\n%x", file, again)
+		}
+		runes := font.Runes()
+		for i, r := range runes {
+			at, held := font.index(r)
+			if _, next := font.index(r + 1); !held || at != i || next != (i+1 < len(runes) && runes[i+1] == r+1) {
+				t.Fatalf("%U is glyph %d and found at %d, held %v, the one past it held %v", r, i, at, held, next)
+			}
 		}
 	})
 }

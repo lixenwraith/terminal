@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/bits"
 	"slices"
 	"unicode"
 	"unicode/utf8"
@@ -29,7 +30,15 @@ type Font struct {
 	Fallback []Face
 
 	runes   []byte   // a little-endian word a glyph, ascending
+	blocks  []block  // where each is among them, by 64 code points up to the last one's
 	strikes []*Atlas // smallest first
+}
+
+// block is which of 64 code points in a row a font holds, a bit each from the first, and
+// how many glyphs it holds before them
+type block struct {
+	held   uint64
+	before int
 }
 
 // Face is a face read at run time, lixenwraith/font's for one. A raster keeps nothing a
@@ -81,6 +90,17 @@ func Parse(data []byte) (*Font, error) {
 		}
 	}
 	f := &Font{Name: string(name[:l]), runes: runes, strikes: make([]*Atlas, 0, n)}
+	if g > 0 {
+		f.blocks = make([]block, le.Uint32(runes[len(runes)-4:])>>6+1)
+	}
+	for i := range f.Len() {
+		r := le.Uint32(runes[4*i:])
+		b := &f.blocks[r>>6]
+		if b.held == 0 {
+			b.before = i
+		}
+		b.held |= 1 << (r & 63)
+	}
 	for i := range n {
 		if len(rest) < 4 {
 			return nil, sized()
@@ -137,18 +157,14 @@ func (f *Font) Runes() []rune {
 	return runes
 }
 
-// index is r's place among the font's runes, by binary search
+// index is r's place among the font's runes, where it holds r
 func (f *Font) index(r rune) (int, bool) {
-	lo, hi := 0, f.Len()
-	for lo < hi {
-		mid := int(uint(lo+hi) / 2)
-		if rune(binary.LittleEndian.Uint32(f.runes[4*mid:])) < r {
-			lo = mid + 1
-		} else {
-			hi = mid
-		}
+	at := uint32(r) >> 6
+	if at >= uint32(len(f.blocks)) {
+		return 0, false
 	}
-	return lo, lo < f.Len() && rune(binary.LittleEndian.Uint32(f.runes[4*lo:])) == r
+	b, bit := &f.blocks[at], uint64(1)<<(r&63)
+	return b.before + bits.OnesCount64(b.held&(bit-1)), b.held&bit != 0
 }
 
 // Cell is the pixels a cell dp tall takes on a screen of density pixels to a dp,
