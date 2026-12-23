@@ -522,9 +522,9 @@ A window, a page and a phone's view draw every style, a blink steady: the lines 
 code at the cell's size, bold and italic in the faces of the font handed to them,
 which a page's browser makes of a font without. A page draws a wide rune from the
 system's fonts, an emoji in shades of the cell's color, and a cluster as those fonts
-join it; a window and a view hold no glyph for a wide rune and draw U+FFFD across its
-two cells, and of a cluster draw the first rune. A window whose raster draws asks the
-faces a font falls back to ([`glyph`](glyph/README.md)) for either whole.
+join it; a window and a view draw ▯ for a rune their font lacks, any wide one across
+its two cells, and of a cluster draw the first rune. A window whose raster draws asks
+the faces a font falls back to ([`glyph`](glyph/README.md)) for either whole.
 
 `Attr` is 16 bits wide; past the styles, bits say how to read a cell's colors:
 - With `AttrFg256` / `AttrBg256` set, `Fg.R` / `Bg.R` holds an xterm-256

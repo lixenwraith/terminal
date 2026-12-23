@@ -366,7 +366,7 @@ focus comes in.
 - Affected files: `glyph/raster.go` (`asked`), `glyph/atlas.go` (`Texture`),
   `window/gl.go`, `android/view.go`, `README.md`, `doc/window.md`
 
-Hack holds no wide rune, so a pair draws U+FFFD across its two cells, where a page
+Hack holds no wide rune, so a pair draws ▯ across its two cells, where a page
 draws the rune from the system's fonts. A raster asks the faces of `Font.Fallback`,
 and none reads a file yet: lixenwraith/font's own todo has the engine, and what
 x/image refuses or cannot draw. Owed here:
@@ -374,7 +374,7 @@ x/image refuses or cannot draw. Owed here:
 - What a face covered is kept, once a rune, a size and a style, within a bound, so
   `Cover` is never on a frame's path twice. Until then a raster asks at each draw.
 - A texture takes a face's glyph, in a slot made as a frame first brings the rune or the
-  cluster, two for a pair. Until then a GPU's window and a phone's view draw U+FFFD, and
+  cluster, two for a pair. Until then a GPU's window and a phone's view draw ▯, and
   a cluster's first rune alone. The shader has to read a texel in the raster's 64 shades,
   or it is a shade off, and a phone's drawer asks `AtlasChanged` before `Take`, so it
   would not hold a slot that `Take` made.

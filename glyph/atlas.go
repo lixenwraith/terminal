@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/lixenwraith/terminal"
@@ -188,6 +189,20 @@ func blank(glyph []byte) bool {
 	return true
 }
 
+// missing is the glyph drawn for a rune no face has: a rectangle, as a terminal shows for
+// one its font lacks, else U+FFFD, or -1 in a font with neither
+func (a *Atlas) missing() int {
+	for _, r := range [...]rune{'▯', utf8.RuneError} {
+		if i, ok := a.font.index(r); ok {
+			return i
+		}
+	}
+	return -1
+}
+
+// inkless reports a rune that shows nothing in any font: a space, or braille of no dot
+func inkless(r rune) bool { return unicode.Is(unicode.Zs, r) || r == '\u2800' }
+
 // faces is the strike in each face of its font, by a cell's bold and twice its
 // italic: nil for a face the font has not, or not at the strike's size
 func (a *Atlas) faces() (faces [4]*Atlas) {
@@ -284,10 +299,11 @@ func (z Zoom) Scale(f *Font, density, dp, by float64) float64 {
 // the strike's font has. A blank glyph has no slot and is painted as background, and
 // none is taken from the font's Fallback.
 type Texture struct {
-	atlas *Atlas
-	faces [4]*Atlas // the strike in each of its font's faces
-	bytes []byte
-	slots [4][]int32 // by face and glyph, -1 for a blank one
+	atlas   *Atlas
+	faces   [4]*Atlas // the strike in each of its font's faces
+	bytes   []byte
+	slots   [4][]int32 // by face and glyph, -1 for a blank one
+	missing int32      // the slot of a rune no strike holds, -1 in a font with no mark for one
 }
 
 // NewTexture encodes a, with the faces of its font at its size, as little-endian
@@ -295,7 +311,7 @@ type Texture struct {
 // below the last with 255 where it is set, an underline single, double, curly and
 // dotted, a strikethrough and the cursor's underline and bar first
 func NewTexture(a *Atlas) *Texture {
-	t := &Texture{atlas: a, faces: a.faces()}
+	t := &Texture{atlas: a, faces: a.faces(), missing: -1}
 	t.bytes = appendWords(t.bytes, uint32(a.Width), uint32(a.Height), 0)
 	n, size := lineKinds, a.Width*a.Height
 	for kind := range lineKinds {
@@ -323,6 +339,9 @@ func NewTexture(a *Atlas) *Texture {
 			t.bytes = face.pixels(t.bytes, glyph, 0xff)
 		}
 	}
+	if i := a.missing(); i >= 0 {
+		t.missing = t.slots[0][i]
+	}
 	binary.LittleEndian.PutUint32(t.bytes[8:], uint32(n))
 	return t
 }
@@ -334,16 +353,19 @@ func (t *Texture) Atlas() *Atlas { return t.atlas }
 func (t *Texture) Bytes() []byte { return t.bytes }
 
 // Slot is the slot of the glyph a drawer paints for r under attrs, as CellGlyph has
-// the two: U+FFFD's for either half of a pair, its half the drawer's to take, and -1
-// for a glyph painted as background only
+// the two: ▯'s for a rune no strike holds, either half of a pair among them, its half
+// the drawer's to take, and -1 for a glyph painted as background only
 func (t *Texture) Slot(r rune, attrs terminal.Attr) int32 {
-	if attrs&(terminal.AttrWide|terminal.AttrSpacer) != 0 {
-		r, attrs = utf8.RuneError, 0
+	if attrs&(terminal.AttrWide|terminal.AttrSpacer) == 0 {
+		r = terminal.CellRune(r)
+		if style, i, ok := find(&t.faces, r, attrs); ok {
+			return t.slots[style][i]
+		}
 	}
-	if style, i, ok := find(&t.faces, terminal.CellRune(r), attrs); ok {
-		return t.slots[style][i]
+	if inkless(r) {
+		return -1
 	}
-	return -1
+	return t.missing
 }
 
 // Frame is the terminal.FrameEncoder of the texture's drawer: a terminal.CellFrame

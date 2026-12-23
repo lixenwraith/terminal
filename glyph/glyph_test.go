@@ -931,8 +931,8 @@ func TestAFaceDrawsARuneNoStrikeHoldsAsAStrikeWould(t *testing.T) {
 
 // TestAFacesPixelMixesTheColorsByItsShare: a pixel a face covers in part is the cell's two
 // colors by that part, next to a strike's glyph in the same two, and each half of a pair
-// has its own columns, at the strike's size and scaled. A rune no face draws is background
-// alone and a pair U+FFFD, and the next frame mixes no color it needs not.
+// has its own columns, at the strike's size and scaled. A rune no face draws is as with none,
+// and the next frame mixes no color it needs not.
 func TestAFacesPixelMixesTheColorsByItsShare(t *testing.T) {
 	f := family(t)
 	bare := NewRaster(f.Strike(12))
@@ -1027,6 +1027,67 @@ func TestAFacesGlyphIsDrawnWithNoAllocationAndNotKept(t *testing.T) {
 	cycle()
 	if n := testing.AllocsPerRun(20, cycle); n != 0 || len(r.masks) != 0 {
 		t.Errorf("two frames of a face's glyphs allocate %v times and leave %d bytes of masks", n, len(r.masks))
+	}
+}
+
+// TestARuneNoFaceHasIsARectangle: alone or first in a cluster, a rune no face has is the
+// strike's ▯, a wide one across both its cells, and U+FFFD in a font with no ▯; a space,
+// or braille of no dot, that the font lacks is blank, as all are in a font with neither. A
+// drawer of the texture's paints the same.
+func TestARuneNoFaceHasIsARectangle(t *testing.T) {
+	box, other := []string{"####", "#..#", "####"}, []string{"#...", ".#..", "..#."}
+	const blank = "........ ........ ........"
+	const one, two = "####.... #..#.... ####....", "######## ##....## ########"
+	for name, c := range map[string]struct {
+		glyphs   map[rune][]string
+		one, two string // what a rune of one column and one of two are drawn as
+	}{
+		"a font with ▯":     {map[rune][]string{'x': other, '▯': box, '\ufffd': other}, one, two},
+		"with U+FFFD alone": {map[rune][]string{'x': other, '\ufffd': box}, one, two},
+		"with neither":      {map[rune][]string{'x': other}, blank, blank},
+	} {
+		tex := NewTexture(parse(t, pack("", strike{4, 3, c.glyphs})).Strike(3))
+		r, cells := NewRaster(tex.Atlas()), terminal.NewFrames(tex.Frame)
+		for _, d := range []struct {
+			what    string
+			rune    rune
+			cluster string
+			wide    bool
+			want    string
+		}{
+			{"a rune of one column", '❤', "", false, c.one}, {"a wide one", '國', "", true, c.two},
+			{"a cluster of the first in a pair", terminal.ClusterFirst, "❤\ufe0f", true, c.one},
+			{"and in one column", terminal.ClusterFirst, "❤\ufe0f", false, c.one},
+			{"a cluster of a wide one", terminal.ClusterFirst, "國\u0301", true, c.two},
+			{"a space", ' ', "", false, blank}, {"a space that breaks no line", '\u00a0', "", false, blank},
+			{"braille of no dot", '\u2800', "", false, blank}, {"a wide space", '\u3000', "", true, blank},
+		} {
+			white := color.RGB{R: 0xff, G: 0xff, B: 0xff}
+			row := []terminal.Cell{{Rune: d.rune, Fg: white}, {Fg: white}}
+			if d.wide {
+				row[0].Attrs, row[1].Attrs = terminal.AttrWide, terminal.AttrSpacer
+			}
+			if d.cluster != "" {
+				r.SetCluster(d.rune, d.cluster)
+				cells.SetCluster(d.rune, d.cluster)
+			}
+			r.Flush(row, 2, 1)
+			cells.Flush(row, 2, 1)
+			cells.Sync()
+			var got strings.Builder
+			for i := range 3 * 8 {
+				if i > 0 && i%8 == 0 {
+					got.WriteByte(' ')
+				}
+				got.WriteByte(".#"[r.Pix()[4*i]>>7])
+			}
+			if got.String() != d.want {
+				t.Errorf("%s, %s: drawn %s, want %s", name, d.what, got.String(), d.want)
+			}
+			if !bytes.Equal(paint(t, tex.Bytes(), cells.Take()), r.Pix()) {
+				t.Errorf("%s, %s: painted from the texture it is another picture", name, d.what)
+			}
+		}
 	}
 }
 

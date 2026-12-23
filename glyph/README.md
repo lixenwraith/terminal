@@ -45,8 +45,10 @@ call a raster makes of it.
   255 for all of it, over the last glyph, which `mask` still holds. `runes` is a
   [cluster](../README.md#clusters-links-and-underlines-in-a-color)'s, whole, or of one.
 - The faces are asked in order, those of the cell's own style (`Font.Bold`'s
-  `Fallback`) before the regular's, until one draws all the runes. Where none does a
-  cell is what it is with no faces: its background, or U+FFFD across a pair.
+  `Fallback`) before the regular's, until one draws all the runes. Where none does the
+  cell shows the strike's ▯ (U+25AF), as a terminal shows a rectangle for a rune its
+  font lacks: in its column, or across a pair for a wide rune. A font with no ▯ gives
+  its U+FFFD, and a space no font need hold is blank.
 - A cluster (`Raster.SetCluster`) is asked for whole where it has more than one rune, in
   one column less U+FE0F, and where no face has it is its first rune, as a cell draws
   that alone: from the strike, or from a face. A first rune of one column is so in a
@@ -58,8 +60,8 @@ call a raster makes of it.
 - A raster keeps nothing a face drew: every draw of such a cell asks again, each half
   of a pair for itself.
 - A texture holds no face's glyph, nor does a probe: what paints cells from one, a
-  GPU's window or a phone's view, still has U+FFFD across a pair, nothing for a rune
-  no strike holds, and a cluster's first rune.
+  GPU's window or a phone's view, still has ▯ for a rune no strike holds, and a
+  cluster's first rune.
 
 ## The texture
 
@@ -123,7 +125,7 @@ A drawer paints the background, then the slot in the foreground, which is the
 glyph in its face already, then the lines over it: the slot of the underline's
 shape, 0 to 3, in its own color where the frame gives it one, then in the foreground
 slot 4 and the cursor's, 5 and 6. A wide rune is two records, a
-change to either half sending both, in the slot of U+FFFD, as no strike holds one:
+change to either half sending both, in the slot of ▯, as no strike holds one:
 the left half takes the slot's left half and the right one its right, each column
 twice as wide. A blink is drawn steady here, its bit there for a drawer that would
 blink.
