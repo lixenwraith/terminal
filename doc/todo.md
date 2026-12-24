@@ -83,6 +83,18 @@ Closes with the library keeping such a handler off a goroutine's stack whenever
 it was installed (`SA_ONSTACK` given again at `lxt_init` and at a poll, or its
 threads' masks), and that flood passed with the listeners added after `lxt_init`.
 
+## Python may crash as it exits on Windows
+
+- Priority: P2
+- Affected files: `capi/entry.c`, `capi/python/liblxt/__init__.py`
+
+6 of 48 of CI's runs of the Python tests there ended in a segmentation fault past
+their `OK`. cffi closes the library as Python exits: Linux keeps it loaded, as Go
+links it `NODELETE`, where Windows' `FreeLibrary` would unmap what Go's threads
+still run. That is read from the code, not seen on Windows.
+Closes with the DLL pinned once it is loaded (`GetModuleHandleExW` with
+`GET_MODULE_HANDLE_EX_FLAG_PIN`) and CI's Windows job passed twenty times.
+
 ## liblxt on musl and on freebsd-arm64
 
 - Priority: P3, after Go's

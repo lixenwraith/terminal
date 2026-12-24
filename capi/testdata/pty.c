@@ -353,13 +353,17 @@ static int parent(const char *self) {
 	}
 	if (waitpid(pid, &status, 0) != pid || !WIFEXITED(status) || WEXITSTATUS(status) != 0)
 		return fprintf(stderr, "child status %d\n", status), 1;
-	// In order: the screen entered, each call's own, and what is given back as it is left
+	// In order: the screen entered, each call's own, and what is given back as it is left; from
+	// the top again at NULL, the cursor, which goes ahead of a frame over a millisecond behind it
 	static const char *sent[] = {"\x1b[?1049h", "\x1b[22;0t\x1b]0;a title\x1b\\", "\x1b]52;p;aGk=\x1b\\\a", "e\xcc\x81",
-	                             "\x1b[58:2::1:2:3", "\x1b]8;id=7;u:7\x1b\\", "\x1b[6 q", "\x1b[?25h", "\x1b[23;0t",
-	                             "\x1b[0 q", "\x1b[?1049l"};
+	                             "\x1b[58:2::1:2:3", "\x1b]8;id=7;u:7\x1b\\", "\x1b[23;0t", "\x1b[0 q", "\x1b[?1049l",
+	                             NULL, "\x1b[6 q", "\x1b[?25h", "\x1b[0 q"};
+	char *left = strstr(screen, "\x1b[?1049l"); // the threads' terminals after it send cursors too
+	if (left)
+		left[8] = 0;
 	const char *at = screen;
 	for (size_t i = 0; i < sizeof sent / sizeof *sent; i++)
-		if (!(at = strstr(at, sent[i])))
+		if (!(at = sent[i] ? strstr(at, sent[i]) : screen))
 			return fprintf(stderr, "^%s was not sent in its place, in %zu bytes\n", sent[i] + 1, got), 1;
 	puts("ok");
 	return 0;

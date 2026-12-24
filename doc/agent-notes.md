@@ -604,6 +604,9 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   `render-eval/cursorout.py` nests alterm and counts them. A frame that changed no cell
   is its cursor's move with no update around it, and ends with the pace's status request
   as any frame does; a move with no request behind it is a call's.
+- A test never orders a cursor call against its frame's cells: one over `cursorWait` ahead
+  goes alone, first. A binding's first calls take that long, 0.8 to 1.9 ms from Python's
+  to its `flush` on a fast machine. A slow CI is played by a 2 ms sleep before the flush.
 - xterm answers DECRQSS (`ESC P $ q SP q ESC \`) with its cursor's shape, and
   `CSI 21 t` with its title once run with `-xrm 'XTerm*allowWindowOps: true'`. tmux
   3.4 answers neither: `display -p '#{pane_title}'` reads its title.
