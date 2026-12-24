@@ -203,9 +203,15 @@ techniques, a bullet each. Delete a note the code has since made impossible.
 - A paced flush's mean moves with a few slow wakes: the benchmarks take the
   median of 300. From C it costs what it costs a runtime, so the boundary and
   the pacing, not an FFI, are what a frame pays over Go's own.
-- This session's machine downloads no Playwright browser, and its Wine 9.0
-  aborts in `wineboot` (`free(): invalid pointer`): the page run by its own
-  script is tested under Node against a Proxy canvas, and Windows by CI alone.
+- This session's machine downloads no Playwright browser: the page run by its own
+  script is tested under Node against a Proxy canvas.
+- A library freed under Go's threads crashes most as the runtime starts, which `lxt_abi`,
+  C alone, does not wait for. Under Wine, with no pin, Python's `import liblxt` crashed 20
+  starts in 100 eight at once, 3 in 50 one by one, and after a call into Go 1 in 50.
+- Under Wine a Windows parent reads status 0 from a child a signal ended, as such a crash
+  does: it is counted from Linux, by the status `wine` ends with. Windows' Python runs
+  there from python.org's embeddable zip, its `._pth` naming a directory that holds cffi,
+  pycparser and `liblxt`, each standard handle a pipe or `/dev/null`: a file ends it with 1.
 
 ## The font bake
 

@@ -13,6 +13,15 @@ static void in_child(void) { forked = 1; }
 __attribute__((constructor)) static void watch_fork(void) { pthread_atfork(NULL, NULL, in_child); }
 #define FORKED forked
 #else
+#include <windows.h>
+
+// Go's threads run from the load until the process ends, on code a free would unmap, so
+// the module that holds it stays: lxt.dll, or the one an archive is linked into. An ELF
+// library stays as Go links it, nodelete
+__attribute__((constructor)) static void stay(void) {
+	HMODULE self;
+	GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (LPCWSTR)stay, &self);
+}
 #define FORKED 0
 #endif
 

@@ -46,7 +46,9 @@ the libraries apart from `lxt.h`.
 ## Linking
 
 - The archive: `cc app.c -Iinclude lib/liblxt.a -lpthread` on Linux and FreeBSD,
-  no more on macOS, and `-lwinmm -lntdll -lws2_32` with MinGW on Windows.
+  no more on macOS, and `-lwinmm -lntdll -lws2_32` with MinGW on Windows. A shared
+  library it is linked into takes `-Wl,-z,nodelete` on Linux and FreeBSD, as
+  `liblxt.so` has, or a `dlclose` unmaps it under Go's threads.
 - The shared library: `-Llib -llxt` and an rpath to `lib/`. Its name is
   `liblxt.so` on Linux and FreeBSD and `@rpath/liblxt.dylib` on macOS. On Windows
   MSVC links `lxt.dll` through `lxt.lib`, and MinGW links the DLL itself.
@@ -120,6 +122,10 @@ int main(void) {
   the [README](../README.md#keys-in-full) has them.
 - Threads: the library runs Go's runtime, which starts a few threads of its own;
   a frame allocates nothing, so its collector stays idle.
+- Unloading: those threads run from the load, so on every system the library stays
+  until its process ends. Freeing it (`dlclose`, `FreeLibrary`) does nothing and
+  resets nothing, a second load is the same library, and on Windows its file stays in
+  use.
 - Fork: a child forked after the library loaded has none of those threads, and a
   call into Go there would hang: every call in it returns `LXT_EFORK` (`NULL`
   from `lxt_new`) at once. A child that runs another program (`posix_spawn`, or
