@@ -29,7 +29,7 @@ type keyConsole interface {
 	// keyboard types into
 	front() bool
 
-	// close switches the keyboard back if it is raw and ends the guard
+	// close switches the keyboard back if it is raw
 	close()
 }
 

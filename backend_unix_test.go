@@ -3,10 +3,12 @@
 package terminal
 
 import (
+	"bytes"
 	"io"
 	"os"
 	"os/signal"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -180,6 +182,87 @@ func TestThePolledInputLeavesTheTerminalBlocking(t *testing.T) {
 	var st, rst unix.Stat_t
 	if unix.Fstat(fd, &st) != nil || unix.Fstat(in.fd, &rst) != nil || st.Rdev != rst.Rdev {
 		t.Errorf("the poller's input is device %#x, the terminal %#x", rst.Rdev, st.Rdev)
+	}
+}
+
+// A terminal hung up under a program is one EventError, whichever of its reader and its
+// writer finds it out, and EventClosed at every poll after; nothing more is drawn, and
+// Fini waits for no answer the terminal still owes
+func TestATerminalThatHangsUpIsGoneForGood(t *testing.T) {
+	term, tt := guardedPty(t, func(*termImpl) error { return nil })
+	w, h := term.Size()
+	frame := slices.Repeat([]Cell{{Rune: 'α'}}, w*h)
+	term.Flush(frame, w, h)
+	waitFor(t, "a frame", func() bool { return strings.Contains(tt.all(), "α") })
+	tt.hung.Store(true)
+	if ev := nextEvent(t, term); ev.Type != EventError || ev.Err == nil {
+		t.Fatalf("a terminal that hung up came as %+v, want an EventError", ev)
+	}
+	frame[0].Rune = 'β'
+	term.Flush(frame, w, h)
+	term.SetTitle("gone")
+	time.Sleep(20 * time.Millisecond)
+	for range 3 {
+		if ev := nextEvent(t, term); ev.Type != EventClosed {
+			t.Fatalf("polled %+v behind the error, want EventClosed each time", ev)
+		}
+	}
+	term.mu.Lock()
+	queued, drawn := len(term.queued), term.stats.Drawn
+	term.mu.Unlock()
+	if queued > 0 || term.Waits() || term.Blocked() != 0 {
+		t.Errorf("%d bytes wait, blocked %v", queued, term.Blocked())
+	}
+	start := time.Now()
+	term.Fini()
+	if took := time.Since(start); took > paceSettle/2 {
+		t.Errorf("Fini took %v", took)
+	}
+	if ev := nextEvent(t, term); ev.Type != EventClosed || term.Stats().Drawn != drawn {
+		t.Errorf("after Fini %+v, %d frames more drawn", ev, term.Stats().Drawn-drawn)
+	}
+}
+
+// Fini on a terminal whose input has ended waits for no answer to what was asked of it,
+// which nothing would read
+func TestFiniWaitsForNoAnswerOnceTheInputEnded(t *testing.T) {
+	term, tt := guardedPty(t, func(*termImpl) error { return nil })
+	w, h := term.Size()
+	waitFor(t, "the probe's answer", func() bool { return term.Stats().Paced })
+	tt.mute.Store(true)
+	term.Flush(slices.Repeat([]Cell{{Rune: 'α'}}, w*h), w, h)
+	waitFor(t, "a frame, asking", func() bool { return strings.Contains(tt.all(), "α") })
+	term.mu.Lock()
+	asked := term.pace.n
+	term.mu.Unlock()
+	tt.hung.Store(true)
+	nextEvent(t, term)
+	start := time.Now()
+	if term.Fini(); asked == 0 || time.Since(start) > paceSettle/2 {
+		t.Errorf("%d answers were owed and Fini took %v", asked, time.Since(start))
+	}
+}
+
+// A write waits for a terminal that takes no more where another program made the
+// description it shares with this one non-blocking, and loses nothing
+func TestAWriteWaitsOnANonBlockingTerminal(t *testing.T) {
+	master, tty := openPty(t)
+	if _, err := term.MakeRaw(int(tty.Fd())); err != nil {
+		t.Fatal(err)
+	}
+	b := &unixBackend{out: tty, outFd: int(tty.Fd())}
+	if err := unix.SetNonblock(b.outFd, true); err != nil {
+		t.Fatal(err)
+	}
+	sent := bytes.Repeat([]byte("0123456789abcdef"), 1<<14)
+	wrote := make(chan error, 1)
+	go func() { wrote <- b.Write(sent) }()
+	got := make([]byte, len(sent))
+	if _, err := io.ReadFull(master, got); err != nil || !bytes.Equal(got, sent) {
+		t.Fatalf("read %d bytes, %v, the same %v", len(got), err, bytes.Equal(got, sent))
+	}
+	if err := <-wrote; err != nil {
+		t.Fatal(err)
 	}
 }
 

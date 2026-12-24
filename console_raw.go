@@ -20,11 +20,17 @@ func ioctlPtr(fd int, req uint, arg unsafe.Pointer) error {
 	return nil
 }
 
-// consoleRestore is what restores a console keyboard left raw
-type consoleRestore struct {
-	fd, mode int
-	guard    *keyGuard
+// ioctlNow is ioctlPtr for a call that waits for nothing, of which Go's scheduler is
+// not told
+func ioctlNow(fd int, req uint, arg unsafe.Pointer) error {
+	if _, _, e := unix.RawSyscall(unix.SYS_IOCTL, uintptr(fd), uintptr(req), uintptr(arg)); e != 0 {
+		return e
+	}
+	return nil
 }
+
+// consoleRestore is what restores a console keyboard left raw
+type consoleRestore struct{ fd, mode int }
 
 // rawConsoleKeys is the console a Terminal has raw, for EmergencyReset
 var rawConsoleKeys atomic.Pointer[consoleRestore]
@@ -32,8 +38,7 @@ var rawConsoleKeys atomic.Pointer[consoleRestore]
 // restoreConsoleKeys switches back a console keyboard a Terminal has raw. It
 // takes no lock, for a reset from a panic that may hold one.
 func restoreConsoleKeys() {
-	if r := rawConsoleKeys.Swap(nil); r != nil && unix.IoctlSetInt(r.fd, kdSetKeyboardMode, r.mode) == nil {
-		flushInput(r.fd)
-		r.guard.disarm()
+	if r := rawConsoleKeys.Swap(nil); r != nil {
+		switchKeyboard(r.fd, r.mode)
 	}
 }

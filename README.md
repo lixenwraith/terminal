@@ -239,7 +239,8 @@ from the strike's texture, as [`glyph`](glyph/README.md) lays them out. The
   full where the terminal has them
 - Draws on the terminal itself when stdin or stdout is redirected
 - RGB → 256-palette mapping to the entry nearest in CIELAB, one load, from `color`
-- Panic-safe terminal restoration (`Fini`, `EmergencyReset`)
+- The terminal given back however the program ends: by `Fini`, by `EmergencyReset` from
+  a panic's recovery, and by [a guard](#the-guard) where the program is killed outright
 - Unix and Windows backends behind a common interface, and the same Terminal
   over a host that draws the cells itself, with a font for it: Hack as bitmaps
   at three cell sizes and as a web font
@@ -634,7 +635,8 @@ redirected, so the reset never lands in the program's output; in a browser it
 does nothing. It leaves the screen as `Fini` does, erasing nothing, and on Unix
 the tty in the mode `Init` found it in. A goroutine of the package's own that
 panics resets the same way before the panic ends the program; a panic on a
-goroutine of the program's is the program's to recover.
+goroutine of the program's is the program's to recover, or [a guard's](#the-guard)
+to clear up after.
 
 ### RGB → 256 mapping
 
@@ -687,15 +689,19 @@ frame rate, is `color`'s too: its README has each.
   `SetFocusMode(true)`, whatever the keys report; a terminal without focus
   reports sends none, of the hosts only a window does, and nothing says which
   holds before the first.
-- `EventError`, `EventClosed`: the input failed or ended, a window's close
-  button was pressed, the program was sent SIGTERM or SIGHUP on Unix, or its
-  console was closed on Windows. The program ends by it, `Fini` restoring the
+- `EventError` — the terminal is gone, `Err` saying why: its input ended or a write to
+  it failed. It comes once. No frame is written after it, and every later poll is an
+  `EventClosed`.
+- `EventClosed` — a window's close button was pressed, the program was sent SIGTERM or
+  SIGHUP on Unix, or its console was closed on Windows; and what every poll of a
+  finished terminal returns. The program ends by it, `Fini` restoring the
   terminal. A second such signal that finds the event unread, as where a
   program polls nothing, resets the terminal and ends the program as the signal
   would have; one the program was started ignoring stays ignored. A Windows
   console closes once, and the system ends a program still running 5 seconds
   after. `SetSignalMode(false)`, before `Init` or after, leaves the signals to
   a program that takes them itself.
+- `EventGuardLost` — [the guard](#the-guard) ended ahead of the program, `Err` saying how
 
 How input is read:
 
@@ -814,8 +820,9 @@ Releases come from the first of these sources a program allows that the
 terminal has:
 
 - `KeySourceConsole`: the kernel console's own keyboard, switched to raw
-  keycodes without root, on a Linux VT or FreeBSD's vt(4). Never over ssh, nor
-  from a C shared library or archive.
+  keycodes without root, on a Linux VT or FreeBSD's vt(4), under
+  [a guard](#the-guard), which the first ask starts. Never over ssh, and from a C
+  shared library or archive only once `Guard` was given a command.
 - `KeySourceProtocol`: the terminal's key event protocol, CSI u with event
   types, asked of the terminal and never guessed from `TERM`. Alacritty 0.13
   and later is the reference; it works over ssh, and not through tmux, screen
@@ -824,8 +831,8 @@ terminal has:
   events.
 
 [doc/key-releases.md](doc/key-releases.md) has what each source types and
-leaves out, the guard that gives a console's keyboard back when the program
-dies, and `KeyHolds`, the pairing on its own.
+leaves out, how a console's keyboard is given back when the program dies, and
+`KeyHolds`, the pairing on its own.
 
 ### Keys in full
 
@@ -880,6 +887,53 @@ typed with Shift by its base-layout key, a letter by its lower case. At every
 level a modifier pressed or let go with a mouse button held is a drag in place
 where one is reported, as above, and a page, a view and a window keep their own
 chords (zoom, paste, fullscreen), a window but for those its `Config` turns off.
+
+## The guard
+
+A program killed outright, or ended by a panic on a goroutine of its own, runs neither
+`Fini` nor a recovery: its shell is left raw with no echo, in the alternate screen, the
+pointer's and the keys' reports on. A guard, a second process, gives the terminal back:
+
+```go
+term := terminal.New()
+if err := terminal.Guard(term); err != nil {
+    // none here: on macOS or Windows, or over a backend of the program's own
+}
+```
+
+- Whatever ends the program, the terminal has the termios `Init` found, every mode the
+  package set off, its own title, and the main screen with the cursor shown. A panic's
+  text is on it, less its control characters and up to 16 KB.
+- `Guard` is asked before `Init` or after, on Linux and FreeBSD. Over a window, a page or
+  a view, which go with their program, it does nothing. A program that asks for none
+  starts none and pays nothing, but on a console whose keyboard goes raw, which never
+  does without one.
+- A guard that ends first is an `EventGuardLost`. The program goes on without one, and may
+  ask again.
+- The start of a program takes 0.4 ms longer, and the guard 1 MB of memory of its own. It
+  sleeps but for the calls that set a mode: the pointer's, paste, focus and key reports,
+  the first title and link, a cursor's shape, `Suspend`. No frame tells it anything, and a
+  dying program never waits for it.
+- It is the program's own binary, run again and turned aside in this package's `init`. The
+  `init` functions of packages initialized ahead of this one, a program's own among them,
+  run in the guard too: keep side effects out of them, a file written or a port opened.
+  `Guard(term, "/usr/libexec/app-guard")` runs another binary that links the package
+  instead, by its absolute path.
+- While the terminal is the program's, a stderr that is that terminal goes nowhere, so a
+  panic's bytes never reach it raw: what a program logs there is lost, as it was on the
+  alternate screen. `Fini`, `Suspend` and `EmergencyReset` put it back, and one redirected
+  to a file has a panic's text as ever.
+- The guard takes `debug.SetCrashOutput` as it starts, in `Init` or in a `Guard` after it.
+  A program that sets its own later has the text of a panic there, and none on the screen.
+- FreeBSD names a process after its file, so there the binary runs from a link in a
+  directory made for it under `$TMPDIR`, or from a copy where that is another file system.
+  A copy takes as much room as the binary until the guard ends: of the disk, or of memory
+  where that file system is in memory. A link takes none. Where neither can be run
+  (`noexec`, no room) the guard has the program's name, and a `pkill -9` by that name ends
+  both, the terminal left as it is.
+
+[doc/guard.md](doc/guard.md) has what the guard is and checks, and how often it comes too
+late.
 
 ## Browser
 

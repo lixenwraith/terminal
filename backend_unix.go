@@ -25,6 +25,7 @@ type unixBackend struct {
 	tty     *os.File // the controlling terminal, opened for a redirected end
 	oldTerm *term.State
 	console keyConsole // the console input comes from, nil off one
+	keep    keeper     // the guard, and what it has to undo
 	buf     [256]byte  // what Read returns, valid until the next Read
 
 	// The input where Go's poller waits on it, nil where it has none. A Read
@@ -98,18 +99,28 @@ func (b *unixBackend) Init() error {
 			return err
 		}
 	}
-	cooked, _ := unix.IoctlGetTermios(b.inFd, tcgets)
+	if found, err := unix.IoctlGetTermios(b.inFd, tcgets); err == nil {
+		b.keep.open(b.inFd, b.outFd, found)
+	}
 	old, err := term.MakeRaw(b.inFd)
 	if err != nil {
+		b.keep.close()
 		b.closeRead()
 		b.closeTTY()
 		return err
 	}
 	b.oldTerm = old
+	b.keep.setMode()
 	rawTTY.Store(&ttyRestore{b.inFd, old})
-	b.console = openConsole(b.in, cooked)
+	b.console = openConsole(b.in, &b.keep)
 	return nil
 }
+
+// The guard: startGuard asks for one, guardModes tells it of the modes set and
+// onGuardLost names what hears of its end
+func (b *unixBackend) startGuard(command string) error { return b.keep.want(command) }
+func (b *unixBackend) guardModes(m modeSet)            { b.keep.noteModes(m) }
+func (b *unixBackend) onGuardLost(lost func(error))    { b.keep.lost = lost }
 
 // closeTTY closes the controlling terminal Init opened, if any
 func (b *unixBackend) closeTTY() {
@@ -139,15 +150,18 @@ func (b *unixBackend) suspend() error {
 	if b.oldTerm != nil {
 		term.Restore(b.inFd, b.oldTerm)
 	}
+	b.keep.arm(false)
 	cont := make(chan os.Signal, 1)
 	signal.Notify(cont, syscall.SIGCONT)
 	defer signal.Stop(cont)
 	if err = unix.Kill(0, unix.SIGTSTP); err == nil {
 		<-cont
 	}
+	b.keep.arm(true)
 	if _, rerr := term.MakeRaw(b.inFd); err == nil {
 		err = rerr
 	}
+	b.keep.setMode()
 	return err
 }
 
@@ -167,6 +181,7 @@ func (b *unixBackend) Fini() {
 			rawTTY.CompareAndSwap(r, nil)
 		}
 	}
+	b.keep.close()
 	b.closeRead()
 	b.closeTTY()
 }
@@ -249,9 +264,17 @@ func WindowSize(f *os.File) (w, h int, ok bool) {
 	return int(ws.Col), int(ws.Row), true
 }
 
+// Write waits for a terminal that takes no more yet, which it says by EAGAIN once
+// another program made the description it shares with this one non-blocking
 func (b *unixBackend) Write(p []byte) error {
-	_, err := b.out.Write(p)
-	return err
+	for {
+		n, err := b.out.Write(p)
+		if !errors.Is(err, unix.EAGAIN) {
+			return err
+		}
+		p = p[n:]
+		unix.Poll([]unix.PollFd{{Fd: int32(b.outFd), Events: unix.POLLOUT}}, -1)
+	}
 }
 
 // Read waits in Go's poller where the input has a file there, and else polls

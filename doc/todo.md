@@ -105,16 +105,6 @@ always. Closes with `build.rs` fetching the release archive of its version,
 checked against a SHA-256 the crate pins, and the release workflow publishing
 both crates with a `CARGO_REGISTRY_TOKEN` secret.
 
-## A console source for a library
-
-- Priority: P3
-- Affected files: `keyguard.go`, `capi/`
-
-A library runs no console guard, its binary being the program that loaded it, so
-a C program on a Linux VT or FreeBSD's vt(4) takes key releases from the protocol
-alone. Closes with a `console-guard` command, the root package and nothing else,
-in the release archives, and a call that names its path for the guard.
-
 ## liblxt has no termbench row
 
 - Priority: P3
@@ -306,6 +296,17 @@ would need slots made as frames bring runes, as the page's mask makes them.
 Closes with the review, then one set baked as a font file of its own and judged
 from `dump`, and slots on demand only if it stays.
 
+## No guard on macOS
+
+- Priority: P3
+- Affected files: `guard.go`, `console_none_unix.go`
+
+`Guard` fails on macOS and the other Unix systems but Linux and FreeBSD, none of which it
+was run on. Its code is POSIX but for the start: how a process gets a name of its own,
+what tells of a death ahead of the shell, and whether a terminal outlives the program that
+leads its session. Closes with those three answered on a Mac, and the tests of
+`guard_test.go` run there.
+
 ## Input waits in poll(2) on macOS
 
 - Priority: P3
@@ -426,31 +427,6 @@ color of its own for it. Closes with the cursor in white or black where the cell
 two colors are too near each other to tell, by one rule for the raster and the
 records.
 
-## A terminal that is gone is drawn to, and polled, for ever
-
-- Priority: P2
-- Affected files: `writer.go` (`drain`), `terminal.go` (`PollEvent`),
-  `input.go` (`sendEvent`), `capi/capi.go` (`lxtgo_poll`)
-
-A failed write is dropped and frames go on being rendered, with no event. After
-`Fini` a `PollEvent` returns `EventClosed` once and then blocks, where over a
-host every poll returns it, and `lxt_poll` with no limit blocks the same way; a
-full event queue drops `EventError` and `EventClosed` as it drops keys; `Fini`
-on a terminal that hung up still waits half a second for its answers. Closes
-with one `EventError` at the first failed write and no frame after it,
-`EventClosed` from every poll of a finished terminal, and no wait for answers
-once the input has ended.
-
-## A program's own panic restores nothing
-
-- Priority: P2
-- Affected files: `keyguard.go`
-
-A panic on a goroutine of the program's ends it with the tty raw and every mode
-set: on a pty, seven termios flags and eight screen modes left. Closes with the
-guard a console's keyboard has, which restores the termios when its program
-dies, offered for any terminal.
-
 ## liblxt's calls are not all safe from any thread
 
 - Priority: P2
@@ -462,19 +438,6 @@ recover catches. A SIGWINCH, SIGTERM or SIGHUP handler a host installs after
 `lxt_init` replaces Go's and is dropped at `lxt_fini`. Closes with the text kept
 until `lxt_free`, a flush that takes the count, and `lxt_resized` for a host
 that keeps the signal, each called from `testdata/pty.c`'s three threads.
-
-## The console guard starts on a variable alone, and nothing watches it
-
-- Priority: P3
-- Affected files: `keyguard.go` (`init`, `startGuard`), `console_freebsd.go`
-
-Any program that links the package runs as a guard, and exits 0, where
-`LIXENWRAITH_TERMINAL_GUARD=1` is set, and applies the keyboard mode and termios
-its descriptors 3 and 4 hand it. A guard that dies while armed leaves the
-keyboard raw with none to restore it; on FreeBSD it has its program's name, so a
-kill by name ends both. Closes with a guard that checks its own name and what 3
-and 4 are, a program that switches back when its guard ends, and a name of the
-guard's own on FreeBSD.
 
 ## The encoders send two pointer encodings
 

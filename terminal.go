@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -165,7 +166,9 @@ type Terminal interface {
 	// Sync has the next frame clear the screen and draw over it
 	Sync()
 
-	// PollEvent blocks until next input event
+	// PollEvent blocks until next input event. A terminal that is gone, its input
+	// ended or a write to it failed, is one EventError and then EventClosed at every
+	// poll, as a finished one is
 	PollEvent() Event
 
 	// PostEvent injects a synthetic event
@@ -275,6 +278,20 @@ type termImpl struct {
 	sigCh   chan os.Signal
 	closeCh chan struct{}
 
+	// The guard: the backend where it can have one, whether Guard asked, the modes
+	// it was told of and what an EventGuardLost says. Guarded by mu.
+	keep      guarded
+	guarding  bool
+	modes     modeSet
+	guardGone chan error
+
+	// The terminal's end: gone once a write failed, guarded by mu, and over closed as
+	// polls have nothing to wait for, failed holding what an EventError says of it
+	gone   bool
+	ended  sync.Once
+	over   chan struct{}
+	failed chan error
+
 	// Output reaches the terminal on writeLoop's goroutine, so a terminal that
 	// stops reading holds that goroutine rather than whoever draws. queued is what
 	// was rendered and not yet taken; a frame Flush is handed while a write is out,
@@ -349,8 +366,13 @@ func NewWithBackend(b Backend, c ColorMode) Terminal {
 }
 
 func newTerm(b Backend, c ColorMode) *termImpl {
+	keep, _ := b.(guarded)
 	return &termImpl{
 		backend:     b,
+		keep:        keep,
+		guardGone:   make(chan error, 1),
+		over:        make(chan struct{}),
+		failed:      make(chan error, 1),
 		output:      newOutputBuffer(c),
 		syntheticCh: make(chan Event, 16),
 		signals:     true,
@@ -365,6 +387,84 @@ func newTerm(b Backend, c ColorMode) *termImpl {
 	}
 }
 
+// Guard has a second process give t's terminal back when the program dies by any
+// means, a SIGKILL or its own panic among them: the termios as Init found it, the modes
+// off, the main screen, a panic's text on it. Asked before Init or after, it fails where
+// there can be none; one that ends first is an EventGuardLost, and may be asked for
+// again. command is the absolute path of another binary to run as the guard.
+func Guard(t Terminal, command ...string) error {
+	path := ""
+	if len(command) > 0 {
+		if path = command[0]; !filepath.IsAbs(path) {
+			return fmt.Errorf("terminal: a guard's command is an absolute path, not %q", path)
+		}
+	}
+	switch t := t.(type) {
+	case *termImpl:
+		return t.guard(path)
+	case *hostTerm:
+		return nil // the host goes with its program
+	}
+	if runtime.GOOS == "js" {
+		return nil
+	}
+	return errNoGuard
+}
+
+var errNoGuard = errors.New("terminal: no guard for this terminal")
+
+// guarded is a backend whose terminal a guard can give back: startGuard asks for one,
+// guardModes tells it of modes ahead of the terminal, and onGuardLost names what hears
+// of one that ended
+type guarded interface {
+	startGuard(command string) error
+	guardModes(m modeSet)
+	onGuardLost(lost func(why error))
+}
+
+// guard asks the backend for a guard
+func (t *termImpl) guard(command string) error {
+	if t.keep == nil {
+		return errNoGuard
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.finalized {
+		return errors.New("terminal: no guard once finished")
+	}
+	err := t.keep.startGuard(command)
+	t.guarding = t.guarding || err == nil
+	return err
+}
+
+// guards tells the guard, the first time each, of modes the terminal is about to be
+// given. No frame calls it. Caller MUST hold mu.
+func (t *termImpl) guards(m modeSet) {
+	if t.keep != nil && t.modes&m != m {
+		t.modes |= m
+		t.keep.guardModes(t.modes)
+	}
+}
+
+// guardLost tells the program that its guard ended first, once a console's keyboard,
+// which nothing would switch back were the program to die, is switched back
+func (t *termImpl) guardLost(why error) {
+	t.mu.Lock()
+	in, asked := t.input, t.guarding
+	t.mu.Unlock()
+	if in != nil && in.console != nil {
+		in.console.cooked()
+		in.unguarded.Store(true)
+		in.backend.Wake()
+	}
+	if asked {
+		select {
+		case t.guardGone <- why:
+		default:
+		}
+	}
+}
+
 // Init enters raw mode and sets up terminal
 func (t *termImpl) Init() error {
 	t.mu.Lock()
@@ -374,6 +474,9 @@ func (t *termImpl) Init() error {
 		return nil
 	}
 
+	if t.keep != nil {
+		t.keep.onGuardLost(t.guardLost)
+	}
 	if err := t.backend.Init(); err != nil {
 		return err
 	}
@@ -386,7 +489,7 @@ func (t *termImpl) Init() error {
 	t.input = newInputReader(t.backend)
 	t.input.sources = backendKeySources(t.backend)
 	t.input.write = t.keyWrite
-	t.input.status, t.input.trip = t.answer, t.trip
+	t.input.status, t.input.trip, t.input.lost = t.answer, t.trip, t.lose
 	if t.input.console = backendConsole(t.backend); t.input.console != nil {
 		t.input.keysRaw, t.input.keysCooked = t.keysRaw, t.keysCooked
 	}
@@ -478,6 +581,8 @@ func (t *termImpl) Suspend() error {
 	t.giveBackLocked()
 	t.idleLocked(finiDrainTimeout)
 	t.paceSettleLocked()
+	links := t.modes & modeLink // named still when the screen comes back
+	t.modes = 0                 // the backend has the guard undo none meanwhile
 	t.mu.Unlock()
 
 	err := s.suspend()
@@ -486,6 +591,7 @@ func (t *termImpl) Suspend() error {
 	defer t.mu.Unlock()
 	t.suspended = false
 	close(t.resumed)
+	t.guards(links)
 	o.buf = append(o.buf, csiAltScreenEnter...)
 	o.clearNext = true
 	o.buf = append(o.buf, csiAutoWrapOff...)
@@ -494,13 +600,16 @@ func (t *termImpl) Suspend() error {
 	}
 	t.shapedLocked()
 	if t.paste {
+		t.guards(modePaste)
 		o.buf = append(o.buf, csiPasteOn...)
 	}
 	if t.keyProto {
+		t.guards(modeKeys)
 		o.buf = append(o.buf, csiKeyPush...)
 		keyProtoPushed.Store(true)
 	}
 	if t.focus || t.protoFocus {
+		t.guards(modeFocus)
 		o.buf = append(o.buf, csiFocusOn...)
 	}
 	if w, h := t.backend.Size(); w != o.width || h != o.height {
@@ -599,6 +708,7 @@ func (t *termImpl) Fini() {
 	if t.input != nil {
 		t.input.stop()
 	}
+	t.ended.Do(func() { close(t.over) })
 	t.mu.Lock()
 
 	t.giveBackLocked()
@@ -642,7 +752,7 @@ func (t *termImpl) FlushExtras(cells []Cell, extras [][]Extra, width, height int
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	if !t.initialized || t.finalized {
+	if !t.initialized || t.finalized || t.gone {
 		return
 	}
 	// The frame the cursor's last calls were made ahead of takes them, held or not
@@ -689,7 +799,11 @@ func (t *termImpl) SetCluster(n rune, runes string) bool {
 func (t *termImpl) SetLink(n uint32, uri string) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return !t.finalized && t.output.setLink(n, uri)
+	if t.finalized || !t.output.setLink(n, uri) {
+		return false
+	}
+	t.guards(modeLink)
+	return true
 }
 
 // waitsLocked reports whether a frame flushed now waits, as one does while
@@ -855,7 +969,9 @@ func (t *termImpl) setCursor(set func(c *Cursor)) {
 	}
 	was := t.output.cursor
 	set(&t.output.cursor)
-	t.shapedLocked()
+	if t.output.cursor.Shape != was.Shape {
+		t.shapedLocked()
+	}
 	if t.output.cursor == was || !t.cursorDue.IsZero() || t.holding || t.suspended {
 		return
 	}
@@ -895,27 +1011,34 @@ func (t *termImpl) cursorLocked() {
 	}
 }
 
-// shapedLocked notes for EmergencyReset a shape the terminal is given or about to
-// be. Caller MUST hold mu.
+// shapedLocked notes for EmergencyReset and the guard a shape the terminal is given
+// or about to be. Caller MUST hold mu.
 func (t *termImpl) shapedLocked() {
-	if t.output.cursor.Shape != CursorDefault {
+	if t.output.cursor.Shape != CursorDefault && !t.suspended {
 		cursorShaped.Store(true)
+		t.guards(modeShape)
 	}
 }
 
 // titleMost bounds a title in bytes: a longer one is cut there, between characters
 const titleMost = 1024
 
-// titleText is title as text alone, cut to titleMost. A control character would
-// end the sequence that carries it and begin another of the title's own: each is
-// left out, and a byte that is no UTF-8, as an 8-bit control is, goes as U+FFFD.
-func titleText(title string) string {
-	title = strings.Map(func(r rune) rune {
-		if printable(r) {
+// textAlone is s without its control characters but those in keep, for a terminal to
+// show and none to obey: each is left out, and a byte that is no UTF-8, as an 8-bit
+// control is, goes as U+FFFD
+func textAlone(s, keep string) string {
+	return strings.Map(func(r rune) rune {
+		if printable(r) || strings.ContainsRune(keep, r) {
 			return r
 		}
 		return -1
-	}, title)
+	}, s)
+}
+
+// titleText is title as text alone, cut to titleMost. A control character would
+// end the sequence that carries it and begin another of the title's own.
+func titleText(title string) string {
+	title = textAlone(title, "")
 	if len(title) > titleMost {
 		n := titleMost
 		for !utf8.RuneStart(title[n]) {
@@ -952,6 +1075,7 @@ func (t *termImpl) SetTitle(title string) {
 // Caller MUST hold mu.
 func (t *termImpl) titleLocked() {
 	titlePushed.Store(true)
+	t.guards(modeTitle)
 	t.output.buf = appendTitle(append(t.output.buf, csiTitlePush...), t.title)
 }
 
@@ -1008,7 +1132,8 @@ func (t *termImpl) Sync() {
 	t.output.clearNext = true
 }
 
-// PollEvent blocks until next input event
+// PollEvent blocks until next input event, a synthetic one first. Once the terminal is
+// finished or gone it is what was queued, a gone one's failure, and EventClosed for good.
 func (t *termImpl) PollEvent() Event {
 	select {
 	case ev := <-t.syntheticCh:
@@ -1029,6 +1154,42 @@ func (t *termImpl) PollEvent() Event {
 		}
 	case <-t.closeCh:
 		return Event{Type: EventClosed}
+	case why := <-t.guardGone:
+		return Event{Type: EventGuardLost, Err: why}
+	case <-t.over:
+	}
+	select {
+	case ev := <-t.input.events():
+		return ev
+	default:
+	}
+	select {
+	case err := <-t.failed:
+		return Event{Type: EventError, Err: err}
+	default:
+		return Event{Type: EventClosed}
+	}
+}
+
+// lose notes that the terminal is gone, its input ended or a write to it failed: the
+// first of them is what the one EventError says. No answer comes any more, so no frame
+// waits for one, nor do Fini and Suspend.
+func (t *termImpl) lose(err error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.loseLocked(err)
+}
+
+// loseLocked is lose. Caller MUST hold mu.
+func (t *termImpl) loseLocked(err error) {
+	t.ended.Do(func() {
+		t.failed <- err
+		close(t.over)
+	})
+	t.pace = pace{}
+	select {
+	case t.answered <- struct{}{}:
+	default:
 	}
 }
 
@@ -1061,6 +1222,9 @@ func (t *termImpl) SetMouseMode(mode MouseMode) error {
 func (t *termImpl) setMouseModeLocked(mode MouseMode) {
 	oldMode := t.mouseMode
 	t.mouseMode = mode
+	if mode != MouseModeNone {
+		t.guards(modeMouse)
+	}
 
 	t.releaseLocked()
 	o := t.output
@@ -1132,6 +1296,7 @@ func (t *termImpl) SetPasteMode(on bool) error {
 	}
 	t.releaseLocked()
 	if on {
+		t.guards(modePaste)
 		t.output.buf = append(t.output.buf, csiPasteOn...)
 	} else {
 		t.output.buf = append(t.output.buf, csiPasteOff...)
@@ -1166,6 +1331,7 @@ func (t *termImpl) setFocusLocked(app, proto bool) {
 	t.focus, t.protoFocus = app, proto
 	switch now := app || proto; {
 	case now && !was:
+		t.guards(modeFocus)
 		t.output.buf = append(t.output.buf, csiFocusOn...)
 	case was && !now:
 		t.output.buf = append(t.output.buf, csiFocusOff...)
@@ -1188,6 +1354,9 @@ func (t *termImpl) keyWrite(seq []byte, pushed, focus bool) bool {
 		return false
 	}
 	t.releaseLocked()
+	if pushed {
+		t.guards(modeKeys)
+	}
 	t.output.buf = append(t.output.buf, seq...)
 	t.setFocusLocked(t.focus, focus)
 	t.sendLocked()
@@ -1355,6 +1524,49 @@ func (t *termImpl) SetKeyReport(report KeyReport, allow KeySource) error {
 	return nil
 }
 
+// modeSet is the modes a Terminal sets past those every one has (bitmask), for what
+// gives the terminal back without it: EmergencyReset and the guard
+type modeSet uint32
+
+const (
+	modeLink  modeSet = 1 << iota // a frame cut short may leave one open
+	modeMouse                     // any pointer report
+	modePaste
+	modeFocus
+	modeKeys  // the key protocol's flags, pushed
+	modeTitle // over the one the terminal keeps
+	modeShape // the cursor's
+)
+
+// modesOff is what turns each mode off, by its bit
+var modesOff = [...][]byte{
+	oscLinkEnd,
+	slices.Concat(csiMouseMotionOff, csiMouseDragOff, csiMouseClickOff, csiMouseSGROff),
+	csiPasteOff,
+	csiFocusOff,
+	csiKeyPop,
+	csiTitlePop,
+	appendCursorShape(nil, CursorDefault),
+}
+
+// appendModesOff appends what turns the modes in m off and shows the cursor. A frame
+// cut short would hold back what follows until the terminal times out, and could leave
+// a scroll margin set: both end first.
+func appendModesOff(b []byte, m modeSet) []byte {
+	b = append(append(b, csiSyncEnd...), csiMarginReset...)
+	for i, off := range modesOff {
+		if m&(1<<i) != 0 {
+			b = append(b, off...)
+		}
+	}
+	return append(b, csiCursorShow...)
+}
+
+// appendScreenOff appends what gives the main screen back
+func appendScreenOff(b []byte) []byte {
+	return append(append(append(b, csiAltScreenExit...), csiSGR0...), csiAutoWrapOn...)
+}
+
 // EmergencyReset restores the terminal where Fini cannot be called, as in a
 // panic's recovery: the screen and its modes, and the tty's mode as Init found
 // it. Given a redirected stdout, it writes to the controlling terminal instead.
@@ -1365,6 +1577,7 @@ func EmergencyReset(w io.Writer) {
 	}
 	// A console keyboard left raw types nothing a player can use
 	restoreConsoleKeys()
+	restoreStderr()
 
 	if f, ok := w.(*os.File); ok && !term.IsTerminal(int(f.Fd())) {
 		if tty := controllingTTY(); tty != nil {
@@ -1373,34 +1586,13 @@ func EmergencyReset(w io.Writer) {
 		}
 	}
 
-	// A frame the crash cut short would hold back what follows until the terminal
-	// times out, and could leave a scroll margin set
-	w.Write(csiSyncEnd)
-	w.Write(csiMarginReset)
-	if linked.Load() {
-		w.Write(oscLinkEnd)
+	m := modeMouse | modePaste | modeFocus
+	for mode, set := range map[modeSet]*atomic.Bool{modeLink: &linked, modeKeys: &keyProtoPushed, modeTitle: &titlePushed, modeShape: &cursorShaped} {
+		if set.Load() {
+			m |= mode
+		}
 	}
-
-	w.Write(csiMouseMotionOff)
-	w.Write(csiMouseDragOff)
-	w.Write(csiMouseClickOff)
-	w.Write(csiMouseSGROff)
-	w.Write(csiPasteOff)
-	w.Write(csiFocusOff)
-	if keyProtoPushed.Load() {
-		w.Write(csiKeyPop)
-	}
-	if titlePushed.Load() {
-		w.Write(csiTitlePop)
-	}
-	if cursorShaped.Load() {
-		w.Write(appendCursorShape(nil, CursorDefault))
-	}
-
-	w.Write(csiCursorShow)
-	w.Write(csiAltScreenExit)
-	w.Write(csiSGR0)
-	w.Write(csiAutoWrapOn)
+	w.Write(appendScreenOff(appendModesOff(nil, m)))
 
 	// Flush if it's a file
 	if f, ok := w.(*os.File); ok {
@@ -1409,6 +1601,7 @@ func EmergencyReset(w io.Writer) {
 
 	// The sequences restore no termios: the mode Init found, best-effort
 	resetTerminalMode()
+	disarmGuard()
 }
 
 // crashed is deferred by each goroutine of the package's own: it resets the
