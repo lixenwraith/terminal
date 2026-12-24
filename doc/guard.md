@@ -25,7 +25,12 @@ for one and what it costs. Linux and FreeBSD have it; elsewhere the ask fails.
   that line with the program.
 - On Linux a program's descriptors close with the last of its threads, its memory gone
   by then and its shell told next. So one thread of the program's holds the end of a
-  second line in a descriptor table of its own, which closes as that thread dies.
+  second line in a descriptor table of its own, which closes as that thread dies. That
+  table keeps the line and the two descriptors of Go's poller, its epoll and the eventfd
+  that wakes it: the scheduler writes to one, and may wait in the other, on any thread
+  it runs. They are told once, from `/proc`: 30 µs of a program's first guard, 0.7 ms
+  with a thousand descriptors open. Where they cannot be, the line stays in the table
+  the threads share.
 - The Go runtime prints a crash to it as well (`debug.SetCrashOutput`), so the first
   byte of a panic tells of the death while the rest is still printed. That line never
   blocks: no program waits for its guard, one stopped or dead included.
