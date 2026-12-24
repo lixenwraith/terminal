@@ -6,9 +6,11 @@ import (
 	"math"
 	"os"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -372,6 +374,10 @@ func closeOnFork(int) {}
 // with the last of them, its memory gone by then: too late for a guard to come before
 // the shell, which is told next. Where the system has none, that one keeps it.
 func holdEarly(fd int) (letGo func()) {
+	keep := append(slices.Clone(pollers()), fd)
+	if slices.Sort(keep); len(keep) == 1 {
+		return func() { unix.Close(fd) }
+	}
 	held, done := make(chan bool), make(chan struct{})
 	offMainThread(func() {
 		var all unix.Sigset_t
@@ -379,9 +385,13 @@ func holdEarly(fd int) (letGo func()) {
 			all.Val[i]-- // every signal
 		}
 		unix.PthreadSigmask(unix.SIG_BLOCK, &all, nil) // they are the other threads' to take
-		err := unix.CloseRange(uint(fd)+1, math.MaxUint32, unix.CLOSE_RANGE_UNSHARE)
-		if err == nil {
-			err = unix.CloseRange(0, uint(fd)-1, 0)
+		err := unix.CloseRange(uint(keep[len(keep)-1])+1, math.MaxUint32, unix.CLOSE_RANGE_UNSHARE)
+		from := uint(0)
+		for _, n := range keep {
+			if err == nil && uint(n) > from {
+				err = unix.CloseRange(from, uint(n)-1, 0)
+			}
+			from = uint(n) + 1
 		}
 		if held <- err == nil; err == nil {
 			<-done
@@ -392,6 +402,63 @@ func holdEarly(fd int) (letGo func()) {
 		return func() { close(done) }
 	}
 	return func() { unix.Close(fd) }
+}
+
+// pollers is the descriptors that table keeps beside its line: the epoll Go's scheduler
+// may wait in and the eventfd it wakes that by, by number, on whichever thread it runs.
+// The epoll is the one a pipe of Go's own is in, the eventfd the one in it too; they are
+// Go's for as long as the program runs. Told once, nil where they cannot be.
+var pollers = sync.OnceValue(func() (fds []int) {
+	time.AfterFunc(time.Hour, func() {}).Stop() // the first timer makes the poller
+	r, w, err := os.Pipe()
+	if err != nil {
+		return nil
+	}
+	defer r.Close()
+	defer w.Close()
+	entries, _ := os.ReadDir("/proc/self/fd")
+	for _, e := range entries {
+		n, _ := strconv.Atoi(e.Name())
+		if !untyped(n) || kind(n) != "anon_inode:[eventpoll]" {
+			continue
+		}
+		info, _ := os.ReadFile("/proc/self/fdinfo/" + e.Name())
+		var in []int // what it watches: "tfd: 7 events: 19 data: ..." a line each
+		for line := range strings.Lines(string(info)) {
+			if f := strings.Fields(line); len(f) > 1 && f[0] == "tfd:" {
+				t, _ := strconv.Atoi(f[1])
+				in = append(in, t)
+			}
+		}
+		if conn, err := r.SyscallConn(); err != nil || conn.Control(func(fd uintptr) {
+			if !slices.Contains(in, int(fd)) {
+				in = nil
+			}
+		}) != nil {
+			continue
+		}
+		for _, t := range in {
+			if untyped(t) && kind(t) == "anon_inode:[eventfd]" {
+				fds = append(fds, t)
+			}
+		}
+		if len(fds) == 1 { // more are the program's too, which may close one
+			return append(fds, n)
+		}
+	}
+	return nil
+})
+
+// kind is what /proc names the file fd is open on
+func kind(fd int) string {
+	link, _ := os.Readlink("/proc/self/fd/" + strconv.Itoa(fd))
+	return link
+}
+
+// untyped is whether fd is open on a file of no type, as an eventfd and an epoll are
+func untyped(fd int) bool {
+	var st unix.Stat_t
+	return unix.Fstat(fd, &st) == nil && st.Mode&unix.S_IFMT == 0
 }
 
 // offMainThread runs f on a thread that ends with it, and never the main one, whose

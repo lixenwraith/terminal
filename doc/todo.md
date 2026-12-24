@@ -307,6 +307,37 @@ what tells of a death ahead of the shell, and whether a terminal outlives the pr
 leads its session. Closes with those three answered on a Mac, and the tests of
 `guard_test.go` run there.
 
+## A guard lost on FreeBSD is not started again once the program's file is replaced
+
+- Priority: P2
+- Affected files: `console_freebsd.go` (`runOwnBinary`)
+
+`os.Executable` fails there once another file has the binary's name, as after an
+upgrade under a running program, and the guard is that binary run again: the first
+starts, and one asked for after an `EventGuardLost` does not. Closes with the link
+the first guard ran from, or its copy, kept for the next.
+
+## An answer on its way as `Fini` ends is typed into the shell
+
+- Priority: P2
+- Affected files: `terminal.go` (`Fini`), `input.go`
+
+`Fini` settles the answers frames wait on and no other. A program that ends within
+milliseconds of `Init` leaves an answer to what `Init` asked on its way, and its
+shell reads it at the prompt (`^[[?1;2;4c` under tmux): after 579 of 7,500 ends of
+a client refused at once. Closes with `Fini` waiting, within the link's round trip,
+for each answer still asked for.
+
+## A program cannot tell no guard here from a guard that failed
+
+- Priority: P3
+- Affected files: `terminal.go` (`Guard`), `input.go` (`Event`)
+
+`Guard`'s error where a system has none is not exported, so a program that tells its
+user of a guard that did not start has to go by `runtime.GOOS`; and `EventClosed`
+does not say whether a hang-up, a termination or the input's end came. Closes with
+an error to compare with, and the signal in the event.
+
 ## Input waits in poll(2) on macOS
 
 - Priority: P3

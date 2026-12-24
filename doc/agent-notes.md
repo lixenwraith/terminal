@@ -779,6 +779,17 @@ techniques, a bullet each. Delete a note the code has since made impossible.
 - The keyboard of a real console is tried by hand: `/dev/tty8` in a container whose kernel
   has `CONFIG_VT`, and a `/dev/ttyvN` no `getty` has on FreeBSD, as the program's
   controlling terminal, killed as it leads its session and under a shell.
+- A thread with a descriptor table of its own is still one the scheduler runs on. As its
+  goroutine parks or ends it hands its P on, which wakes the poller by a write to its
+  eventfd, by number (`netpollBreak`), and a collection it starts polls (`netpoll`): with
+  either closed there the runtime throws, to a stderr closed there too, so status 2 and not
+  a word. `strace -f -e trace=write` shows the write that failed; a loop of `holdEarly`
+  with timers due died in one cycle of some 500.
+- Go's epoll is told from a program's own by a pipe of `os.Pipe`, which Go puts in it:
+  `/proc/self/fdinfo` lists what an epoll watches, a `tfd:` line each. Each descriptor is
+  looked at behind an `fstat`, a file of no type being one of few: a `readlink` of each of
+  a thousand took 4.6 ms. The holder's goroutine may allocate as it parks, so a
+  collection can start on its thread: with the epoll closed there too, that ended it.
 
 ## fx
 
