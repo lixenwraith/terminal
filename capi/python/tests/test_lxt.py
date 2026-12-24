@@ -1,11 +1,12 @@
 """The package without a terminal, as every system can run it: the cell's layout,
-text and fill, the failure of init and the queue. session.py beside this file is
-its session on a pseudo-terminal, which capi/testdata/host.py plays."""
+text and fill, the failure of init, the queue and a program's end. session.py beside
+this file is its session on a pseudo-terminal, which capi/testdata/host.py plays."""
 
 import asyncio
 import subprocess
 import sys
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 
 import liblxt as lxt
 
@@ -56,6 +57,14 @@ class Package(unittest.TestCase):
         alone = {"creationflags": subprocess.DETACHED_PROCESS} if sys.platform == "win32" else {"start_new_session": True}
         run = subprocess.run([sys.executable, "-c", code], stdin=subprocess.DEVNULL, capture_output=True, text=True, **alone)
         self.assertRegex(run.stdout, r"reason: \S", run.stderr)
+
+    def test_a_program_that_loaded_the_library_ends_with_status_0(self):
+        # The import alone, several at once: Python ends, and frees it, as Go's threads start
+        def start(_):
+            return subprocess.run([sys.executable, "-c", "import liblxt"]).returncode
+
+        with ThreadPoolExecutor(8) as pool:
+            self.assertEqual(list(pool.map(start, range(50))), [0] * 50)
 
     def test_a_wake_ends_a_poll_and_a_closed_terminal_is_no_argument(self):
         t = lxt.Terminal()

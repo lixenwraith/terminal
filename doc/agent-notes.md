@@ -203,9 +203,18 @@ techniques, a bullet each. Delete a note the code has since made impossible.
 - A paced flush's mean moves with a few slow wakes: the benchmarks take the
   median of 300. From C it costs what it costs a runtime, so the boundary and
   the pacing, not an FFI, are what a frame pays over Go's own.
-- This session's machine downloads no Playwright browser, and its Wine 9.0
-  aborts in `wineboot` (`free(): invalid pointer`): the page run by its own
-  script is tested under Node against a Proxy canvas, and Windows by CI alone.
+- This session's machine downloads no Playwright browser: the page run by its own
+  script is tested under Node against a Proxy canvas.
+- Go links `nodelete` on ELF alone. dyld unmaps a Go library at its last `dlclose` and
+  nothing dies at once, its threads asleep: `load.c` told it by a terminal the second load
+  did not know. An archive in another ELF library stays only where that is linked so.
+- A library freed under Go's threads crashes most as the runtime starts, which `lxt_abi`,
+  C alone, does not wait for. Under Wine, with no pin, Python's `import liblxt` crashed 20
+  starts in 100 eight at once, 3 in 50 one by one, and after a call into Go 1 in 50.
+- Under Wine a Windows parent reads status 0 from a child a signal ended, as such a crash
+  does: it is counted from Linux, by the status `wine` ends with. Windows' Python runs
+  there from python.org's embeddable zip, its `._pth` naming a directory that holds cffi,
+  pycparser and `liblxt`, each standard handle a pipe or `/dev/null`: a file ends it with 1.
 
 ## The font bake
 
@@ -604,6 +613,9 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   `render-eval/cursorout.py` nests alterm and counts them. A frame that changed no cell
   is its cursor's move with no update around it, and ends with the pace's status request
   as any frame does; a move with no request behind it is a call's.
+- A test never orders a cursor call against its frame's cells: one over `cursorWait` ahead
+  goes alone, first. A binding's first calls take that long, 0.8 to 1.9 ms from Python's
+  to its `flush` on a fast machine. A slow CI is played by a 2 ms sleep before the flush.
 - xterm answers DECRQSS (`ESC P $ q SP q ESC \`) with its cursor's shape, and
   `CSI 21 t` with its title once run with `-xrm 'XTerm*allowWindowOps: true'`. tmux
   3.4 answers neither: `display -p '#{pane_title}'` reads its title.

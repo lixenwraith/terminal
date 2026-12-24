@@ -16,6 +16,25 @@ __attribute__((constructor)) static void watch_fork(void) { pthread_atfork(NULL,
 #define FORKED 0
 #endif
 
+// Go's threads run from the load until the process ends, on code a free would unmap, so
+// the module that holds it stays: the library, or the one an archive is linked into. An
+// ELF library stays as Go links it, nodelete
+#ifdef _WIN32
+#include <windows.h>
+__attribute__((constructor)) static void stay(void) {
+	HMODULE self;
+	GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (LPCWSTR)stay, &self);
+}
+#elif defined(__APPLE__)
+#include <dlfcn.h>
+__attribute__((constructor)) static void stay(void) {
+	Dl_info self;
+	// local, or a library its host loaded so would open to every other
+	if (dladdr((void *)stay, &self))
+		dlopen(self.dli_fname, RTLD_LAZY | RTLD_LOCAL | RTLD_NOLOAD | RTLD_NODELETE);
+}
+#endif
+
 #define CHECK(t)                \
 	do {                        \
 		if (FORKED)             \
