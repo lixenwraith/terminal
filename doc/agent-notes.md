@@ -205,6 +205,9 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   the pacing, not an FFI, are what a frame pays over Go's own.
 - This session's machine downloads no Playwright browser: the page run by its own
   script is tested under Node against a Proxy canvas.
+- Go links `nodelete` on ELF alone. dyld unmaps a Go library at its last `dlclose` and
+  nothing dies at once, its threads asleep: `load.c` told it by a terminal the second load
+  did not know. An archive in another ELF library stays only where that is linked so.
 - A library freed under Go's threads crashes most as the runtime starts, which `lxt_abi`,
   C alone, does not wait for. Under Wine, with no pin, Python's `import liblxt` crashed 20
   starts in 100 eight at once, 3 in 50 one by one, and after a call into Go 1 in 50.
