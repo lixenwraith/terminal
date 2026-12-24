@@ -3,9 +3,10 @@
 //! allocation, and keys, the mouse and resizes as events. Its capi/README.md
 //! states the contract: a forked child's calls fail, and an initialized Terminal
 //! takes SIGWINCH (`on_resize`) and, until `set_signals(false)`, SIGTERM and SIGHUP.
-use std::ffi::{c_int, c_void, CStr};
+use std::ffi::{c_int, c_void, CStr, CString};
 use std::fmt;
 use std::ops::{BitAnd, BitOr, BitOrAssign};
+use std::path::Path;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -176,6 +177,9 @@ pub enum Event {
     },
     /// The pointer left the window; a terminal says no such thing
     MouseLeave,
+    /// The guard ended first, and why: nothing gives the terminal back if the program
+    /// dies now
+    GuardLost(String),
     Error(String),
     Closed,
 }
@@ -229,6 +233,7 @@ impl Event {
                 source: KeySource(e.source),
             },
             sys::LXT_EVENT_MOUSE_LEAVE => Event::MouseLeave,
+            sys::LXT_EVENT_GUARD_LOST => Event::GuardLost(text()),
             sys::LXT_EVENT_ERROR => Event::Error(text()),
             _ => Event::Closed,
         }
@@ -330,7 +335,8 @@ impl Terminal {
         self.check(unsafe { sys::lxt_init(self.raw()) })
     }
 
-    /// Restores the terminal; a poll waiting returns `Event::Closed`
+    /// Restores the terminal; a poll waiting returns `Event::Closed`, as every later
+    /// one does
     pub fn fini(&self) -> Result<()> {
         self.check(unsafe { sys::lxt_fini(self.raw()) })
     }
@@ -539,6 +545,18 @@ impl Terminal {
     /// Gives the screen back as Ctrl+Z does, until the shell continues the process
     pub fn suspend(&self) -> Result<()> {
         self.check(unsafe { sys::lxt_suspend(self.raw()) })
+    }
+
+    /// Has a second process give the terminal back when the program dies by any means:
+    /// a release's `lxt-guard`, at `path`, an absolute one. Before `init` or after, on
+    /// Linux and FreeBSD; one that ends first is an `Event::GuardLost`
+    pub fn guard(&self, path: impl AsRef<Path>) -> Result<()> {
+        let path = path
+            .as_ref()
+            .to_str()
+            .and_then(|p| CString::new(p).ok())
+            .ok_or_else(|| invalid("lxt: the guard's path is no text"))?;
+        self.check(unsafe { sys::lxt_guard(self.raw(), path.as_ptr()) })
     }
 }
 

@@ -374,6 +374,19 @@ static napi_value js_setTitle(napi_env env, napi_callback_info info) {
 	return number(env, rc);
 }
 
+// guard(h, path)
+static napi_value js_guard(napi_env env, napi_callback_info info) {
+	napi_value argv[MOST_ARGS];
+	term *h;
+	char small[256], *s;
+	size_t len = 0;
+	if (!args(env, info, 2, argv) || !(h = handle(env, argv[0])) || !(s = string(env, argv[1], small, sizeof small, &len)))
+		return NULL;
+	int rc = lxt_guard(h->t, s);
+	let(s, small);
+	return number(env, rc);
+}
+
 // copy(h, selection, text)
 static napi_value js_copy(napi_env env, napi_callback_info info) {
 	napi_value argv[MOST_ARGS];
@@ -459,6 +472,7 @@ NAPI_MODULE_INIT() {
 		EXPORT(setCursorShape), EXPORT(setTitle), EXPORT(copy), EXPORT(bell), EXPORT(blockedNs), EXPORT(take),
 		EXPORT(watch), EXPORT(unwatch), EXPORT(wake), EXPORT(setMouse),
 		EXPORT(setPaste), EXPORT(setFocus), EXPORT(setSignals), EXPORT(setKeyReport), EXPORT(suspend),
+		EXPORT(guard),
 		EXPORT(cellRune), EXPORT(emergencyReset), EXPORT(text), EXPORT(fill), EXPORT(flushExtras),
 		EXPORT(setCluster), EXPORT(setLink),
 	};

@@ -55,6 +55,14 @@ if [ "$GOOS" != android ]; then # Go builds no C archive for Android
 	cp "$build/liblxt.a" "$stage/lib/"
 fi
 
+# The command lxt_guard names, where a terminal can have a guard
+case $target in
+linux-* | freebsd-*)
+	mkdir -p "$stage/bin"
+	CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o "$stage/bin/lxt-guard" ./guard
+	;;
+esac
+
 # An MSVC program links lxt.dll through lxt.lib, which only names the exports
 case $target in
 windows-*)

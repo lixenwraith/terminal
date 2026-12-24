@@ -62,6 +62,7 @@ int main(void) {
 	EXPECT(lxt_wake(t) == LXT_OK && lxt_poll(t, ev, 4, -1) == 0); // a wake ends a poll that would wait forever
 	EXPECT(lxt_ready(t) >= 0);
 	EXPECT(lxt_on_resize(t, NULL, NULL) == LXT_OK);
+	EXPECT(lxt_guard(t, NULL) == LXT_EINVAL && lxt_guard(t, "lxt-guard") == LXT_EFAIL && strstr(lxt_error(t), "absolute"));
 
 	// Text and fill draw in the caller's cells, cut to the region, with no terminal
 	lxt_cell grid[4 * 2] = {{0}};
@@ -89,6 +90,7 @@ int main(void) {
 #endif
 
 	EXPECT(lxt_fini(t) == LXT_OK && lxt_fini(t) == LXT_OK && lxt_init(t) == LXT_EFAIL);
+	EXPECT(lxt_poll(t, ev, 4, -1) == 1 && ev[0].type == LXT_EVENT_CLOSED && lxt_poll(t, ev, 4, -1) == 1); // from then on
 	lxt_free(t);
 	EXPECT(lxt_init(t) == LXT_EINVAL); // a freed handle names nothing
 

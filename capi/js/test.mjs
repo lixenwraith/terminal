@@ -71,6 +71,7 @@ const tests = {
         f.setExtra(1, 1, 0xfffffffe, 0x010203, lxt.UNDER_RGB);
         assert.deepEqual([...f.extras.subarray(4, 8), ...f.extras.subarray(24)], [196, 0, 196, 2, 0xfe, 0xff, 0xff, 0xff, 1, 2, 3, 1]);
         t.flush(f);
+        assert.throws(() => t.guard('lxt-guard'), /absolute/);
         const waiting = t.poll();
         const soon = new Promise(resolve => setTimeout(resolve, 50, 'waiting'));
         assert.equal(await Promise.race([waiting, soon]), 'waiting');

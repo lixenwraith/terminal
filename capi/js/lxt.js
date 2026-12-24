@@ -16,7 +16,7 @@ export function located(env, file) {
 }
 
 // decode is the event at offset at of view, as lxt_event lays one out: text a
-// paste's, an error's or a key in full's bytes
+// paste's, an error's, a guard lost's or a key in full's bytes
 export function decode(view, at, text) {
     return {
         type: view.getUint8(at + E.type), mods: view.getUint8(at + E.mods), action: view.getUint8(at + E.action),
@@ -132,7 +132,8 @@ export function api(load) {
             return this;
         }
 
-        // fini restores the terminal; a poll waiting resolves with EVENT_CLOSED
+        // fini restores the terminal; a poll waiting resolves with EVENT_CLOSED, as
+        // every later one does
         fini() {
             initialized.delete(this);
             check(lib().fini(this.#h), this.#h);
@@ -220,6 +221,11 @@ export function api(load) {
 
         // suspend gives the screen back as Ctrl+Z does, until the shell continues the process
         suspend() { check(lib().suspend(this.#h), this.#h); }
+
+        // guard has a second process give the terminal back when the program dies by any
+        // means: a release archive's bin/lxt-guard, at path, an absolute one. Before init
+        // or after, on Linux and FreeBSD; one that ends first is an EVENT_GUARD_LOST
+        guard(path) { check(lib().guard(this.#h, path), this.#h); }
     }
 
     return {
