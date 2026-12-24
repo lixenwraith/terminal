@@ -172,8 +172,8 @@ class Region:
 
 
 class Event:
-    """An event as lxt_event holds one; text is a paste's, an error's or a key in
-    full's bytes, and a resize's size is x by y."""
+    """An event as lxt_event holds one; text is a paste's, an error's, a guard lost's
+    or a key in full's bytes, and a resize's size is x by y."""
 
     __slots__ = ("type", "mods", "action", "flags", "key", "mouse_button", "mouse_action", "rune", "shifted", "base",
                  "x", "y", "report", "source", "text")
@@ -358,3 +358,9 @@ class Terminal:
     def suspend(self):
         """Gives the screen back as Ctrl+Z does, until the shell continues the process."""
         _check(lib.lxt_suspend(self._h), self._h)
+
+    def guard(self, path):
+        """Has a second process give the terminal back when the program dies by any means:
+        a release archive's bin/lxt-guard, at path, an absolute one. Before init or after,
+        on Linux and FreeBSD; one that ends first is an EVENT_GUARD_LOST."""
+        _check(lib.lxt_guard(self._h, os.fsencode(path)), self._h)

@@ -2066,6 +2066,81 @@ func TestFiniLeavesAStoppedTerminal(t *testing.T) {
 	}
 }
 
+// failingBackend is a terminal whose writes fail once it is gone
+type failingBackend struct {
+	fakeBackend
+	gone   atomic.Bool
+	writes atomic.Int32 // since
+}
+
+func (b *failingBackend) Write(p []byte) error {
+	if b.gone.Load() {
+		b.writes.Add(1)
+		return errors.New("gone")
+	}
+	return b.fakeBackend.Write(p)
+}
+
+// The first write to fail is one EventError and the last: no frame is written after it,
+// and every poll behind what was queued is EventClosed, a full queue losing neither
+func TestAFailedWriteIsTheLast(t *testing.T) {
+	b := &failingBackend{}
+	term := newTerm(b, ColorModeTrueColor)
+	if err := term.Init(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "Init's output", func() bool { return b.written() != "" && !term.Waits() })
+	for range cap(term.input.eventCh) + 1 {
+		term.input.sendEvent(Event{Type: EventKey, Key: KeyRune, Rune: 'k'})
+	}
+	b.gone.Store(true)
+	for i, r := range "αβγ" {
+		term.Flush([]Cell{{Rune: r}}, 1, 1)
+		waitFor(t, "the failure", func() bool { return b.writes.Load() > 0 && !term.Waits() })
+		if i == 0 {
+			term.SetMouseMode(MouseModeClick)
+		}
+	}
+	var got []EventType
+	for range cap(term.input.eventCh) + 4 {
+		got = append(got, term.PollEvent().Type)
+	}
+	end := []EventType{EventKey, EventError, EventClosed, EventClosed, EventClosed}
+	if tail := got[len(got)-len(end):]; !slices.Equal(tail, end) || b.writes.Load() != 1 {
+		t.Fatalf("%d writes on a gone terminal, polled %v last; want 1 and %v", b.writes.Load(), tail, end)
+	}
+	start := time.Now()
+	if term.Fini(); time.Since(start) > time.Second || b.writes.Load() != 1 {
+		t.Fatalf("Fini took %v and wrote %d times", time.Since(start), b.writes.Load()-1)
+	}
+}
+
+// Every poll of a finished terminal is EventClosed, one that waited as it was finished
+// first
+func TestEveryPollOfAFinishedTerminalIsClosed(t *testing.T) {
+	term := newTerm(&fakeBackend{}, ColorModeTrueColor)
+	if err := term.Init(); err != nil {
+		t.Fatal(err)
+	}
+	waited := make(chan Event)
+	go func() { waited <- term.PollEvent() }()
+	time.Sleep(10 * time.Millisecond)
+	term.Fini()
+	polls := []Event{<-waited}
+	for range 3 {
+		polls = append(polls, term.PollEvent())
+	}
+	for i, ev := range polls {
+		if ev.Type != EventClosed {
+			t.Errorf("poll %d is %+v", i, ev)
+		}
+	}
+	term.PostEvent(Event{Type: EventKey, Key: KeyEnter})
+	if ev := term.PollEvent(); ev.Key != KeyEnter {
+		t.Errorf("an event posted after Fini came as %+v", ev)
+	}
+}
+
 // stopBackend is a console whose process stops for a millisecond at each
 // suspend; it notes a write while stopped and a keyboard raw at either end of
 // a stop, and its Fini, which takes a while, says when it starts and ends

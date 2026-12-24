@@ -94,6 +94,19 @@ fn a_shape_or_selection_the_library_lacks_is_refused() {
 }
 
 #[test]
+fn a_guard_is_an_absolute_path_and_a_finished_terminal_closed_at_every_poll() {
+    let t = Terminal::new(None).unwrap();
+    let refused = t.guard("lxt-guard").unwrap_err();
+    assert!(refused.message.contains("absolute"), "{refused}");
+    t.fini().unwrap();
+    for _ in 0..2 {
+        let mut events = Vec::new();
+        t.poll(&mut events, None).unwrap();
+        assert_eq!(events, [Event::Closed]);
+    }
+}
+
+#[test]
 fn a_wake_ends_a_poll_and_one_poll_runs_at_a_time() {
     let t = Arc::new(Terminal::new(None).unwrap());
     let mut events = Vec::new();

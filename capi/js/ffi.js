@@ -76,6 +76,7 @@ export function adapter(lib, of) {
         setSignals: (h, on) => lib.lxt_set_signals(h, on),
         setKeyReport: (h, report, allow) => lib.lxt_set_key_report(h, report, allow),
         suspend: h => lib.lxt_suspend(h),
+        guard: (h, path) => lib.lxt_guard(h, utf8(path + '\0')[0]),
         cellRune: r => lib.lxt_cell_rune(r),
         emergencyReset: () => lib.lxt_emergency_reset(),
         text: (region, x, y, s, fg, bg, attrs) => lib.lxt_text(native(region), x, y, ...utf8(s), fg, bg, attrs),

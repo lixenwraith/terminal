@@ -457,6 +457,10 @@ techniques, a bullet each. Delete a note the code has since made impossible.
 
 ## termbench
 
+- Where the linker puts a build's functions moves a row by up to 5 %, on every scene at
+  once: `go build -ldflags=-randlayout=N` for five values of N, of each build, compared
+  as groups, tells that from a cost. A change of two tests a frame read 1.4 % slower in
+  one layout and 0.3 % faster over five.
 - termbench's backend answers no probe, so its rows encode without REP: a REP
   row is a termbench built with the overlay `render-eval/repon.sh` prints, under
   a `go.work` naming the checkout.
@@ -739,6 +743,30 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   run the program in it under Xvfb, shrink it with `xdotool windowsize --sync`
   and take it with `import -window`. Alacritty, xterm and tmux all keep the
   cursor's row as rows go, so a cursor left low scrolls the screen up.
+
+## The guard
+
+- How a program's end looks to a shell is measured under the shell itself, bash, zsh and
+  fish interactive on a pty, by the `stty -g` a command of theirs prints after each death,
+  several shells at once so that they contend. A harness that filters its output hides
+  the runs that failed: print a row for every run asked for, and count the rows.
+- A lost race is read from the kernel's trace: `sched_waking`, `sched_switch`,
+  `sched_process_exit` and the `ioctl` and `write` syscalls' events, `tracing_on` set to 0
+  by the harness as it finds a shell raw. FreeBSD's is `ktrace -i -t cs`, `kdump -T`.
+- What a Go process does right after a long wait is slow: `exitsyscall` wakes `sysmon`,
+  which finds a goroutine on an old tick and preempts it, and one locked to its thread, as
+  in an `init`, takes a turn through two other threads, 200 µs. A system call that waits
+  for nothing goes by `RawSyscall` there.
+- `runtime` writes a crash word by word, 64 writes for a small panic and 50,000 for a
+  SIGQUIT over 500 goroutines, each to stderr and then to the crash output: anything that
+  may wait at one waits at each.
+- FreeBSD ends a record on a `SOCK_SEQPACKET` socket by `MSG_EOR` alone, fails `fstat` on a
+  terminal it revoked, and drops with `TIOCFLUSH` what a pty's far end has not read, where
+  Linux has handed most of it over. A shell written in Go starts its children with SIGTSTP
+  ignored there, unless it takes the signal itself.
+- The keyboard of a real console is tried by hand: `/dev/tty8` in a container whose kernel
+  has `CONFIG_VT`, and a `/dev/ttyvN` no `getty` has on FreeBSD, as the program's
+  controlling terminal, killed as it leads its session and under a shell.
 
 ## fx
 

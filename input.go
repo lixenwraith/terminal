@@ -15,11 +15,12 @@ const (
 	EventResize
 	EventPaste      // Bracketed paste, Text holds it
 	EventMouse      // SGR mouse reporting
-	EventError      // Read error
+	EventError      // The terminal is gone, Err why: once, then EventClosed at every poll
 	EventClosed     // Input closed
 	EventFocus      // The screen gained or lost focus, after SetFocusMode asked
 	EventKeyReport  // What a SetKeyReport ask came to: Report through Source
 	EventMouseLeave // The pointer left the window, while MouseModeMotion asks for every motion
+	EventGuardLost  // The guard ended first, Err why: nothing gives the terminal back if the program dies now
 )
 
 // Event represents a terminal input event. A key in full (KeyReportFull) is
@@ -36,7 +37,7 @@ type Event struct {
 	Shifted   rune      // For a key in full: what it types with Shift, while Shift is held, where the source says
 	Width     int       // For EventResize
 	Height    int       // For EventResize
-	Err       error     // For EventError
+	Err       error     // For EventError and EventGuardLost
 	Text      string    // For EventPaste: the pasted bytes as sent, controls included; for a key in full, what it types
 	Focused   bool      // For EventFocus: whether the terminal now has focus
 	Report    KeyReport // For EventKeyReport: what the terminal now reports of each key; KeyReportFull on a key in full
@@ -105,6 +106,11 @@ type inputReader struct {
 	console    keyConsole
 	keysRaw    func() (ok, again bool)
 	keysCooked func()
+
+	// Whether the guard ended, which a console's keyboard is not raw without, and
+	// what hears why the input did, nil for nothing
+	unguarded atomic.Bool
+	lost      func(err error)
 
 	// Key reporting, the reader's own: the ask it works toward and whether it
 	// is still to be answered, what the terminal reports of each key and the
@@ -192,11 +198,14 @@ func (r *inputReader) readLoop() {
 	defer crashed(r.backend)
 
 	for {
+		if r.unguarded.Swap(false) && r.source == KeySourceConsole {
+			r.consoleHas, r.answer = -2, true // until the next ask, which starts a guard
+			r.leave()
+		}
 		r.serviceKeys()
 		select {
 		case <-r.stopCh:
 			r.end()
-			r.sendEvent(Event{Type: EventClosed})
 			return
 		default:
 		}
@@ -204,7 +213,9 @@ func (r *inputReader) readLoop() {
 		data, err := r.backend.Read(r.wait())
 		if err != nil {
 			r.end()
-			r.sendEvent(Event{Type: EventError, Err: err})
+			if r.lost != nil {
+				r.lost(err)
+			}
 			return
 		}
 

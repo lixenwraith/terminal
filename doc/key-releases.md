@@ -40,26 +40,23 @@ Never over ssh, where the keyboard is the far terminal's.
 
 ### The guard
 
-Before the first switch the package runs the program's binary again as
-`console-guard`, which switches the keyboard back, restores the tty and shows
-the cursor if the program dies where nothing of its own runs: `kill -9`, the
-OOM killer, a Go fatal error.
+A keyboard is raw under [the guard](guard.md) alone, which switches it back if the
+program dies where nothing of its own runs. The first switch starts one where the program
+asked for none, and waits until it says it is ready.
 
 - A program leading its console's session (on Linux, run with `exec` from the
   login shell or by an autologin) takes the console with it as it dies; the
   guard then opens it again to restore it.
-- The package's `init` turns the guard's run aside before `main`; the `init`s
-  of packages initialized before it run in the guard too, so keep side effects
-  out of them.
+- A guard that ends first has the program switch the keyboard back itself: an
+  `EventKeyReport` says that presses are reported, and the next ask starts another.
 - Built into a C shared library or archive (`-buildmode=c-shared`,
   `c-archive`), the binary is the program that loaded it, which run again would
-  start that program: the package runs no guard there and never takes the
-  console source, and releases come from the next source the program allows.
-- On FreeBSD the guard goes by the program's name, so `pkill -9` by that name
-  ends it too: kill the program by its PID.
-- Should the guard be killed as well, switch the keyboard back from elsewhere:
-  on Linux `sudo kbd_mode -u -C /dev/ttyN`; FreeBSD has no command for it, so
-  build one:
+  start that program: without a command for its guard (`Guard`, `lxt_guard`) the
+  console source is never taken, and releases come from the next source the
+  program allows.
+- Should the guard be killed together with its program, switch the keyboard back
+  from elsewhere: on Linux `sudo kbd_mode -u -C /dev/ttyN`; FreeBSD has no
+  command for it, so build one:
 
 ```sh
 printf '#include <sys/ioctl.h>\n#include <sys/kbio.h>\nint main(void) { return ioctl(0, KDSKBMODE, K_XLATE); }\n' |

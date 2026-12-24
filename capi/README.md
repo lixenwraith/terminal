@@ -11,8 +11,9 @@ lxt-play, one program in C, C++, Rust and Go to play the bindings side by side.
 
 A release carries `lxt-VERSION-TARGET.tar.gz` (`.zip` on Windows) and
 `SHA256SUMS`: `include/` holds the headers, `lib/` the shared library and the
-static archive, and `LICENSES/` what they carry, Go's runtime among it. The
-targets, by how far CI takes each:
+static archive, `bin/` the [guard's](#the-contract) command on Linux and FreeBSD, and
+`LICENSES/` what they carry, Go's runtime among it. The targets, by how far CI takes
+each:
 
 - Tier 1, tested on its system with the Rust crates: `linux-amd64`,
   `linux-arm64`, `freebsd-amd64`, `darwin-arm64`, `windows-amd64`.
@@ -36,6 +37,7 @@ Built from a checkout with Go 1.27.4 and a C compiler, in this directory:
 ```sh
 go build -buildmode=c-shared -o liblxt.so .   # liblxt.dylib on macOS, lxt.dll on Windows
 go build -buildmode=c-archive -o liblxt.a .
+CGO_ENABLED=0 go build -o lxt-guard ./guard   # Linux and FreeBSD
 ```
 
 `go build` writes a header of its own beside each library, named after it: keep
@@ -107,8 +109,8 @@ int main(void) {
   package's own reader drops one. `lxt_poll` takes a batch; a paste's, an
   error's or a key's text lives until the next poll on the handle. `lxt_ready`'s
   descriptor is readable while any wait, for epoll, kqueue or an event loop, and
-  `lxt_wake` ends a poll from another thread. After `lxt_fini` a poll returns an
-  `LXT_EVENT_CLOSED` of its own, whatever closed before.
+  `lxt_wake` ends a poll from another thread. An `LXT_EVENT_CLOSED` is the last event:
+  every later poll returns one at once, and the descriptor stays readable.
 - `LXT_EVENT_MOUSE_LEAVE`, the pointer gone from a window, is Go's: no terminal says
   so, and `lxt_poll` never returns one.
 - Keys in full: asked for with `LXT_KEY_REPORT_FULL`, a key event names the key
@@ -140,9 +142,15 @@ int main(void) {
   terminal is initialized the program reads nothing from stdin, and it flushes its
   own stdio before `lxt_init`. A crash path that cannot reach `lxt_fini` calls
   `lxt_emergency_reset`.
-- Key releases: a library runs no console guard, so the console source is never
-  taken and releases come from the terminal's protocol
-  ([key releases](../doc/key-releases.md)).
+- The guard: `lxt_guard(t, path)` has a second process give the terminal back when the
+  program dies by any means ([the guard](../README.md#the-guard)). A library's binary is
+  the program that loaded it, so its guard is a command, `bin/lxt-guard` of a release
+  archive for Linux and FreeBSD, which a program ships and names by its absolute path; the
+  wheel and the npm packages hold none. It is a child of the program's: a `wait` for any
+  child may find it, and a SIGCHLD comes as it ends. The wrappers' call is `guard`.
+- Key releases: a console's keyboard goes raw under a guard alone, so the console source
+  is taken once `lxt_guard` named one, and releases come from the terminal's protocol
+  until then ([key releases](../doc/key-releases.md)).
 - Runtimes: two Go libraries in one process each bring their own, and two Go
   archives do not link into one program.
 - Versions: `lxt_abi()` is the library's, and a program refuses a major not its

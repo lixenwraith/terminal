@@ -3,7 +3,9 @@
 package terminal
 
 import (
+	"math"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -59,10 +61,9 @@ type vtStat struct {
 // linuxConsole is the Linux console the game runs on, its keyboard switched
 // to K_MEDIUMRAW while releases come from it
 type linuxConsole struct {
-	tty     *os.File
-	fd      int
-	vt      int           // the console's number, from 1
-	termios *unix.Termios // the termios the backend found, which the guard restores
+	fd   int
+	vt   int     // the console's number, from 1
+	keep *keeper // the guard, without which the keyboard stays as it is
 
 	mu      sync.Mutex
 	mode    int // the keyboard mode prepare found, which cooked restores
@@ -72,30 +73,34 @@ type linuxConsole struct {
 	defLock uint8 // the default lock flags, beside the flags in KDGKBLED's answer
 	dec     mediumRaw
 	away    bool // another console had the keyboard when last asked
-	guard   *keyGuard
 }
 
 // openConsole is the console tty is, nil unless it is one: a Linux virtual
 // console, not a pty, a serial line or /dev/console
-func openConsole(tty *os.File, cooked *unix.Termios) keyConsole {
+func openConsole(tty *os.File, keep *keeper) keyConsole {
 	fd := int(tty.Fd())
-	var st unix.Stat_t
-	if cooked == nil || unix.Fstat(fd, &st) != nil || unix.Major(st.Rdev) != ttyMajor {
-		return nil
-	}
-	vt := int(unix.Minor(st.Rdev))
-	if vt < 1 || vt > 63 {
+	vt := consoleNumber(fd)
+	if vt == 0 {
 		return nil
 	}
 	if _, err := unix.IoctlGetInt(fd, kdGetKeyboardMode); err != nil {
 		return nil
 	}
-	c := &linuxConsole{tty: tty, fd: fd, vt: vt, termios: cooked}
+	c := &linuxConsole{fd: fd, vt: vt, keep: keep}
 	c.kb.km = &c.km
 	return c
 }
 
-// prepare reads the keymap, starts the guard and lets output a Scroll Lock
+// consoleNumber is the number of the virtual console fd is on, 0 for none
+func consoleNumber(fd int) int {
+	var st unix.Stat_t
+	if unix.Fstat(fd, &st) != nil || unix.Major(st.Rdev) != ttyMajor || unix.Minor(st.Rdev) > 63 {
+		return 0
+	}
+	return int(unix.Minor(st.Rdev))
+}
+
+// prepare reads the keymap, sees to a guard and lets output a Scroll Lock
 // stopped go on; a keyboard some other program has raw is left alone
 func (c *linuxConsole) prepare() bool {
 	c.mu.Lock()
@@ -104,13 +109,8 @@ func (c *linuxConsole) prepare() bool {
 		return true
 	}
 	mode, err := unix.IoctlGetInt(c.fd, kdGetKeyboardMode)
-	if err != nil || mode != kXlate && mode != kUnicode || !c.readKeymap() {
+	if err != nil || mode != kXlate && mode != kUnicode || !c.readKeymap() || !c.keep.ensure() {
 		return false
-	}
-	if c.guard == nil {
-		if c.guard, err = startGuard(c.tty); err != nil {
-			return false
-		}
 	}
 	c.mode = mode
 	unix.IoctlSetInt(c.fd, unix.TCXONC, unix.TCOON)
@@ -198,7 +198,7 @@ func (c *linuxConsole) state() (shift, lock uint8) {
 	return shift, lock
 }
 
-// raw arms the guard and switches the keyboard to K_MEDIUMRAW, which the
+// raw tells the guard and switches the keyboard to K_MEDIUMRAW, which the
 // kernel allows on the caller's controlling tty
 func (c *linuxConsole) raw() bool {
 	c.mu.Lock()
@@ -206,18 +206,17 @@ func (c *linuxConsole) raw() bool {
 	if c.isRaw {
 		return true
 	}
-	if c.guard == nil || !c.guard.arm(c.mode, c.termios) {
-		c.dropGuard()
+	if !c.keep.noteKeyboard(c.mode) {
 		return false
 	}
 	shift, lock := c.state()
 	if unix.IoctlSetInt(c.fd, kdSetKeyboardMode, kMediumRaw) != nil {
-		c.guard.disarm()
+		c.keep.noteKeyboard(0)
 		return false
 	}
 	c.kb.seed(shift, lock)
 	c.dec, c.away, c.isRaw = mediumRaw{}, false, true
-	rawConsoleKeys.Store(&consoleRestore{fd: c.fd, mode: c.mode, guard: c.guard})
+	rawConsoleKeys.Store(&consoleRestore{fd: c.fd, mode: c.mode})
 	return true
 }
 
@@ -228,8 +227,8 @@ func (c *linuxConsole) cooked() {
 	c.cookedLocked()
 }
 
-// cookedLocked switches the keyboard back; a console that refuses keeps the
-// guard armed. Caller MUST hold mu.
+// cookedLocked switches the keyboard back; one that refuses is left to the guard.
+// Caller MUST hold mu.
 func (c *linuxConsole) cookedLocked() {
 	if !c.isRaw {
 		return
@@ -237,7 +236,7 @@ func (c *linuxConsole) cookedLocked() {
 	c.isRaw = false
 	rawConsoleKeys.Store(nil)
 	if unix.IoctlSetInt(c.fd, kdSetKeyboardMode, c.mode) == nil {
-		c.guard.disarm()
+		c.keep.noteKeyboard(0)
 	}
 }
 
@@ -323,64 +322,133 @@ func (c *linuxConsole) front() bool {
 	return front
 }
 
-// close switches the keyboard back and ends the guard
-func (c *linuxConsole) close() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.cookedLocked()
-	c.dropGuard()
-}
+// close switches the keyboard back
+func (c *linuxConsole) close() { c.cooked() }
 
-// dropGuard ends the guard, which the next prepare starts again. Caller MUST
-// hold mu.
-func (c *linuxConsole) dropGuard() {
-	if c.guard != nil {
-		c.guard.close()
-		c.guard = nil
-	}
-}
+// runOwnBinary runs the program's binary as the guard: the running one, even
+// replaced or deleted since
+func runOwnBinary(run func(exe string) error) error { return run("/proc/self/exe") }
 
-// guardExecutable is this program's binary, which runs again as the guard:
-// the running one, even replaced or deleted since
-func guardExecutable() (string, error) { return "/proc/self/exe", nil }
-
-// nameGuard names the guard's process as its arguments do; init runs on the
-// main thread, whose name is the process's
+// nameGuard names the guard's process as its argument does, on the main thread, whose
+// name is the process's
 func nameGuard() {
 	name := append([]byte(guardName), 0)
 	unix.Prctl(unix.PR_SET_NAME, uintptr(unsafe.Pointer(&name[0])), 0, 0, 0)
 }
 
-// consolePath is the console's device, for the guard to open it again
-func consolePath(tty *os.File) string {
-	var st unix.Stat_t
-	if unix.Fstat(int(tty.Fd()), &st) != nil {
-		return ""
+// runSoon has the kernel run this thread soon after it wakes, ahead of the many threads
+// of its program's dying as it does
+func runSoon() {
+	if attr, err := unix.SchedGetAttr(0, 0); err == nil {
+		attr.Runtime = 100_000 // a slice in nanoseconds, from Linux 6.12
+		unix.SchedSetAttr(0, attr, 0)
 	}
-	return "/dev/tty" + strconv.Itoa(int(unix.Minor(st.Rdev)))
 }
 
-// guardRestore switches the console keyboard back for the guard, then has
-// rest restore the console's tty. A game that led the console's session took
-// the console with it, the kernel hanging it up as the game died: the guard,
-// leading a session of its own then, opens the console again once it is free,
-// which makes it the guard's controlling tty and lets it switch the keyboard.
-func guardRestore(tty *os.File, path string, mode int, rest func(fd int)) {
-	fd := int(tty.Fd())
-	if err := unix.IoctlSetInt(fd, kdSetKeyboardMode, mode); err != unix.EIO && err != unix.EPERM {
-		rest(fd)
-		return
+// raisedRights is whether this process has rights its starter had not
+func raisedRights() bool {
+	const atSecure = 23 // AT_SECURE: set by an exec that raised any
+	aux, _ := unix.Auxv()
+	for _, a := range aux {
+		if a[0] == atSecure && a[1] != 0 {
+			return true
+		}
 	}
-	if sid, _ := unix.Getsid(0); sid != os.Getpid() {
-		return
-	}
-	guardReopen(path, mode, func(fd int) {
-		rest(fd)
-		// Given up, the console isn't hung up again as the guard ends
-		unix.IoctlSetInt(fd, unix.TIOCNOTTY, 0)
+	return unix.Getuid() != unix.Geteuid() || unix.Getgid() != unix.Getegid()
+}
+
+// ownSocket is whether fd is a Unix socket whose other end this user made
+func ownSocket(fd int) bool {
+	peer, err := unix.GetsockoptUcred(fd, unix.SOL_SOCKET, unix.SO_PEERCRED)
+	return err == nil && int(peer.Uid) == unix.Geteuid()
+}
+
+// closeOnFork has nothing to do here: a child forked off keeps the line open and not
+// the early one
+func closeOnFork(int) {}
+
+// holdEarly keeps fd in a descriptor table of one thread's own, which closes as that
+// thread dies, and is what lets go of it. The one a program's threads share closes
+// with the last of them, its memory gone by then: too late for a guard to come before
+// the shell, which is told next. Where the system has none, that one keeps it.
+func holdEarly(fd int) (letGo func()) {
+	held, done := make(chan bool), make(chan struct{})
+	offMainThread(func() {
+		var all unix.Sigset_t
+		for i := range all.Val {
+			all.Val[i]-- // every signal
+		}
+		unix.PthreadSigmask(unix.SIG_BLOCK, &all, nil) // they are the other threads' to take
+		err := unix.CloseRange(uint(fd)+1, math.MaxUint32, unix.CLOSE_RANGE_UNSHARE)
+		if err == nil {
+			err = unix.CloseRange(0, uint(fd)-1, 0)
+		}
+		if held <- err == nil; err == nil {
+			<-done
+		}
 	})
+	if <-held {
+		unix.Close(fd)
+		return func() { close(done) }
+	}
+	return func() { unix.Close(fd) }
 }
 
-// flushInput drops the console's pending input as its keyboard switches, which
-// KDSKBMODE does itself here
-func flushInput(int) {}
+// offMainThread runs f on a thread that ends with it, and never the main one, whose
+// descriptors /proc shows for the process's
+func offMainThread(f func()) {
+	go func() {
+		runtime.LockOSThread()
+		if unix.Gettid() != unix.Getpid() {
+			f()
+			return
+		}
+		away := make(chan struct{})
+		offMainThread(func() { close(away); f() })
+		<-away
+		runtime.UnlockOSThread()
+	}()
+}
+
+// dropInput drops what the terminal sent and nothing has read
+func dropInput(fd int) { valueNow(fd, unix.TCFLSH, unix.TCIFLUSH) }
+
+// dropOutput drops what the terminal has yet to read
+func dropOutput(fd int) { valueNow(fd, unix.TCFLSH, unix.TCOFLUSH) }
+
+// startOutput starts output that was stopped, and wakes a write that waited for room
+func startOutput(fd int) {
+	valueNow(fd, unix.TCXONC, unix.TCOOFF)
+	valueNow(fd, unix.TCXONC, unix.TCOON)
+}
+
+// valueNow is ioctlNow for a request that takes a value and no pointer to one
+func valueNow(fd int, req uint, value uintptr) {
+	unix.RawSyscall(unix.SYS_IOCTL, uintptr(fd), uintptr(req), value)
+}
+
+// pollNow polls p, waiting for nothing and as ioctlNow, and is whether it could
+func pollNow(p *unix.PollFd) bool {
+	var none unix.Timespec
+	_, _, err := unix.RawSyscall6(unix.SYS_PPOLL, uintptr(unsafe.Pointer(p)), 1, uintptr(unsafe.Pointer(&none)), 0, 0, 0)
+	return err == 0
+}
+
+// consoleDevice is the virtual console fd is on, for the guard to open again, ""
+// for another terminal
+func consoleDevice(fd int) string {
+	if vt := consoleNumber(fd); vt != 0 {
+		return "/dev/tty" + strconv.Itoa(vt)
+	}
+	return ""
+}
+
+// switchKeyboard switches the console's keyboard to mode, which the kernel allows on
+// the caller's controlling tty: of a guard leading a session, the console it opened
+// again
+func switchKeyboard(fd, mode int) error {
+	return unix.IoctlSetInt(fd, kdSetKeyboardMode, mode)
+}
+
+// letGoOf gives up a console opened again, which is then not hung up as the guard ends
+func letGoOf(fd int) { unix.IoctlSetInt(fd, unix.TIOCNOTTY, 0) }

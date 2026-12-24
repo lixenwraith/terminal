@@ -22,7 +22,7 @@ using Cell = lxt_cell;
 using Extra = lxt_extra;
 using Event = lxt_event;
 
-// The text of a paste or an error event
+// The text of a paste, of an error or of a guard lost
 inline std::string_view text(const Event &e) { return e.text ? std::string_view(e.text, e.text_len) : std::string_view(); }
 
 // The rune a cell draws for r
@@ -115,6 +115,7 @@ class Terminal {
 	int set_signals(bool on) { return lxt_set_signals(t_, on); }
 	int set_key_report(int report, int allow) { return lxt_set_key_report(t_, report, allow); }
 	int suspend() { return lxt_suspend(t_); }
+	int guard(const char *path) { return lxt_guard(t_, path); }
 
   private:
 	lxt_terminal *t_;

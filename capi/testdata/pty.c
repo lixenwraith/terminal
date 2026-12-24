@@ -2,7 +2,8 @@
 // frame with a cluster and a plane, names the window, copies and rings, reads a key,
 // follows a resize through the hook and the queue, watches the ready descriptor, takes a
 // kill itself or as an event, restores the screen, and calls from three threads at once.
-// It runs this program again, as the library refuses a forked child.
+// It runs this program again, as the library refuses a forked child. --guard PATH has one
+// under a shell die of a SIGKILL instead, lxt-guard at PATH its guard.
 #define _DEFAULT_SOURCE
 #define _DARWIN_C_SOURCE
 #include <errno.h>
@@ -202,11 +203,13 @@ static int child(void) {
 		poll(NULL, 0, 100);
 	REQUIRE(kills == 1, "the program's handler took %d kills\n", (int)kills);
 	REQUIRE(lxt_fini(t) == LXT_OK, "fini\n");
-	REQUIRE(lxt_poll(t, evs, 8, 0) == 1 && evs[0].type == LXT_EVENT_CLOSED, "no close after fini\n");
+	for (int i = 0; i < 3; i++)
+		REQUIRE(lxt_poll(t, evs, 8, -1) == 1 && evs[0].type == LXT_EVENT_CLOSED, "no close at each poll after fini\n");
+	REQUIRE(poll(&pf, 1, 0) == 1, "ready not readable with a close at every poll\n");
 	lxt_free(t);
 
-	// On, as a terminal starts: a kill is an event to end by, the handler does
-	// not run, and fini's own close follows the signal's
+	// On, as a terminal starts: a kill is an event to end by, and the handler does
+	// not run
 	t = lxt_new(LXT_COLOR_MODE_TRUE_COLOR);
 	REQUIRE(t && lxt_init(t) == LXT_OK, "init again: %s\n", lxt_error(t));
 	say("again\n");
@@ -362,10 +365,59 @@ static int parent(const char *self) {
 	return 0;
 }
 
+// guarded is a program that dies of a SIGKILL, its modes on and its guard at path
+static int guarded(const char *path) {
+	out = 2;
+	setenv("TERM", "xterm-256color", 1);
+	lxt_terminal *t = lxt_new(LXT_COLOR_MODE_TRUE_COLOR);
+	REQUIRE(lxt_guard(t, path) == LXT_OK && lxt_init(t) == LXT_OK, "guard and init: %s\n", lxt_error(t));
+	REQUIRE(lxt_set_mouse(t, LXT_MOUSE_MODE_CLICK) == LXT_OK, "set_mouse: %s\n", lxt_error(t));
+	lxt_event ev;
+	REQUIRE(lxt_poll(t, &ev, 1, 200000000) == 0, "event %d %.*s\n", ev.type, (int)ev.text_len, ev.text);
+	kill(getpid(), SIGKILL);
+	return 1;
+}
+
+// guarding is the terminal and the shell of a guarded program: once it is dead they
+// have the termios it found, its modes off and the main screen
+static int guarding(const char *self, const char *path) {
+	struct winsize ws = {.ws_row = 24, .ws_col = 80};
+	struct termios found, now;
+	int master;
+	pid_t pid = forkpty(&master, NULL, NULL, &ws);
+	if (pid < 0)
+		return perror("forkpty"), 1;
+	if (pid == 0) {
+		execl("/bin/sh", "sh", "-c", "\"$0\" --guarded \"$1\"; read line", self, path, (char *)NULL);
+		_exit(2);
+	}
+	int had = tcgetattr(master, &found);
+	const char *left = NULL;
+	for (time_t end = time(NULL) + 10; !left && time(NULL) < end;) {
+		struct pollfd pf = {master, POLLIN, 0};
+		if (poll(&pf, 1, 100) == 1 && !take(master))
+			break;
+		left = strstr(screen, "\x1b[?1000l") ? strstr(screen, "\x1b[?1049l") : NULL;
+	}
+	int has = tcgetattr(master, &now), status;
+	kill(pid, SIGKILL);
+	waitpid(pid, &status, 0);
+	if (!left)
+		return fprintf(stderr, "a killed program's modes stayed on: %s\n", screen), 1;
+	if (had || has || !same(&found, &now))
+		return fprintf(stderr, "left lflag %#lx, found %#lx\n", (unsigned long)now.c_lflag, (unsigned long)found.c_lflag), 1;
+	puts("ok");
+	return 0;
+}
+
 int main(int argc, char **argv) {
 	if (argc == 3 && strcmp(argv[1], "--child") == 0) {
 		out = atoi(argv[2]);
 		return child();
 	}
+	if (argc == 3 && strcmp(argv[1], "--guarded") == 0)
+		return guarded(argv[2]);
+	if (argc == 3 && strcmp(argv[1], "--guard") == 0)
+		return guarding(argv[0], argv[2]);
 	return parent(argv[0]);
 }

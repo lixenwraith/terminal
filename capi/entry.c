@@ -147,6 +147,13 @@ LXT_API int lxt_set_key_report(lxt_terminal *t, int report, int allow) {
 
 LXT_API int lxt_suspend(lxt_terminal *t) { CHECK(t); return lxtgo_suspend(H(t)); }
 
+LXT_API int lxt_guard(lxt_terminal *t, const char *path) {
+	CHECK(t);
+	if (!path)
+		return LXT_EINVAL;
+	return lxtgo_guard(H(t), (char *)path);
+}
+
 LXT_API int32_t lxt_cell_rune(int32_t r) { return FORKED ? LXT_EFORK : lxtgo_cell_rune(r); }
 
 // drawable is whether r names cells a call may write and attrs only what it reads

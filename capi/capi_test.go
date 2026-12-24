@@ -419,6 +419,19 @@ func TestTheLibraryKeepsItsContract(t *testing.T) {
 		exe := compile(t, cc, dir, "testdata/pty.c", append(append([]string{archive}, archiveLibs()...), libs...)...)
 		run(t, exe)
 
+		// A program killed outright leaves its terminal as it found it, by the command
+		// a release archive holds
+		t.Run("guard", func(t *testing.T) {
+			if runtime.GOOS != "linux" && runtime.GOOS != "freebsd" {
+				t.Skip("no guard on this system")
+			}
+			guard := filepath.Join(dir, "lxt-guard")
+			if b, err := exec.Command("go", "build", "-buildvcs=false", "-o", guard, "./guard").CombinedOutput(); err != nil {
+				t.Fatalf("go build ./guard: %v\n%s", err, b)
+			}
+			run(t, exe, "--guard", guard)
+		})
+
 		// Over a library built with -race, which ends the program at the first
 		// race. Go's race runtime maps memory for a program laid out as Go links
 		// one, which a C program on Linux amd64 is with -no-pie; on arm64 it

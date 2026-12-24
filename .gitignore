@@ -41,6 +41,7 @@ wasm_exec.js
 *.aar
 /capi/liblxt.h
 /capi/capi
+/capi/guard/guard
 /capi/examples/go/go
 /cmd/*/example-*
 /example-*

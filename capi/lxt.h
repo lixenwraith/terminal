@@ -11,7 +11,7 @@ extern "C" {
 
 /* The ABI this header describes; lxt_abi() returns the library's */
 #define LXT_ABI_MAJOR 1
-#define LXT_ABI_MINOR 4
+#define LXT_ABI_MINOR 5
 
 #if defined(_WIN32) && defined(LXT_BUILD)
 #define LXT_API __declspec(dllexport)
@@ -112,6 +112,7 @@ typedef void (*lxt_resize_fn)(void *ctx, int cols, int rows);
 #define LXT_EVENT_FOCUS 6
 #define LXT_EVENT_KEY_REPORT 7
 #define LXT_EVENT_MOUSE_LEAVE 8
+#define LXT_EVENT_GUARD_LOST 9
 
 /* Key */
 #define LXT_KEY_NONE 0
@@ -373,7 +374,8 @@ LXT_API lxt_terminal *lxt_new(int color_mode);
 /* Init enters raw mode and the alternate screen and starts reading input */
 LXT_API int lxt_init(lxt_terminal *t);
 
-/* Fini restores the terminal; a poll waiting returns LXT_EVENT_CLOSED */
+/* Fini restores the terminal; a poll waiting returns LXT_EVENT_CLOSED, and so does
+ * every later one */
 LXT_API int lxt_fini(lxt_terminal *t);
 
 /* Free finishes t if it was not and releases it; no call on t may follow */
@@ -437,7 +439,8 @@ LXT_API int64_t lxt_blocked_ns(lxt_terminal *t);
 
 /* Poll moves up to cap events into out and returns how many: waiting up to
  * timeout_ns for the first, forever when negative, not at all when zero. It
- * returns 0 on a timeout or after lxt_wake. One thread polls a handle. */
+ * returns 0 on a timeout or after lxt_wake. One thread polls a handle. An
+ * LXT_EVENT_CLOSED is the last event, and what every poll after it returns. */
 LXT_API int lxt_poll(lxt_terminal *t, lxt_event *out, int cap, int64_t timeout_ns);
 
 /* Wake has the poll waiting on t return 0, or the next one if none waits */
@@ -469,6 +472,12 @@ LXT_API int lxt_set_key_report(lxt_terminal *t, int report, int allow);
 
 /* Gives the screen back as Ctrl+Z does, until the shell continues the process */
 LXT_API int lxt_suspend(lxt_terminal *t);
+
+/* Has a second process give the terminal back when the program dies by any means, a
+ * SIGKILL among them: lxt-guard, from a release archive's bin/, at path, an absolute
+ * one. Before lxt_init or after, on Linux and FreeBSD, LXT_EFAIL elsewhere; one that
+ * ends first is an LXT_EVENT_GUARD_LOST, its text why. */
+LXT_API int lxt_guard(lxt_terminal *t, const char *path);
 
 /* The rune a cell draws for r: r itself, or a space or U+FFFD in its place;
  * LXT_EFORK in a forked child */

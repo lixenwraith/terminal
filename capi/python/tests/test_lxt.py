@@ -73,6 +73,10 @@ class Package(unittest.TestCase):
         f.extras[1].link, f.extras[1].under, f.extras[1].kind = 1, (1, 2, 3), lxt.UNDER_RGB
         self.assertEqual(bytes(lxt.ffi.buffer(f.extras))[8:], b"\1\0\0\0\1\2\3\1")
         t.flush(f)
+        with self.assertRaisesRegex(lxt.Error, "absolute"):
+            t.guard("lxt-guard")
+        t.fini()
+        self.assertEqual([[e.type for e in t.poll()] for _ in range(2)], [[lxt.EVENT_CLOSED]] * 2)
         t.close()
         with self.assertRaises(ValueError):
             t.size()

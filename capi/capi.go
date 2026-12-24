@@ -56,6 +56,7 @@ type handle struct {
 	mu       sync.Mutex
 	started  bool // Init succeeded and the pump runs
 	finished bool
+	over     bool // a close came: every poll behind the queue returns one
 	queue    []terminal.Event
 	woken    bool          // lxt_wake asked the poll to return
 	kick     chan struct{} // a poll waiting looks at the queue again
@@ -147,9 +148,8 @@ func lxtgo_init(p C.uintptr_t) (rc C.int) {
 	return C.LXT_OK
 }
 
-// pump moves the Terminal's events to the queue, calling the hook on a resize,
-// until a close ends it. A signal's close is queued here; lxtgo_fini queues its
-// own once the pump is gone, so a poll waiting on Fini gets one whichever ended it.
+// pump moves the Terminal's events to the queue, calling the hook on a resize, until
+// a close ends it: a signal's, or that of a terminal gone or finished
 func (h *handle) pump() {
 	defer close(h.pumped)
 	for {
@@ -157,26 +157,25 @@ func (h *handle) pump() {
 		if ev.Type == terminal.EventResize {
 			h.resized(ev.Width, ev.Height)
 		}
-		closed := ev.Type == terminal.EventClosed
-		h.mu.Lock()
-		if !closed || !h.finished {
-			h.pushLocked(ev)
-		}
-		h.mu.Unlock()
-		if closed {
+		h.push(ev)
+		if ev.Type == terminal.EventClosed {
 			return
 		}
 	}
 }
 
-// pushLocked queues ev, past queueMost a close alone, and has a poll waiting
-// look. Caller MUST hold mu.
-func (h *handle) pushLocked(ev terminal.Event) {
-	if len(h.queue) < queueMost || ev.Type == terminal.EventClosed {
+// push queues ev, past queueMost one that says what ended alone, or notes a close, and
+// has a poll waiting look
+func (h *handle) push(ev terminal.Event) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if ev.Type == terminal.EventClosed {
+		h.over = true
+	} else if len(h.queue) < queueMost || ev.Err != nil {
 		h.queue = append(h.queue, ev)
-		if len(h.queue) == 1 && h.ready != nil {
-			h.ready.set()
-		}
+	}
+	if h.ready != nil && (h.over || len(h.queue) == 1) {
+		h.ready.set()
 	}
 	select {
 	case h.kick <- struct{}{}:
@@ -211,11 +210,9 @@ func lxtgo_fini(p C.uintptr_t) (rc C.int) {
 	h.mu.Unlock()
 	h.t.Fini()
 	if started {
-		h.t.PostEvent(terminal.Event{Type: terminal.EventClosed}) // ends a pump no signal ended
-		<-pumped
-		h.mu.Lock()
-		h.pushLocked(terminal.Event{Type: terminal.EventClosed})
-		h.mu.Unlock()
+		<-pumped // a finished terminal's polls are closes
+	} else {
+		h.push(terminal.Event{Type: terminal.EventClosed})
 	}
 	return C.LXT_OK
 }
@@ -458,7 +455,10 @@ func lxtgo_poll(p C.uintptr_t, out *C.lxt_event, capacity C.int, timeout C.int64
 			h.woken = false
 			h.mu.Unlock()
 			return 0
-		case len(h.queue) > 0:
+		case len(h.queue) > 0 || h.over:
+			if len(h.queue) == 0 {
+				h.queue = append(h.queue, terminal.Event{Type: terminal.EventClosed})
+			}
 			n := h.take(unsafe.Slice(out, int(capacity)))
 			h.mu.Unlock()
 			return C.int(n)
@@ -519,15 +519,16 @@ func (h *handle) take(out []C.lxt_event) int {
 	rest := copy(h.queue, h.queue[n:])
 	clear(h.queue[rest:])
 	h.queue = h.queue[:rest]
-	if rest == 0 && h.ready != nil {
+	if rest == 0 && h.ready != nil && !h.over {
 		h.ready.clear()
 	}
 	return n
 }
 
-// eventText is what an event's text field holds: a paste, or an error's reason
+// eventText is what an event's text field holds: a paste, or why the terminal is gone
+// or its guard
 func eventText(ev terminal.Event) string {
-	if ev.Type == terminal.EventError && ev.Err != nil {
+	if ev.Err != nil {
 		return ev.Err.Error()
 	}
 	return ev.Text
@@ -588,7 +589,7 @@ func (h *handle) readyMade() (*ready, error) {
 			return nil, err
 		}
 		h.ready = r
-		if len(h.queue) > 0 {
+		if len(h.queue) > 0 || h.over {
 			r.set()
 		}
 	}
@@ -666,6 +667,16 @@ func lxtgo_suspend(p C.uintptr_t) (rc C.int) {
 	}
 	defer h.rescue(&rc)
 	return h.result(h.t.Suspend())
+}
+
+//export lxtgo_guard
+func lxtgo_guard(p C.uintptr_t, path *C.char) (rc C.int) {
+	h := lookup(p)
+	if h == nil {
+		return C.LXT_EINVAL
+	}
+	defer h.rescue(&rc)
+	return h.result(terminal.Guard(h.t, C.GoString(path)))
 }
 
 //export lxtgo_cell_rune

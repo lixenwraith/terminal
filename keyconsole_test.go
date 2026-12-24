@@ -1,6 +1,7 @@
 package terminal
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -267,6 +268,46 @@ func TestConsoleRefusingNowIsAskedAgain(t *testing.T) {
 	}
 	if _, prepares, _, _, _, _ := f.state(); prepares != 2 {
 		t.Errorf("console prepared %d times, want twice", prepares)
+	}
+}
+
+// A raw keyboard whose guard ends first is switched back at once, its holds ended Lost
+// and presses reported; an EventGuardLost is for a program that asked for a guard. The
+// next ask has the keyboard raw again, under another.
+func TestAKeyboardIsSwitchedBackOnceItsGuardIsGone(t *testing.T) {
+	f := newFakeConsole(t)
+	term := newTerm(f, ColorModeNone)
+	if err := term.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer term.Fini()
+	for round, asked := range []bool{false, true} {
+		term.guarding = asked
+		term.SetKeyReport(KeyReportReleases, KeySourceConsole)
+		if ev := poll(t, term); ev.Type != EventKeyReport || ev.Source != KeySourceConsole {
+			t.Fatalf("answered %+v, want releases from the console", ev)
+		}
+		if _, prepares, _, _, _, _ := f.state(); prepares != round+1 {
+			t.Fatalf("the console was prepared %d times for %d guards", prepares, round+1)
+		}
+		f.keyed(keyA)
+		if ev := poll(t, term); ev != keyEvent(KeyPress, 'a', false) {
+			t.Fatalf("got %+v, want a press of 'a'", ev)
+		}
+		term.guardLost(errors.New("ended"))
+		if isRaw, _, _, _, _, _ := f.state(); isRaw {
+			t.Fatal("the keyboard is raw with no guard")
+		}
+		released, presses, told := false, false, false
+		for want := 2 + round; want > 0; want-- {
+			ev := poll(t, term)
+			released = released || ev == keyEvent(KeyRelease, 'a', true)
+			presses = presses || ev.Type == EventKeyReport && ev.Report == KeyReportPresses && ev.Source == 0
+			told = told || ev.Type == EventGuardLost
+		}
+		if !released || !presses || told != asked {
+			t.Fatalf("the hold ended %v, presses reported %v, told of the guard %v where it was asked for %v", released, presses, told, asked)
+		}
 	}
 }
 

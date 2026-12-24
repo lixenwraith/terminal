@@ -54,3 +54,12 @@ func TestThePollersKqueueWaitsOnInputAlone(t *testing.T) {
 		t.Fatal("the poller's kqueue waits on the input for writes")
 	}
 }
+
+// stopOutput stops the output of the terminal whose master fd is, as a user does
+func stopOutput(fd int) {
+	name, _ := devName(fd)
+	if tty, err := unix.Open("/dev/"+name, unix.O_RDWR|unix.O_NOCTTY|unix.O_CLOEXEC, 0); err == nil {
+		unix.IoctlSetInt(tty, unix.TIOCSTOP, 0)
+		unix.Close(tty)
+	}
+}

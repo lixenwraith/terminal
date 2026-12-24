@@ -9,6 +9,10 @@ func (t *termImpl) sendLocked() {
 	if len(o.buf) == 0 {
 		return
 	}
+	if t.gone {
+		o.buf = o.buf[:0]
+		return
+	}
 	t.queued = append(t.queued, o.buf...)
 	o.buf = o.buf[:0]
 	select {
@@ -38,7 +42,8 @@ func (t *termImpl) writeLoop() {
 // write was out once it no longer waits: that write returned, the pace lets it go
 // and no suspend holds it. One the pace holds has the writer look again at its
 // deadline, which answers move. The write runs without mu, so whoever draws
-// meanwhile finds writeSince set and holds its frame instead of waiting.
+// meanwhile finds writeSince set and holds its frame instead of waiting. A write that
+// fails is the last: the terminal is gone, and what was held or queued for it with it.
 func (t *termImpl) drain() {
 	t.mu.Lock()
 	for {
@@ -56,9 +61,13 @@ func (t *termImpl) drain() {
 		t.stats.Bytes += uint64(len(t.writing))
 		t.writeSince.Store(time.Now().UnixNano())
 		t.mu.Unlock()
-		_ = t.backend.Write(t.writing) // a failed write is lost, as one through a buffered writer was
+		err := t.backend.Write(t.writing)
 		t.writeSince.Store(0)
 		t.mu.Lock()
+		if err != nil {
+			t.gone, t.holding, t.queued = true, false, t.queued[:0]
+			t.loseLocked(err)
+		}
 	}
 	select {
 	case t.drained <- struct{}{}:

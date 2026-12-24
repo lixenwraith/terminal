@@ -3,9 +3,12 @@
 package terminal
 
 import (
+	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"sync"
+	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -46,39 +49,46 @@ type accentmapT struct {
 // freebsdConsole is the vt(4) console the game runs on, its keyboard switched
 // to keycodes (K_CODE) while releases come from it
 type freebsdConsole struct {
-	tty     *os.File
-	fd      int
-	vt      int           // the console's number, from 1
-	termios *unix.Termios // the termios the backend found, which the guard restores
+	fd   int
+	vt   int     // the console's number, from 1
+	keep *keeper // the guard, without which the keyboard stays as it is
 
 	mu    sync.Mutex
 	isRaw bool
 	km    fbsdKeymap
 	kb    fbsdKeys
 	away  bool // another console had the keyboard when last asked
-	guard *keyGuard
 }
 
 // openConsole is the console tty is, nil unless it is one: a vt(4) console,
 // not a pty, a serial line or syscons
-func openConsole(tty *os.File, cooked *unix.Termios) keyConsole {
-	if vty, err := unix.Sysctl("kern.vty"); cooked == nil || err != nil || vty != "vt" {
+func openConsole(tty *os.File, keep *keeper) keyConsole {
+	if vty, err := unix.Sysctl("kern.vty"); err != nil || vty != "vt" {
 		return nil
 	}
 	fd := int(tty.Fd())
-	vt, err := unix.IoctlGetInt(fd, vtGetIndex)
-	if err != nil || vt < 1 {
+	vt := consoleNumber(fd)
+	if vt == 0 {
 		return nil
 	}
 	if _, err := unix.IoctlGetInt(fd, kdGetKeyboardMode); err != nil {
 		return nil
 	}
-	c := &freebsdConsole{tty: tty, fd: fd, vt: vt, termios: cooked}
+	c := &freebsdConsole{fd: fd, vt: vt, keep: keep}
 	c.kb.km = &c.km
 	return c
 }
 
-// prepare reads the keymap and starts the guard; a keyboard some other
+// consoleNumber is the number of the vt(4) console fd is on, 0 for none
+func consoleNumber(fd int) int {
+	vt, err := unix.IoctlGetInt(fd, vtGetIndex)
+	if err != nil {
+		return 0
+	}
+	return max(vt, 0)
+}
+
+// prepare reads the keymap and sees to a guard; a keyboard some other
 // program has raw is left alone
 func (c *freebsdConsole) prepare() bool {
 	c.mu.Lock()
@@ -87,15 +97,7 @@ func (c *freebsdConsole) prepare() bool {
 		return true
 	}
 	mode, err := unix.IoctlGetInt(c.fd, kdGetKeyboardMode)
-	if err != nil || mode != kXlate || !c.readKeymap() {
-		return false
-	}
-	if c.guard == nil {
-		if c.guard, err = startGuard(c.tty); err != nil {
-			return false
-		}
-	}
-	return true
+	return err == nil && mode == kXlate && c.readKeymap() && c.keep.ensure()
 }
 
 // readKeymap reads the keyboard's keymap and accents, and whether vt takes
@@ -116,7 +118,7 @@ func (c *freebsdConsole) readKeymap() bool {
 	return true
 }
 
-// raw arms the guard and switches the keyboard to keycodes, which vt allows
+// raw tells the guard and switches the keyboard to keycodes, which vt allows
 // whoever has the console open. Scroll Lock on is the console's history mode,
 // which takes every key but its own: the keyboard stays as it is then.
 func (c *freebsdConsole) raw() bool {
@@ -125,20 +127,19 @@ func (c *freebsdConsole) raw() bool {
 	if c.isRaw {
 		return true
 	}
-	if c.guard == nil || !c.guard.arm(kXlate, c.termios) {
-		c.dropGuard()
+	if !c.keep.noteKeyboard(kXlate) {
 		return false
 	}
 	locks, err := unix.IoctlGetInt(c.fd, kdGetLockState)
 	if err != nil || locks&fbsdSLKED != 0 || unix.IoctlSetInt(c.fd, kdSetKeyboardMode, kCode) != nil {
-		c.guard.disarm()
+		c.keep.noteKeyboard(0)
 		return false
 	}
 	// What was typed cooked would read as keycodes
-	flushInput(c.fd)
+	dropInput(c.fd)
 	c.kb.seed(uint32(locks))
 	c.away, c.isRaw = false, true
-	rawConsoleKeys.Store(&consoleRestore{fd: c.fd, mode: kXlate, guard: c.guard})
+	rawConsoleKeys.Store(&consoleRestore{fd: c.fd, mode: kXlate})
 	return true
 }
 
@@ -149,17 +150,16 @@ func (c *freebsdConsole) cooked() {
 	c.cookedLocked()
 }
 
-// cookedLocked switches the keyboard back, dropping keycodes not yet read; a
-// console that refuses keeps the guard armed. Caller MUST hold mu.
+// cookedLocked switches the keyboard back, dropping keycodes not yet read; one that
+// refuses is left to the guard. Caller MUST hold mu.
 func (c *freebsdConsole) cookedLocked() {
 	if !c.isRaw {
 		return
 	}
 	c.isRaw = false
 	rawConsoleKeys.Store(nil)
-	if unix.IoctlSetInt(c.fd, kdSetKeyboardMode, kXlate) == nil {
-		flushInput(c.fd)
-		c.guard.disarm()
+	if switchKeyboard(c.fd, kXlate) == nil {
+		c.keep.noteKeyboard(0)
 	}
 }
 
@@ -237,61 +237,133 @@ func (c *freebsdConsole) front() bool {
 	return front
 }
 
-// close switches the keyboard back and ends the guard
-func (c *freebsdConsole) close() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.cookedLocked()
-	c.dropGuard()
-}
+// close switches the keyboard back
+func (c *freebsdConsole) close() { c.cooked() }
 
-// dropGuard ends the guard, which the next prepare starts again. Caller MUST
-// hold mu.
-func (c *freebsdConsole) dropGuard() {
-	if c.guard != nil {
-		c.guard.close()
-		c.guard = nil
+// runOwnBinary runs the program's binary as the guard, under the guard's name where
+// it can: FreeBSD names a process after its file, and pkill goes by that name
+func runOwnBinary(run func(exe string) error) error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
 	}
+	if runNamed(exe, run) == nil {
+		return nil
+	}
+	return run(exe)
 }
 
-// flushInput drops the console's pending input as its keyboard switches:
-// keycodes would read as characters, and characters as keycodes
-func flushInput(fd int) {
-	unix.IoctlSetPointerInt(fd, unix.TIOCFLUSH, unix.TCIFLUSH) // FREAD, which TCIFLUSH equals here
+// runNamed runs exe as guardName from a directory made for it, which no other user
+// may enter: by a link, or a copy where that is another file system. Both are gone
+// again once it runs, and where it does not.
+func runNamed(exe string, run func(exe string) error) error {
+	dir, err := os.MkdirTemp("", guardName) // mode 0700
+	if err != nil {
+		return err
+	}
+	defer os.Remove(dir)
+	own := filepath.Join(dir, guardName)
+	defer os.Remove(own)
+	if os.Link(exe, own) != nil {
+		if err := copyBinary(exe, own); err != nil {
+			return err
+		}
+	}
+	return run(own)
 }
 
-// guardExecutable is this program's binary, which runs again as the guard
-func guardExecutable() (string, error) { return os.Executable() }
+// copyBinary copies the binary from to a new file. No child is forked meanwhile: one
+// would hold the file open for writing until its exec, and a file so held does not run.
+func copyBinary(from, to string) error {
+	in, err := os.Open(from)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	syscall.ForkLock.RLock()
+	defer syscall.ForkLock.RUnlock()
+	out, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o500)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(out, in)
+	if e := out.Close(); err == nil {
+		err = e
+	}
+	return err
+}
 
-// nameGuard leaves the guard's process name as it is: FreeBSD names a process
-// after its binary, and the guard's arguments name it
+// nameGuard has nothing to do here: the guard's file named its process
 func nameGuard() {}
 
-// consolePath is the console's device, for the guard to open it again
-func consolePath(tty *os.File) string {
-	vt, err := unix.IoctlGetInt(int(tty.Fd()), vtGetIndex)
-	if err != nil || vt < 1 {
-		return ""
-	}
-	return "/dev/ttyv" + strconv.FormatInt(int64(vt-1), 32)
+// runSoon has nothing to ask for here: a program's descriptors close well ahead of its
+// parent being told
+func runSoon() {}
+
+// raisedRights is whether this process has rights its starter had not
+func raisedRights() bool { return unix.Issetugid() }
+
+// ownSocket is whether fd is a Unix socket whose other end this user made
+func ownSocket(fd int) bool {
+	peer, err := unix.GetsockoptXucred(fd, unix.SOL_LOCAL, unix.LOCAL_PEERCRED)
+	return err == nil && int(peer.Uid) == unix.Geteuid()
 }
 
-// guardRestore switches the console keyboard back for the guard, then has
-// rest restore the console's tty. A session whose leader ends revokes its
-// console, the game's leaving with it, which then takes no ioctl (ENOTTY):
-// the guard opens it again, which vt needs no more of to switch the keyboard.
-func guardRestore(tty *os.File, path string, mode int, rest func(fd int)) {
-	fd := int(tty.Fd())
-	switch err := unix.IoctlSetInt(fd, kdSetKeyboardMode, mode); err {
-	case unix.ENOTTY, unix.ENXIO, unix.EBADF:
-		guardReopen(path, mode, func(fd int) {
-			flushInput(fd)
-			rest(fd)
-		})
-	case nil:
-		flushInput(fd)
-		fallthrough
-	default:
-		rest(fd)
-	}
+// closeOnFork keeps fd out of a child a C host forks off, which would keep the line
+// open past its program's end; a system before 15.0 leaves it in
+func closeOnFork(fd int) {
+	const fdCloFork = 4 // FD_CLOFORK
+	unix.FcntlInt(uintptr(fd), unix.F_SETFD, unix.FD_CLOEXEC|fdCloFork)
 }
+
+// holdEarly is what lets go of fd: a program's threads share one descriptor table
+// here, which the kernel closes ahead of its memory and of telling its parent
+func holdEarly(fd int) (letGo func()) {
+	closeOnFork(fd)
+	return func() { unix.Close(fd) }
+}
+
+// dropInput drops what the terminal sent and nothing has read. Around a switch of the
+// console's keyboard keycodes would read as characters, and characters as keycodes.
+func dropInput(fd int) {
+	which := int32(unix.TCIFLUSH) // FREAD, which it equals here
+	ioctlNow(fd, unix.TIOCFLUSH, unsafe.Pointer(&which))
+}
+
+// dropOutput drops what the terminal has yet to read, which wakes a write that
+// waited for room
+func dropOutput(fd int) {
+	which := int32(unix.TCOFLUSH) // FWRITE
+	ioctlNow(fd, unix.TIOCFLUSH, unsafe.Pointer(&which))
+}
+
+// pollNow polls p, waiting for nothing and as ioctlNow, and is whether it could
+func pollNow(p *unix.PollFd) bool {
+	_, _, err := unix.RawSyscall(unix.SYS_POLL, uintptr(unsafe.Pointer(p)), 1, 0)
+	return err == 0
+}
+
+// startOutput starts output that was stopped
+func startOutput(fd int) { ioctlNow(fd, unix.TIOCSTART, nil) }
+
+// consoleDevice is the vt(4) console fd is on, for the guard to open again, "" for
+// another terminal
+func consoleDevice(fd int) string {
+	if vt := consoleNumber(fd); vt != 0 {
+		return "/dev/ttyv" + strconv.FormatInt(int64(vt-1), 32)
+	}
+	return ""
+}
+
+// switchKeyboard switches the console's keyboard to mode, which vt allows whoever
+// has the console open
+func switchKeyboard(fd, mode int) error {
+	err := unix.IoctlSetInt(fd, kdSetKeyboardMode, mode)
+	if err == nil {
+		dropInput(fd)
+	}
+	return err
+}
+
+// letGoOf has nothing to give up: vt leaves a console opened again as it is
+func letGoOf(int) {}
