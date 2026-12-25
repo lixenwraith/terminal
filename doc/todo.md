@@ -476,14 +476,16 @@ each row's bits read at its offset.
 ## A window opened as another closes may lose its drawable
 
 - Priority: P3
-- Affected files: `window/gl.go` (`xError`), `window/window_x11.go`
+- Affected files: `window/window_x11.go` (`create`)
 
-Under GNOME's XWayland one window of some 4,000 that `BenchmarkPresent` opened,
-each as the one before it closed and under its id, was gone in its first frames:
-`X_PutImage` to it failed with `BadDrawable`, which Xlib answers by ending the
-process. Who destroyed it is not found; the manager's frame for the window before
-is suspected. Closes with the requests of both read as it happens (`xtrace`),
-and the window made again or the error posted as `EventClosed`.
+The first window of a connection takes the id the last connection's had, and a manager
+not yet done with that one does to the new one what was the old one's due. Under GNOME's
+XWayland the new window is unmapped, and stays so, or destroyed; the next request of it
+(`X_PutImage`, `X_GetImage`, `X_GetProperty`) fails, which Xlib answers by ending the
+process. A desktop lost one of some 2,000 to 4,000 windows of `BenchmarkPresent` so.
+Under mutter 46, behind a window closed 3 ms after its map, 8 of 224 were lost, and none
+of 225 that each had an id of its own, past those of pixmaps made and freed first.
+Closes with such an id in `create`. The tests wait between windows (`rest`).
 
 ## An X server that goes may crash a GPU's open window
 

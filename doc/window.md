@@ -106,10 +106,53 @@ a VM, v0.38.4 and v0.39.0 in turn seven times, the medians, milliseconds a frame
 - v0.38.4's raster asked its faces at every draw, and scaled what they drew. The face here
   takes 0.3 µs a glyph: one read from a file adds its own time to the last column alone, for
   3,600 wide runes at 1080p and 14,400 at 4K.
-- A frame of runes the strikes hold costs what it did. By every presenter at 1080p, software GL
-  too, the medians of the rows that change cells moved by -5 to +9 % and a second copy of
-  v0.38.4's by -5 to +20; at 4K by -12 to +6 and -8 to +6. `BenchmarkRasterFlush` runs the
-  same instructions a frame to 0.02 %, but for one that changed nothing, 25 to 74 fewer.
+
+The same on a desktop, a GeForce GTX 1060 by NVIDIA's driver 580 under GNOME's XWayland,
+1920x1080 at 60 Hz, v0.39.0 in `gpubench.sh`'s nine rounds, the medians. The second figure of a
+GPU's is without its swap's wait for the compositor.
+
+```
+                     letters       wide, drawn before   wide, none drawn before
+a GPU's cells
+1920x1080 12x24      8.3   1.8     8.5   2.9            10.6  10.4
+3840x2160 12x24      8.4   3.1     8.4   5.3            41    41
+the server's copy
+1920x1080 12x24      5.5           7.3                  14
+3840x2160 12x24      18            25                   56
+```
+
+- A wide rune no frame had brought takes a GPU's window 2.1 to 2.5 µs more than one drawn
+  before, to be asked for, cut, kept and uploaded. A 4K screen of them is 28,800 slots of the
+  29,127 there are, so each such frame gives up those of the last.
+
+A frame of runes the strikes hold costs what it did. A GPU's cells on that desktop, v0.38.4 and
+v0.39.0 in turn with a second copy of v0.38.4:
+
+```
+                     v0.38.4                         v0.39.0
+                     0%     14%    100%   scrolled   0%     14%    100%   scrolled
+a frame
+1920x1080 12x24      0.064  8.3    8.3    8.3        0.064  8.4    8.3    8.4
+3840x2160 12x24      0.10   8.4    8.3    8.3        0.11   8.5    8.4    8.5
+3840x2160 24x48      0.075  8.4    8.5    8.3        0.097  8.2    8.3    8.4
+1908x1080 18x36      0.062  8.3    8.4    8.5        0.066  8.4    8.4    8.4
+3834x2160 18x36      0.071  8.3    8.3    8.4        0.076  8.3    8.4    8.4
+without its swap's wait
+1920x1080 12x24             1.1    1.7    1.7               1.1    1.8    1.6
+3840x2160 12x24             1.8    2.8    2.9               2.2    3.1    3.0
+3840x2160 24x48             1.2    1.7    1.6               1.2    1.8    1.7
+1908x1080 18x36             1.0    1.3    1.3               1.0    1.3    1.3
+3834x2160 18x36             1.4    2.1    2.3               1.5    2.6    2.3
+```
+
+- By every presenter there, a frame that changed cells moved by -4.4 to +7.5 % and the second
+  copy's by -3.8 to +3.6, neither's mean by more than 0.5. Without the swap's wait the cells
+  moved by -5.8 to +21 and the copy's by -12 to +14, their means by +4.3 and +3.9. The two rows
+  past the copy's, 14 % of 3840x2160 and all of 3834x2160, make the same calls of GL with the
+  same bytes, in 2.5 and 4.3 % fewer instructions.
+- With no GPU, on Xvfb, software GL too, those rows moved by -5 to +9 % at 1080p and the copy's
+  by -5 to +20; at 4K by -12 to +6 and -8 to +6. `BenchmarkRasterFlush` runs the same
+  instructions a frame to 0.02 %, but for one that changed nothing, 25 to 74 fewer.
 
 The records of a frame for a GPU or a view, `BenchmarkTexture`'s 240x66 cells: thousands of
 instructions a frame under callgrind, by the cells it changed.

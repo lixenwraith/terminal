@@ -419,6 +419,11 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   cgroup of its own: `systemd-run --user --scope -p MemoryMax=1G -p
   MemorySwapMax=0 -p OOMPolicy=kill` ends that command alone, and the user's
   journal says what a unit peaked at.
+- GNOME's manager runs with no display, from Ubuntu's `mutter xwayland dbus-x11`:
+  `dbus-run-session -- mutter --headless --wayland --virtual-monitor 1920x1080@60 --
+  <command>` in an `XDG_RUNTIME_DIR` of its own, and the command has its XWayland as
+  `DISPLAY`, for `WINDOW_TEST_DISPLAY` too. A window that takes the id of one just closed is
+  lost there, as under openbox it is not.
 - `gpubench.sh` ends at the first pass an X error ends, and on a desktop one
   comes (the todo's lost drawable): its rounds are run by a loop that runs such a
   pass again and keeps what it wrote apart. A memory watchdog beside it logged
