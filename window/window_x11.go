@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -186,6 +187,11 @@ func (w *Window) open(cfg Config) error {
 	return nil
 }
 
+// created counts the windows this process made, and idsAhead bounds the ids one skips
+var created atomic.Int32
+
+const idsAhead = 61
+
 // create makes the window and maps it, with nothing yet to show frames in it
 func (w *Window) create(cfg Config) error {
 	if w.dpy = xOpenDisplay(0); w.dpy == 0 {
@@ -198,8 +204,14 @@ func (w *Window) create(cfg Config) error {
 	screen := xDefaultScreen(w.dpy)
 	cw, ch := w.cell()
 	w.winW, w.winH = cfg.Cols*cw, cfg.Rows*ch
-	black := xBlackPixel(w.dpy, screen)
-	w.win = xCreateSimpleWindow(w.dpy, xRootWindow(w.dpy, screen), 0, 0, uint32(w.winW), uint32(w.winH), 0, black, black)
+	black, root := xBlackPixel(w.dpy, screen), xRootWindow(w.dpy, screen)
+	// A connection's first id is the one the last connection's window had, and a manager not
+	// yet done with that one does to this one what was its due: the window's id comes after
+	// some made and freed, as many as the window before it had not
+	for range 1 + (os.Getpid()+int(created.Add(1)))%idsAhead {
+		xFreePixmap(w.dpy, xCreatePixmap(w.dpy, root, 1, 1, 1))
+	}
+	w.win = xCreateSimpleWindow(w.dpy, root, 0, 0, uint32(w.winW), uint32(w.winH), 0, black, black)
 	xSelectInput(w.dpy, w.win, xEventMask)
 	if xkbSetDetectableAutoRepeat != nil {
 		var supported int32

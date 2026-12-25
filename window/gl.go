@@ -52,6 +52,8 @@ var (
 	xRootWindow         func(dpy uintptr, screen int32) uintptr
 	xBlackPixel         func(dpy uintptr, screen int32) uint64
 	xCreateSimpleWindow func(dpy, parent uintptr, x, y int32, w, h, border uint32, borderPixel, background uint64) uintptr
+	xCreatePixmap       func(dpy, drawable uintptr, w, h, depth uint32) uintptr
+	xFreePixmap         func(dpy, pixmap uintptr) int32
 	xDestroyWindow      func(dpy, win uintptr) int32
 	xSelectInput        func(dpy, win uintptr, mask int64) int32
 	xStoreName          func(dpy, win uintptr, name string) int32
@@ -277,6 +279,7 @@ var xSyms = []symbol{
 	{"XOpenDisplay", &xOpenDisplay}, {"XCloseDisplay", &xCloseDisplay},
 	{"XDefaultScreen", &xDefaultScreen}, {"XRootWindow", &xRootWindow},
 	{"XBlackPixel", &xBlackPixel}, {"XCreateSimpleWindow", &xCreateSimpleWindow},
+	{"XCreatePixmap", &xCreatePixmap}, {"XFreePixmap", &xFreePixmap},
 	{"XDestroyWindow", &xDestroyWindow}, {"XSelectInput", &xSelectInput},
 	{"XStoreName", &xStoreName}, {"XInternAtom", &xInternAtom},
 	{"XSetWMProtocols", &xSetWMProtocols}, {"XSetWMNormalHints", &xSetWMNormalHints},

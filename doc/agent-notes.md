@@ -423,10 +423,11 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   `dbus-run-session -- mutter --headless --wayland --virtual-monitor 1920x1080@60 --
   <command>` in an `XDG_RUNTIME_DIR` of its own, and the command has its XWayland as
   `DISPLAY`, for `WINDOW_TEST_DISPLAY` too. A window that takes the id of one just closed is
-  lost there, as under openbox it is not.
-- `gpubench.sh` ends at the first pass an X error ends, and on a desktop one
-  comes (the todo's lost drawable): its rounds are run by a loop that runs such a
-  pass again and keeps what it wrote apart. A memory watchdog beside it logged
+  lost there, as under openbox it is not: unmapped for good, or destroyed. It shows with a
+  window closed 1 ms after its map and the next opened at once, 13 of 600; so `create`
+  makes a window's id one the window before had not.
+- `gpubench.sh` ends at the first pass an X error ends: its rounds are run by a
+  loop that runs such a pass again and keeps what it wrote apart. A memory watchdog beside it logged
   the X server and the compositor steady over 4,000 windows.
 - Where `HOME` cannot be written Mesa keeps no shader cache and llvmpipe compiles
   a window's shaders at each open, 3 s of a benchmark row and a message in the

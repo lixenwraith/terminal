@@ -8,7 +8,7 @@ retract [v0.40.0, v0.40.1]
 require (
 	github.com/ebitengine/purego v0.11.3
 	github.com/lixenwraith/color v0.3.0
-	github.com/lixenwraith/terminal v0.39.0
+	github.com/lixenwraith/terminal v0.39.1
 	golang.org/x/sys v0.51.0
 )
 
