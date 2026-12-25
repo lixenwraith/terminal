@@ -429,7 +429,15 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   (`XSetIOErrorHandler`) that returns. Xlib finds a server gone where it reads
   (`XPending`, a reply) and never where it writes: `_XSend` waits for an
   `xcb_writev` below 0, which returns 0. After it, requests stay in Xlib's 16 KB
-  buffer, and one that no longer fits is a NULL written through.
+  buffer, and one that no longer fits is a NULL written through: the very next, where a GL
+  driver has used the connection by XCB meanwhile. `XFlush` takes it back and reads, which
+  finds the loss first; `XPending` reads nothing while events are queued.
+- `XIfEvent` never returns once its server is gone, where the handlers do: it reads and
+  looks again for good, at full CPU. Xlib waits so for an input method's server alone, as a
+  method or a context is made or closed, and a panic out of the handler ends it (`waited`):
+  Go unwinds one through C, as its own tests have it. `ibus-daemon --xim` shows it, its
+  server there once `xprop -root XIM_SERVERS` names it, with `xDestroyIC` wrapped to kill
+  the X server first.
 - A server is killed under a window by `Process.Kill` on the `Xvfb` that `xvfb`
   returns; killed so, it leaves its socket and lock under `/tmp`.
 - Full screen is tried under a real manager with openbox on Xvfb, its `rc.xml` holding

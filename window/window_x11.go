@@ -27,6 +27,7 @@ type native struct {
 	held       bool       // in one of them, whose size is the manager's own, as last read
 	opening    bool       // the states are the window's own, for the manager to open it with
 	lost       bool       // the server went: no call on dpy follows, as one more may fault in Xlib
+	waits      bool       // in calls Xlib may wait in for an input method's server (waited)
 
 	// The input method keys are read through and the window's context there, 0 with
 	// none, whether it knows the keys are the window's, and the last press it took
@@ -113,7 +114,8 @@ type sizeHints struct {
 const hintMinSize, hintResizeInc, hintBaseSize = 1 << 4, 1 << 6, 1 << 8
 
 // run opens the window on $DISPLAY, reports to opened once the window manager has
-// placed it (settle), and is its thread until Close
+// placed it (settle), and is its thread until Close. A server that goes is one
+// EventClosed, found gone while the window is open or as it closes.
 func (w *Window) run(cfg Config, opened chan<- error) {
 	defer close(w.done)
 	// Xlib and the GL context belong to the thread that made them
@@ -122,7 +124,15 @@ func (w *Window) run(cfg Config, opened chan<- error) {
 		opened <- err
 		return
 	}
-	defer w.release()
+	gone, said := terminal.Event{Type: terminal.EventClosed}, false
+	defer func() {
+		if w.release(); w.lost && !said {
+			select {
+			case w.events <- gone:
+			default:
+			}
+		}
+	}()
 	w.settle(cfg.Fullscreen || cfg.Maximized)
 	wake := make(chan struct{})
 	end, err := w.watch(wake)
@@ -149,8 +159,10 @@ func (w *Window) run(cfg Config, opened chan<- error) {
 			w.heed()
 		}
 	}
-	if w.lost && w.post(terminal.Event{Type: terminal.EventClosed}) {
-		<-w.stop
+	if w.lost {
+		if said = w.post(gone); said {
+			<-w.stop
+		}
 	}
 }
 
@@ -249,23 +261,27 @@ func (w *Window) settle(asked bool) {
 }
 
 // release closes the window and what draws in it. What Xlib and GL hold of a display
-// whose server went is left to them: a call on it may fault.
+// whose server went is left to them, as a call on it may fault: one that goes meanwhile is
+// this window's to find as at any other time, so its display is known as its own until
+// that is closed, by when another window may have one in its place.
 func (w *Window) release() {
-	windows.Delete(w.dpy)
-	if w.lost {
-		imWindows.Delete(w.im)
-		return
-	}
-	if w.presenter != nil {
+	if w.presenter != nil && !w.lost {
 		w.presenter.release()
 		w.presenter = nil
+		// Takes the connection back from a GL driver and reads: a server gone is found ahead
+		// of the first request, which would have no buffer to be written in
+		xFlush(w.dpy)
 	}
-	if w.dpy != 0 {
+	if !w.lost {
 		w.closeIM()
+	}
+	if w.dpy != 0 && !w.lost {
 		xDestroyWindow(w.dpy, w.win)
 		xCloseDisplay(w.dpy)
-		w.dpy = 0
 	}
+	windows.CompareAndDelete(w.dpy, w)
+	imWindows.Delete(w.im)
+	w.dpy = 0
 }
 
 // watch has a goroutine send on wake whenever the X connection has input. It waits on

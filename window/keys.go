@@ -45,6 +45,8 @@ func (w *Window) openIM() {
 	if name := locale(""); name == "" || name == "C" || name == "POSIX" {
 		locale("C.UTF-8") // whose table is the whole one, a plain C's Latin-1's
 	}
+	w.waits = true
+	defer w.waited()
 	for _, named := range [...]string{"", "@im=none"} {
 		xSetLocaleModifiers(named)
 		im := xOpenIM(w.dpy, 0, 0, 0)
@@ -67,10 +69,22 @@ func (w *Window) closeIM() {
 	}
 	loaded.mu.Lock()
 	defer loaded.mu.Unlock()
+	w.waits = true
+	defer w.waited()
 	imWindows.Delete(w.im)
 	xDestroyIC(w.ic)
 	xCloseIM(w.im)
 	w.im, w.ic = 0, 0
+}
+
+// waited ends the calls Xlib may wait in for an input method's server, deferred by who
+// makes them: it waits in a loop that an X server gone never ends (XIfEvent), so the
+// loss is a panic out of it, serverLost's, and their maker returns.
+func (w *Window) waited() {
+	w.waits = false
+	if p := recover(); p != nil && p != errLost {
+		panic(p)
+	}
 }
 
 // focusIM tells the input method whether the keys are the window's

@@ -481,6 +481,17 @@ process. Who destroyed it is not found; the manager's frame for the window befor
 is suspected. Closes with the requests of both read as it happens (`xtrace`),
 and the window made again or the error posted as `EventClosed`.
 
+## An X server that goes may crash a GPU's open window
+
+- Priority: P3
+- Affected files: `window/window_x11.go` (`run`, `hint`)
+
+A GL driver takes the connection for requests of its own, and Xlib writes its next one,
+the server gone by then, through NULL: a title set after the server's end and before the
+window's thread has read of it ends the program (SIGSEGV, libX11 1.8.7). A window that
+closes takes the connection back first (`XFlush`). Closes with the same ahead of `heed`
+and of the iconify, off a frame's path, and ahead of `hint` behind a draw.
+
 ## A jump of the cell in a 4K window shows part of the last frame
 
 - Priority: P3
