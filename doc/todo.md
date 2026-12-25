@@ -31,10 +31,10 @@ Each host that draws was run without its real hardware:
   alterm's styles and cursors. Not run: a GPU Mesa drives, an X server with no
   compositor, a 4K display, FreeBSD on a desktop, `ssh -X` over a real link, a
   server of the other byte order, a visual with red in the low byte; `SetCell` and a
-  server that goes away on a GPU, `SetFullscreen` under a manager but openbox.
+  server that goes away on a GPU, and `SetFullscreen` under a manager but openbox.
 - The Android view: its tests, and a Go drawer over its texture. A strike swap
-  under a drawer's own thread, and the styles as a Java one paints them, need an app
-  on a device.
+  under a drawer's own thread, and the styles and a `Take`'s slots as a Java one paints
+  them, need an app on a device.
 - The page run by its own script (`program`, `web/frame.js`): under Node against a
   canvas that records its calls, and in headless Chromium by WebGL and in 2D. Not run:
   another browser.
@@ -266,35 +266,32 @@ keeps such a link full at no cost in latency.
 
 ## The rest of Unicode is not in the atlas
 
-- Priority: P2, its second half after a texture makes slots on demand
-- Affected files: `atlas/`, `tool/font-atlas/font-atlas.py`, `glyph/atlas.go`,
-  `glyph/raster.go`
+- Priority: P2
+- Affected files: `atlas/`, `tool/font-atlas/font-atlas.py`, `glyph/atlas.go`
 
 `hack.bin` holds 3,468 runes, 271 KB. Of Unicode 17's that a cell draws 26,651 of one
 column are missing, which come to 2.0 MB at the three strikes, and 126,725 of two, 16.0
 MB, 13.0 of it Han. GNU Unifont, under the SIL OFL 1.1, has 23,150 and 44,870 of them,
-1.8 and 5.6 MB. Each shows ▯, but where a window's raster has a font of `Font.Fallback`.
+1.8 and 5.6 MB. Each shows ▯, but where a face of `Font.Fallback` has it.
 
 Closes with a file and a function of its own for each chunk, the scripts of one column,
 kana and Hangul, Han and emoji, so that a binary carries those it calls and a program may
-call all; a font file's glyphs two columns wide; and a `Font` made of several. A
-texture of 45,000 pairs is 26 MB at the largest strike, so the wide chunks wait for its
-slots made as frames bring runes (below).
+call all; a wide chunk's strikes twice as wide as Hack's, 24x24 the largest, which a font
+file takes; and a chunk as a `Face`, whose `Cover` is the strike of the size asked for, a
+set bit 255. In a `Fallback` it then takes a texture's slots as frames bring its runes, where
+45,000 pairs whole are 26 MB at the largest strike.
 
 ## Nerd Fonts icon sets
 
 - Priority: P3, after the owner's review
-- Affected files: `tool/font-atlas/font-atlas.py`, `atlas/`, `glyph/atlas.go`
-  (`Texture`)
+- Affected files: `tool/font-atlas/font-atlas.py`, `atlas/`
 
 The face is Hack's own glyphs, its seven Powerline ones among them; no Nerd Fonts
-icon set is baked. Three things stand in the way: each set comes under a license
-of its own, which the owner has not reviewed; the icons read poorly as one-bit
-glyphs in a 12x24 cell, and worse below; and a set is thousands of glyphs, where
-a strike's texture holds a slot for every glyph of its font, so a bitmap host
-would need slots made as frames bring runes, as the page's mask makes them.
-Closes with the review, then one set baked as a font file of its own and judged
-from `dump`, and slots on demand only if it stays.
+icon set is baked. Two things stand in the way: each set comes under a license
+of its own, which the owner has not reviewed; and the icons read poorly as one-bit
+glyphs in a 12x24 cell, and worse below. Its thousands of glyphs do not: a chunk that
+is a `Face` (above) takes slots as frames bring them. Closes with the review, then one
+set baked as a font file of its own and judged from `dump`.
 
 ## No guard on macOS
 
@@ -374,29 +371,26 @@ where that one has no server or its server goes: one started later, or started
 again, is read by the next window alone. Closes with the one named tried again as
 focus comes in.
 
-## A wide rune has no glyph in a window or a view
+## No face reads a font file, nor draws a glyph in colors
 
 - Priority: P2, after lixenwraith/font has an engine
-- Affected files: `glyph/raster.go` (`asked`), `glyph/atlas.go` (`Texture`),
-  `window/gl.go`, `android/view.go`, `README.md`, `doc/window.md`
+- Affected files: `glyph/atlas.go` (`Face`), `glyph/raster.go`, `window/gl.go`
 
-Hack holds no wide rune, so a pair draws ▯ across its two cells, where a page
-draws the rune from the system's fonts. A raster asks the faces of `Font.Fallback`,
-and none reads a file yet: lixenwraith/font's own todo has the engine, and what
-x/image refuses or cannot draw. Owed here:
+A window and a view draw a wide rune, a cluster and an emoji as the faces of
+`Font.Fallback` give them, and none reads a file yet: lixenwraith/font's own todo has the
+engine, and what x/image refuses or cannot draw. What it gives is a mask. A glyph in
+colors, as an emoji's is, is pixels: a second interface, found by assertion on a `Face`,
+and no change to `Cover`. Closes with both, each an item of lixenwraith/font's.
 
-- What a face covered is kept, once a rune, a size and a style, within a bound, so
-  `Cover` is never on a frame's path twice. Until then a raster asks at each draw.
-- A texture takes a face's glyph, in a slot made as a frame first brings the rune or the
-  cluster, two for a pair. Until then a GPU's window and a phone's view draw ▯, and
-  a cluster's first rune alone. The shader has to read a texel in the raster's 64 shades,
-  or it is a shade off, and a phone's drawer asks `AtlasChanged` before `Take`, so it
-  would not hold a slot that `Take` made.
-- A glyph in colors, as an emoji's is, is pixels and no mask: a second interface, found
-  by assertion on a `Face`, and no change to `Cover`.
+## A wide rune's width is searched for at every cell
 
-Closes with the first two, and a line of CJK in a GPU's window and in a phone's view the
-raster's pixels; the third is an item of lixenwraith/font's too.
+- Priority: P3
+- Affected files: `output.go` (`RuneWidth`, `pairs`)
+
+`CellGlyph` asks for the width of the rune in each half of a pair, which `RuneWidth` finds
+in Unicode's tables by a search: some 1,000 of the 1,400 instructions a cell of wide runes
+takes in a texture's frame, where a letter's takes 290 in all. Closes with a wide rune found
+as `plain` has those of one column, by a bit.
 
 ## The Windows console backend has run under Wine alone
 
@@ -424,6 +418,15 @@ ends the program on the alternate screen. Closes with the decision whether the
 Terminal takes `os.Interrupt` on Windows as it takes a close, which would take
 a generated Ctrl+C too, the SIGINT Unix leaves to the program, and a run on
 Windows.
+
+## A view of the raster's pixels colors no underline of its own
+
+- Priority: P3
+- Affected files: `frames.go` (`FrameEncoder`), `glyph/raster.go` (`Frame`)
+
+`Frames` puts the underlines' colors behind a frame of cells and hands an encoder none, so
+an `android.View` with `Config.Raster` draws every underline in the text's color. Closes
+with the encoder handed them.
 
 ## A host's cursor is in its cell's own colors
 
@@ -472,14 +475,16 @@ each row's bits read at its offset.
 ## A window opened as another closes may lose its drawable
 
 - Priority: P3
-- Affected files: `window/gl.go` (`xError`), `window/window_x11.go`
+- Affected files: `window/window_x11.go` (`create`)
 
-Under GNOME's XWayland one window of some 4,000 that `BenchmarkPresent` opened,
-each as the one before it closed and under its id, was gone in its first frames:
-`X_PutImage` to it failed with `BadDrawable`, which Xlib answers by ending the
-process. Who destroyed it is not found; the manager's frame for the window before
-is suspected. Closes with the requests of both read as it happens (`xtrace`),
-and the window made again or the error posted as `EventClosed`.
+The first window of a connection takes the id the last connection's had, and a manager
+not yet done with that one does to the new one what was the old one's due. Under GNOME's
+XWayland the new window is unmapped, and stays so, or destroyed; the next request of it
+(`X_PutImage`, `X_GetImage`, `X_GetProperty`) fails, which Xlib answers by ending the
+process. A desktop lost one of some 2,000 to 4,000 windows of `BenchmarkPresent` so.
+Under mutter 46, behind a window closed 3 ms after its map, 8 of 224 were lost, and none
+of 225 that each had an id of its own, past those of pixmaps made and freed first.
+Closes with such an id in `create`. The tests wait between windows (`rest`).
 
 ## An X server that goes may crash a GPU's open window
 

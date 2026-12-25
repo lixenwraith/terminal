@@ -5,6 +5,8 @@ package window
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"time"
@@ -83,6 +85,10 @@ const (
 	xManagerMask      = 1<<19 | 1<<20 // on the root window, what a manager hears
 	xaPrimary         = 1             // the PRIMARY selection's atom
 	xaAtom            = 4             // the ATOM property type
+	xaCardinal        = 6             // and CARDINAL
+	xaString          = 31            // and STRING
+	xaClientMachine   = 36            // the property WM_CLIENT_MACHINE
+	xaClass           = 67            // and WM_CLASS
 	propModeReplace   = 0
 	propNewValue      = 0         // a PropertyNotify's state
 	propWhole         = 1<<29 - 1 // in 32-bit units: whatever a property holds
@@ -207,6 +213,7 @@ func (w *Window) create(cfg Config) error {
 	// A request's words less its own header and a property's, in bytes
 	w.most = 4*int(max(xExtendedMaxRequestSize(w.dpy), xMaxRequestSize(w.dpy))) - 64
 	w.setTitle(cfg.Title)
+	w.identify(cfg.Class)
 	xSetWMProtocols(w.dpy, w.win, &w.deleteAtom, 1)
 	w.state, w.stateFull = xInternAtom(w.dpy, "_NET_WM_STATE", 0), xInternAtom(w.dpy, "_NET_WM_STATE_FULLSCREEN", 0)
 	w.stateMax = [2]uintptr{xInternAtom(w.dpy, "_NET_WM_STATE_MAXIMIZED_VERT", 0), xInternAtom(w.dpy, "_NET_WM_STATE_MAXIMIZED_HORZ", 0)}
@@ -222,6 +229,21 @@ func (w *Window) create(cfg Config) error {
 	w.openIM()
 	xMapWindow(w.dpy, w.win)
 	return nil
+}
+
+// identify names the window's program ahead of its map, as a manager reads that once then: the
+// class, and the process with the machine it runs on, which EWMH has beside it
+func (w *Window) identify(class string) {
+	if class == "" && len(os.Args) > 0 {
+		class = filepath.Base(os.Args[0])
+	}
+	both := class + "\x00" + class + "\x00"
+	xChangeBytes(w.dpy, w.win, xaClass, xaString, 8, propModeReplace, both, int32(len(both)))
+	if machine, err := os.Hostname(); err == nil {
+		pid := uintptr(os.Getpid())
+		xChangeBytes(w.dpy, w.win, xaClientMachine, xaString, 8, propModeReplace, machine, int32(len(machine)))
+		xChangeProperty(w.dpy, w.win, xInternAtom(w.dpy, "_NET_WM_PID", 0), xaCardinal, 32, propModeReplace, &pid, 1)
+	}
 }
 
 // settle takes the size the window manager places the window at, so Size is the

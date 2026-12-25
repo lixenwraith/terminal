@@ -217,11 +217,27 @@ func (p *player) step(k int) {
 	}
 }
 
-// BenchmarkPresent times a frame through the window: copy, raster or records and
-// the host's present, by each presenter it has, finished before the next frame,
-// which changes none of its cells, a seventh, every one, or moves them a row. Its
-// shapes are a window's pixels and its cell, the strike's own 12x24 or that
-// stretched by 2 or by 1.5. swap-ns/op is the part GL's swaps took.
+// marked is a face that draws every rune and cluster but one, each its own pixels
+type marked struct{}
+
+const unmarked = '\U000f0000'
+
+func (marked) Cover(mask []byte, runes []rune, _, _, _ int) bool {
+	seed := uint64(1)
+	for _, r := range runes {
+		seed = (seed ^ uint64(r)) * 0x9e3779b97f4a7c15
+	}
+	for i := range mask {
+		mask[i] = byte((seed ^ uint64(i)) * 0xd6e8feb86659fd93 >> 56)
+	}
+	return runes[0] != unmarked
+}
+
+// BenchmarkPresent times a frame through the window: copy, raster or records and the host's
+// present, by each presenter it has, finished before the next frame, which changes none of its
+// cells, a seventh, every one, or moves them a row, or is all wide runes, each drawn before or
+// none. Its shapes are a window's pixels and its cell, the strike's own 12x24 or that stretched
+// by 2 or by 1.5. swap-ns/op is the part GL's swaps took.
 func BenchmarkPresent(b *testing.B) {
 	for _, shape := range []struct {
 		name string
@@ -235,26 +251,36 @@ func BenchmarkPresent(b *testing.B) {
 	} {
 		for _, load := range []struct {
 			name  string
-			every int // one cell of as many changes; none for 0, and for -1 the rows move
-		}{{"changed=0%", 0}, {"changed=14%", 7}, {"changed=100%", 1}, {"scrolled=1", -1}} {
+			every int // one cell of as many changes, none for 0, or one of those below
+		}{{"changed=0%", 0}, {"changed=14%", 7}, {"changed=100%", 1}, {"scrolled=1", rowsMove}, {"wide=kept", wideKept}, {"wide=new", wideNew}} {
 			for _, with := range presenters {
+				wide := load.every == wideKept || load.every == wideNew
+				if wide && (shape.cfg.Cell != 0 || shape.cfg.Scale != 0) {
+					continue
+				}
 				b.Run(fmt.Sprintf("%s/%s/presenter=%s", shape.name, load.name, with), func(b *testing.B) {
 					runtime.LockOSThread()
 					defer runtime.UnlockOSThread()
 					cfg := shape.cfg
 					cfg.Title, cfg.Font = "bench", atlas.Hack()
-					w, finish := benchWindow(b, cfg, with)
-					defer w.release()
 					frames := gameFrames(cfg.Cols*cfg.Rows, max(load.every, 0))
-					if load.every < 0 {
+					if wide {
+						cfg.Font.Fallback = []glyph.Face{marked{}}
+						defer func() { cfg.Font.Fallback = nil }()
+						frames = wideFrames(cfg.Cols*cfg.Rows, load.every == wideNew)
+					} else if load.every == rowsMove {
 						frames[1] = slices.Concat(frames[0][cfg.Cols:], frames[0][:cfg.Cols])
 					}
-					w.Flush(frames[0], cfg.Cols, cfg.Rows)
-					w.present()
+					w, finish := benchWindow(b, cfg, with)
+					defer w.release()
+					for _, frame := range frames {
+						w.Flush(frame, cfg.Cols, cfg.Rows)
+						w.present()
+					}
 					b.ResetTimer()
 					swapWait = 0
 					for i := range b.N {
-						w.Flush(frames[(i+1)%2], cfg.Cols, cfg.Rows)
+						w.Flush(frames[i%len(frames)], cfg.Cols, cfg.Rows)
 						w.present()
 						finish()
 					}
@@ -271,10 +297,34 @@ func BenchmarkPresent(b *testing.B) {
 // had finished: what a compositor that takes one when it draws makes a frame wait
 var swapWait time.Duration
 
+// The loads of BenchmarkPresent that change no cell of so many: a row more at the foot, and
+// wide runes in every cell, held since the frame before last or drawn for this one
+const rowsMove, wideKept, wideNew = -1, -2, -3
+
+// wideFrames are frames of n cells of wide runes, no two of one alike: two of the same runes, or
+// as many of others as leave none of the first held once they are shown
+func wideFrames(n int, others bool) (frames [][]terminal.Cell) {
+	count, by := 2, 0
+	if others {
+		count, by = max(3, 1+2*(8<<20/(12*24))/n), n/2
+	}
+	for k := range count {
+		frame := make([]terminal.Cell, n)
+		for i := range frame {
+			frame[i] = terminal.Cell{Fg: color.RGB{R: uint8(i / 2), G: uint8(200 + k)}, Bg: color.RGB{B: uint8(i / 7)}, Attrs: terminal.AttrSpacer}
+			if i%2 == 0 {
+				frame[i].Rune, frame[i].Attrs = 0x20000+rune(k*by+i/2), terminal.AttrWide
+			}
+		}
+		frames = append(frames, frame)
+	}
+	return frames
+}
+
 // gameFrames are two frames where every cell has a glyph and a background, as a
 // game frame does, differing in one cell of every, in none for 0
-func gameFrames(n, every int) [2][]terminal.Cell {
-	frames := [2][]terminal.Cell{make([]terminal.Cell, n), make([]terminal.Cell, n)}
+func gameFrames(n, every int) [][]terminal.Cell {
+	frames := [][]terminal.Cell{make([]terminal.Cell, n), make([]terminal.Cell, n)}
 	for i := range n {
 		frames[0][i] = terminal.Cell{Rune: rune('!' + i%90), Fg: color.RGB{R: uint8(i), G: 200}, Bg: color.RGB{B: uint8(i / 7)}}
 		frames[1][i] = frames[0][i]

@@ -3,7 +3,9 @@ package android
 import (
 	"bytes"
 	"encoding/binary"
+	"math/rand/v2"
 	"slices"
+	"sync"
 	"testing"
 
 	"github.com/lixenwraith/color"
@@ -272,5 +274,364 @@ func TestAViewShowsTheCursorAsItsDrawerReadsFrames(t *testing.T) {
 				t.Errorf("under %+v a take has %d records, the last of cell %d", c, n, last)
 			}
 		}
+	}
+}
+
+// phone is a view's drawer in another runtime: the texture it was handed, whether each slot
+// was, and the cells of the frame it holds
+type phone struct {
+	t          *testing.T
+	w, h       int
+	mask       []byte
+	handed     []bool
+	cols, rows int
+	cells      [][3]uint32 // a cell's slot, foreground and background
+	under      map[int]uint32
+}
+
+func word(b []byte, i int) uint32 { return binary.LittleEndian.Uint32(b[4*i:]) }
+
+// hold has p hold a texture, and no frame
+func (p *phone) hold(atlas []byte) {
+	*p = phone{t: p.t, w: int(word(atlas, 0)), h: int(word(atlas, 1)), mask: bytes.Clone(atlas[12:]),
+		handed: slices.Repeat([]bool{true}, int(word(atlas, 2)))}
+}
+
+// take takes what a View's Take gave, and reports how many cells it changed and how many slots
+// it brought
+func (p *phone) take(frame []byte) (changed, slots int) {
+	p.t.Helper()
+	if frame == nil {
+		return 0, 0
+	}
+	cols, rows, n := int(word(frame, 0)), int(word(frame, 1)), int(word(frame, 2))
+	if cols != p.cols || rows != p.rows {
+		p.cols, p.rows, p.cells, p.under = cols, rows, make([][3]uint32, cols*rows), map[int]uint32{}
+	}
+	at, own := 3+4*n, map[int]uint32{}
+	for ; 4*at < len(frame) && word(frame, at) != 0xffffffff; at += 2 {
+		own[int(word(frame, at))] = word(frame, at+1)
+	}
+	if 4*at < len(frame) { // the slots it made, ahead of the cells that name them
+		size := p.w * p.h
+		if more := int(word(frame, at+1)) - len(p.handed); more > 0 {
+			p.handed, p.mask = append(p.handed, make([]bool, more)...), append(p.mask, make([]byte, more*size)...)
+		}
+		for runs := frame[4*at+8:]; len(runs) > 0; {
+			first, n := int(word(runs, 0)), int(word(runs, 1))
+			runs = runs[8+copy(p.mask[first*size:][:n*size], runs[8:]):]
+			for i := range n {
+				p.handed[first+i] = true
+			}
+			slots += n
+		}
+	}
+	for r := range n {
+		i, c := int(word(frame, 3+4*r)), [3]uint32{word(frame, 4+4*r), word(frame, 5+4*r), word(frame, 6+4*r)}
+		if slot := int(int32(c[0])); slot >= 0 && (slot >= len(p.handed) || !p.handed[slot]) {
+			p.t.Fatalf("cell %d is slot %d, which the drawer was not handed", i, slot)
+		}
+		if p.cells[i] = c; own[i] != 0 {
+			p.under[i] = own[i]
+		} else {
+			delete(p.under, i)
+		}
+	}
+	return n, slots
+}
+
+// pixels is the frame held as glyph.Raster has it, a texel the share of 255 nearest to one of
+// its 64 shades
+func (p *phone) pixels() []byte {
+	pix := make([]byte, 4*p.cols*p.w*p.rows*p.h)
+	for i, c := range p.cells {
+		slot, fg, bg := int(int32(c[0])), c[1], c[2]
+		over := func(slot int, color uint32) {
+			for px := range p.w * p.h {
+				shade := 64
+				if slot >= 0 {
+					shade = (int(p.mask[slot*p.w*p.h+px])*64 + 127) / 255
+				}
+				to := pix[4*((i/p.cols*p.h+px/p.w)*p.cols*p.w+i%p.cols*p.w+px%p.w):][:4]
+				for k := range 3 {
+					to[k] = byte((int(color>>(16-8*k)&0xff)*shade + int(to[k])*(64-shade) + 32) / 64)
+				}
+				to[3] = 0xff
+			}
+		}
+		if over(-1, bg); slot >= 0 {
+			over(slot, fg)
+		}
+		if fg>>24&0x08 != 0 { // underlined, by its shape
+			line, ok := p.under[i]
+			if !ok {
+				line = fg
+			}
+			over(int(bg>>27&3), line)
+		}
+		for bit, slot := range map[uint32]int{bg >> 24 & 0x04: 4, fg >> 24 & 0x40: 5, fg >> 24 & 0x80: 6} {
+			if bit != 0 {
+				over(slot, fg)
+			}
+		}
+	}
+	return pix
+}
+
+// inked is a face that draws each rune and cluster but one as pixels of its own
+type inked struct{}
+
+const uninked = '\U000f0000'
+
+func (inked) Cover(mask []byte, runes []rune, _, _, _ int) bool {
+	seed := uint64(1)
+	for _, r := range runes {
+		seed = (seed ^ uint64(r)) * 0x9e3779b97f4a7c15
+	}
+	for i := range mask {
+		mask[i] = byte((seed ^ uint64(i)) * 0xd6e8feb86659fd93 >> 56)
+	}
+	return runes[0] != uninked
+}
+
+// player flushes frames to a view as its program does: letters, wide runes, clusters and one no
+// face has, in every style, of which each step changes some, moves the rows or gives a cluster
+// another name
+type player struct {
+	v          *View
+	rng        *rand.Rand
+	cols, rows int
+	cells      []terminal.Cell
+	plane      [][]terminal.Extra
+	names      map[rune]string
+	cursor     terminal.Cursor
+}
+
+func (p *player) change(i int) {
+	c := terminal.Cell{Rune: 'a' + p.rng.Int32N(26), Fg: color.RGB{R: uint8(p.rng.Uint32()), G: 180}, Bg: color.RGB{B: uint8(p.rng.Uint32())},
+		Attrs: terminal.Attr(p.rng.Uint32()&p.rng.Uint32()) & terminal.AttrStyle}
+	switch kind := p.rng.IntN(5); {
+	case kind == 0:
+		c.Rune = []rune{uninked, 'ꙮ', uninked + 1 + p.rng.Int32N(60000)}[p.rng.IntN(3)]
+	case kind < 4:
+		if c.Rune = 0x20000 + p.rng.Int32N(100000); kind == 3 { // Han of the second plane
+			c.Rune = terminal.ClusterFirst + p.rng.Int32N(12)
+		}
+		if i%p.cols < p.cols-1 && p.rng.IntN(4) > 0 {
+			c.Attrs |= terminal.AttrWide
+			p.cells[i+1] = terminal.Cell{Fg: c.Fg, Bg: c.Bg, Attrs: c.Attrs&^terminal.AttrWide | terminal.AttrSpacer}
+		}
+	}
+	p.cells[i] = c
+}
+
+func (p *player) step() {
+	if cols, rows := p.v.Size(); cols != p.cols || rows != p.rows {
+		p.cols, p.rows, p.cells, p.plane = cols, rows, make([]terminal.Cell, cols*rows), make([][]terminal.Extra, rows)
+		for i := range p.cells {
+			p.change(i)
+		}
+	}
+	for range p.rng.IntN(1 + len(p.cells)/3) {
+		p.change(p.rng.IntN(len(p.cells)))
+	}
+	if by := p.rng.IntN(p.rows); p.rng.IntN(4) == 0 {
+		copy(p.cells, p.cells[by*p.cols:])
+	}
+	if y := p.rng.IntN(p.rows); p.rng.IntN(3) == 0 && !p.v.raster { // whose encoder is handed no plane
+		p.plane[y] = slices.Repeat([]terminal.Extra{{Under: color.RGB{G: uint8(y), B: 99}, Kind: terminal.UnderRGB}}, p.rng.IntN(p.cols+1))
+	}
+	for range p.rng.IntN(3) {
+		n := terminal.ClusterFirst + p.rng.Int32N(12)
+		p.names[n] = []string{"e\u0301", "漢\u0301", "👩\u200d👩\u200d👧", "❤\ufe0f", "", string(uninked) + "\u0301"}[p.rng.IntN(6)]
+		p.v.SetCluster(n, p.names[n])
+	}
+	if p.rng.IntN(3) == 0 {
+		p.cursor = terminal.Cursor{X: p.rng.IntN(p.cols), Y: p.rng.IntN(p.rows), Visible: true, Shape: terminal.CursorShape(p.rng.IntN(7))}
+		p.v.SetCursor(p.cursor)
+	}
+	p.v.FlushExtras(p.cells, p.plane, p.cols, p.rows)
+}
+
+// picture is the frame flushed last as the raster of a strike draws it
+func (p *player) picture(a *glyph.Atlas) []byte {
+	r := glyph.NewRaster(a)
+	for n, runes := range p.names {
+		r.SetCluster(n, runes)
+	}
+	r.SetCursor(p.cursor)
+	r.FlushExtras(p.cells, p.plane, p.cols, p.rows)
+	return r.Pix()
+}
+
+// inkedView is a view over Hack with a face for what it lacks, and one that turns the bold's
+func inkedView(t *testing.T, raster bool) (*View, *phone, *player) {
+	font := atlas.HackFamily()
+	font.Fallback, font.Bold.Fallback = []glyph.Face{inked{}}, []glyph.Face{turned{}}
+	t.Cleanup(func() { font.Fallback, font.Bold.Fallback = nil, nil })
+	v := NewView(Config{Font: font, Raster: raster, Density: 1, Zoom: pinch})
+	v.Resize(150, 100)
+	d := &phone{t: t}
+	d.hold(v.Atlas())
+	return v, d, &player{v: v, rng: rand.New(rand.NewPCG(17, 18)), names: map[rune]string{}}
+}
+
+type turned struct{}
+
+func (turned) Cover(mask []byte, runes []rune, width, height, baseline int) bool {
+	drawn := inked{}.Cover(mask, runes, width, height, baseline)
+	slices.Reverse(mask)
+	return drawn
+}
+
+// TestATakeBringsTheSlotsItsCellsName: whatever a program flushes, names and points at and
+// however its player zooms and sizes the view between any two of the drawer's calls, in every
+// order of those, each frame taken names slots the drawer was handed by then alone and is the
+// raster's pixels, as a view of those hands them: wide runes, clusters in a column and in a
+// pair, in each style. One that made no slot ends with its records and the underlines' colors.
+func TestATakeBringsTheSlotsItsCellsName(t *testing.T) {
+	strikes := map[int]*glyph.Atlas{}
+	for _, a := range atlas.HackFamily().Strikes() {
+		strikes[a.Height] = a
+	}
+	for _, raster := range []bool{false, true} {
+		v, d, p := inkedView(t, raster)
+		taken, bare, crossed := 0, 0, 0
+		for step := range 1500 {
+			switch p.rng.IntN(12) {
+			case 0:
+				v.Zoom([]float64{0.5, 0.7, 1.4, 2}[p.rng.IntN(4)])
+			case 1:
+				v.Resize(60+p.rng.IntN(160), 30+p.rng.IntN(100))
+			case 2:
+				d.hold(v.Atlas()) // as a drawer made anew does, for which the program draws whole
+				v.Sync()
+				p.step()
+			case 3, 4:
+				if atlas := v.AtlasChanged(); atlas != nil {
+					d.hold(atlas)
+					crossed++
+				}
+			case 5, 6, 7:
+				p.step()
+			default:
+				frame := v.Take()
+				if frame == nil {
+					continue
+				}
+				taken++
+				got, slots := []byte(nil), 0
+				if raster {
+					got = frame[8:]
+				} else {
+					_, slots = d.take(frame)
+					got = d.pixels()
+				}
+				if slots == 0 {
+					bare++
+				}
+				if !bytes.Equal(got, p.picture(strikes[d.h])) {
+					t.Fatalf("raster %v, step %d: a frame of %dx%d cells of the strike %d high, %d slots brought, is not the raster's",
+						raster, step, p.cols, p.rows, d.h, slots)
+				}
+			}
+		}
+		if taken < 200 || bare < 20 || crossed < 20 {
+			t.Errorf("%d frames taken, %d with no slot, over %d strikes: too few to have tried it", taken, bare, crossed)
+		}
+	}
+}
+
+// TestThreadsOfItsOwnLeaveADrawerTheLastFrame: with a program, its player and the drawer on a
+// goroutine each, every frame taken names slots the drawer was handed by then alone, and once
+// the others are done it holds the last frame as the raster draws it
+func TestThreadsOfItsOwnLeaveADrawerTheLastFrame(t *testing.T) {
+	for round := range 8 {
+		v, d, p := inkedView(t, false)
+		p.rng = rand.New(rand.NewPCG(uint64(round), 19))
+		var others sync.WaitGroup
+		others.Go(func() {
+			for range 60 {
+				p.step()
+			}
+		})
+		others.Go(func() {
+			rng := rand.New(rand.NewPCG(uint64(round), 20))
+			for range 60 {
+				v.Zoom([]float64{0.5, 2}[rng.IntN(2)])
+				v.Resize(60+rng.IntN(160), 30+rng.IntN(100))
+			}
+		})
+		done := make(chan struct{})
+		go func() { others.Wait(); close(done) }()
+		draw := func() (drew bool) {
+			atlas := v.AtlasChanged()
+			if atlas != nil {
+				d.hold(atlas)
+			}
+			n, _ := d.take(v.Take())
+			return n > 0 || atlas != nil
+		}
+		for running := true; running; draw() {
+			select {
+			case <-done:
+				running = false
+			default:
+			}
+		}
+		p.step() // the grid the player left
+		for draw() {
+		}
+		for _, a := range atlas.HackFamily().Strikes() {
+			if a.Height == d.h && !bytes.Equal(d.pixels(), p.picture(a)) {
+				t.Fatalf("round %d: the drawer's %dx%d cells of the strike %d high are not the last frame", round, d.cols, d.rows, d.h)
+			}
+		}
+	}
+}
+
+// TestPastItsMostAViewsDrawerShowsEachCellsOwnGlyph: frames that bring more glyphs than the 8 MiB
+// a texture keeps, their cells changed, moved and named anew, are the raster's pixels through
+// the drawer; of one that asks for more by itself what comes past that many is ▯
+func TestPastItsMostAViewsDrawerShowsEachCellsOwnGlyph(t *testing.T) {
+	v, d, p := inkedView(t, false)
+	v.Resize(100*12, 40*24)
+	v.Zoom(2) // 24 dp at a density of 1
+	face := atlas.HackFamily().Strike(24)
+	p.step()
+	brought := 0
+	for step := range 75 {
+		if atlas := v.AtlasChanged(); atlas != nil {
+			d.hold(atlas)
+		}
+		_, slots := d.take(v.Take())
+		if brought += slots; step%3 == 0 && (d.h != face.Height || !bytes.Equal(d.pixels(), p.picture(face))) {
+			t.Fatalf("step %d: a frame of the strike %d high that brought %d slots is not the raster's", step, d.h, slots)
+		}
+		for range 2 * len(p.cells) {
+			p.change(p.rng.IntN(len(p.cells)))
+		}
+		p.step()
+	}
+	most := 8 << 20 / (face.Width * face.Height)
+	if brought < 2*most {
+		t.Errorf("%d slots brought are too few to have tried a texture of %d", brought, most)
+	}
+
+	v, d, p = inkedView(t, false)
+	v.Resize(240*12, 130*24)
+	v.Zoom(2)
+	p.cols, p.rows, p.cells = 240, 130, make([]terminal.Cell, 240*130)
+	for i := range p.cells {
+		p.cells[i] = terminal.Cell{Rune: 0x100000 + rune(i), Fg: color.RGB{R: uint8(i), G: 180}}
+	}
+	v.Flush(p.cells, p.cols, p.rows)
+	d.hold(v.AtlasChanged())
+	d.take(v.Take())
+	for i := most; i < len(p.cells); i++ {
+		p.cells[i].Rune = uninked
+	}
+	if !bytes.Equal(d.pixels(), p.picture(face)) {
+		t.Errorf("of a frame of %d glyphs the first %d are not its own and the rest ▯", len(p.cells), most)
 	}
 }

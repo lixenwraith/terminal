@@ -38,9 +38,8 @@ type Frames struct {
 	cursor Cursor    // drawn in each frame taken
 	over   overlay   // the cursor in the frame the drawer holds
 
-	bases   map[rune]rune // the first rune of each cluster named, drawn for it by an encoder of the drawer's own
+	bases   map[rune]rune // the first rune of each cluster named: RuneFrame has U+FFFD for some, by its width
 	renamed map[rune]bool // the clusters named since the last take
-	plain   []Cell        // next with those runes in place of the numbers
 }
 
 // overlay is the cursor as a frame has it: over the cells from the first up to the
@@ -98,7 +97,9 @@ func (o overlay) draw(frame []byte) {
 func NewFrames(encode FrameEncoder) *Frames { return &Frames{encode: encode} }
 
 // SetEncoder is for a drawer whose glyphs changed, which voids the frame it holds:
-// the newest frame is its to take again, every cell as encode writes it
+// the newest frame is its to take again, every cell as encode writes it. An encoder of
+// a program's own is handed the frame's cells as they are, a cluster by its number, whose
+// runes the program tells it.
 func (f *Frames) SetEncoder(encode FrameEncoder) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -184,8 +185,8 @@ func (f *Frames) FlushExtras(cells []Cell, extras [][]Extra, width, height int) 
 }
 
 // SetCluster has the next frame flushed draw anew the cells that hold n, the cluster runes
-// now and "" for none. A drawer of RuneFrame's records, told the text itself, has n in them;
-// an encoder of its own is handed the cluster's first rune in its place.
+// now and "" for none. A drawer has n in its records or its encoder in the cells, and is told
+// the runes beside this call.
 func (f *Frames) SetCluster(n rune, runes string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -263,24 +264,15 @@ func (f *Frames) Take() []byte {
 		}
 		changed = f.diff
 	}
-	encode, cells := f.encode, f.next
+	encode := f.encode
 	switch {
-	case encode == nil && f.bases == nil:
+	case encode != nil:
+	case f.bases == nil:
 		encode = RuneFrame
-	case encode == nil:
+	default:
 		encode = f.named
-	case f.bases != nil:
-		f.plain = append(f.plain[:0], f.next...)
-		for i := range f.plain {
-			if c := &f.plain[i]; c.Rune >= ClusterFirst {
-				if c.Rune = f.bases[c.Rune]; c.Rune == 0 {
-					c.Rune = utf8.RuneError
-				}
-			}
-		}
-		cells = f.plain
 	}
-	f.out = encode(f.out[:0], cells, f.fw, f.fh, changed)
+	f.out = encode(f.out[:0], f.next, f.fw, f.fh, changed)
 	if over.draw(f.out); len(f.under) > 0 {
 		f.out = appendUnder(f.out, f.under)
 	}

@@ -14,17 +14,22 @@ How the window shows a frame, and what that was measured to save.
   scales to the window's cell as the raster does, in whole numbers. The lines,
   which the raster has on a cell's whole pixels, are a texture made at each
   cell. The pixels are `glyph.Raster`'s at any zoom, and the raster draws none.
+- What the faces of a `Fallback` draw, wide runes and clusters, is in the mask too, in
+  slots the frame that first names them makes. Where the font has a face to ask, the mask's
+  texture is made with room for the 8 MiB of them a strike may come to have; the window's own
+  memory of them grows as they come.
 - A frame is the records of the cells it changed (`terminal.Frames`) and
-  uploads the rows of texels they lie in; one that changed none draws nothing.
-  A context that is lost fails its swap and is made again, with the mask and the
-  frame it held.
+  uploads the rows of texels they lie in, and the slots it made; one that changed none
+  draws nothing. A context that is lost fails its swap and is made again, with the mask and
+  the frame it held.
 - A GPU that compiles no such shader, for want of a 32-bit float in a fragment,
-  or whose textures hold no strike's mask, shows the raster's picture as one
-  texture, drawn at the strike's cell and stretched.
-- A cluster's runes reach the window by `SetCluster` and wait for its next frame, told
-  to whatever draws that ahead of it, and all of them again to the raster of a strike a
-  zoom comes to. The raster asks the font's faces for a cluster whole; the GPU's cells,
-  from the strike's mask alone, are its first rune.
+  or whose textures hold no strike's mask with that room, for which Hack's family takes
+  3,240 pixels a side, shows the raster's picture as one texture, drawn at the strike's
+  cell and stretched.
+- A cluster's runes reach the window by `SetCluster`, from any goroutine, and wait for its
+  next frame. The window keeps every name: its thread, which alone draws, tells those given
+  since to the raster or the mask ahead of the frame, and all of them to that of a strike a
+  zoom comes to.
 - Where the renderer is the CPU's (llvmpipe, softpipe, swrast), where EGL or no
   GL library loads, or where no context starts, the X server copies that picture
   instead. A display whose default visual is not 24- or 32-bit TrueColor, a byte
@@ -66,6 +71,126 @@ of pixels on, and is told both again at each cell a zoom or `SetCell` leaves.
   Told meanwhile, icewm gives it back as large as it was maximized, and openbox a row
   short. The window's states are read as the hints are told, since xfwm4 and icewm size
   it before they write them.
+
+## Whose window it is
+
+An X window names its program before its manager maps it. Windows takes none of this.
+
+- Both parts of `WM_CLASS`, instance and class, are `Config.Class`, or the program's file name
+  where that is empty. A manager's rules match either.
+- A dock finds a window's desktop entry by them, GNOME's in this order: an entry whose
+  `StartupWMClass` is the name, letter for letter; the one whose file is called that,
+  `vif.desktop` for a program `vif`; and that in lower case. So an entry called as its program
+  is needs neither the line nor a `Class`. For one of another name, as
+  `org.example.App.desktop`, the program sets `Class: "org.example.App"`, or the entry says
+  `StartupWMClass=` and the program's file name.
+- Two builds under two file names are two classes until `Class` names both.
+- `_NET_WM_PID` is the program's process, by which a tool finds its windows (`xdotool search
+  --pid`), and `WM_CLIENT_MACHINE` the machine that number is of, as over `ssh -X` that is not
+  the server's. It is the name the machine has for itself, which may lack the domain EWMH asks
+  for; a machine that has none gives neither.
+
+## What faces draw, measured
+
+A screen of letters, every cell changed, beside one of wide runes a `Fallback`'s face draws,
+each drawn before or none. `BenchmarkPresent` through the server's copy on Xvfb, two cores of
+a VM, v0.38.4 and v0.39.0 in turn seven times, the medians, milliseconds a frame.
+
+```
+                     letters            wide, drawn before   wide, none drawn before
+                     v0.38.4  v0.39.0   v0.38.4  v0.39.0     v0.38.4  v0.39.0
+1920x1080 12x24      7.1      5.9       57       8.0         59       17
+3840x2160 12x24      27       25        237      36          249      66
+```
+
+- v0.38.4's raster asked its faces at every draw, and scaled what they drew. The face here
+  takes 0.3 µs a glyph: one read from a file adds its own time to the last column alone, for
+  3,600 wide runes at 1080p and 14,400 at 4K.
+
+The same on a desktop, a GeForce GTX 1060 by NVIDIA's driver 580 under GNOME's XWayland,
+1920x1080 at 60 Hz, v0.39.0 in `gpubench.sh`'s nine rounds, the medians. The second figure of a
+GPU's is without its swap's wait for the compositor.
+
+```
+                     letters       wide, drawn before   wide, none drawn before
+a GPU's cells
+1920x1080 12x24      8.3   1.8     8.5   2.9            10.6  10.4
+3840x2160 12x24      8.4   3.1     8.4   5.3            41    41
+the server's copy
+1920x1080 12x24      5.5           7.3                  14
+3840x2160 12x24      18            25                   56
+```
+
+- A wide rune no frame had brought takes a GPU's window 2.1 to 2.5 µs more than one drawn
+  before, to be asked for, cut, kept and uploaded. A 4K screen of them is 28,800 slots of the
+  29,127 there are, so each such frame gives up those of the last.
+
+A frame of runes the strikes hold costs what it did. A GPU's cells on that desktop, v0.38.4 and
+v0.39.0 in turn with a second copy of v0.38.4:
+
+```
+                     v0.38.4                         v0.39.0
+                     0%     14%    100%   scrolled   0%     14%    100%   scrolled
+a frame
+1920x1080 12x24      0.064  8.3    8.3    8.3        0.064  8.4    8.3    8.4
+3840x2160 12x24      0.10   8.4    8.3    8.3        0.11   8.5    8.4    8.5
+3840x2160 24x48      0.075  8.4    8.5    8.3        0.097  8.2    8.3    8.4
+1908x1080 18x36      0.062  8.3    8.4    8.5        0.066  8.4    8.4    8.4
+3834x2160 18x36      0.071  8.3    8.3    8.4        0.076  8.3    8.4    8.4
+without its swap's wait
+1920x1080 12x24             1.1    1.7    1.7               1.1    1.8    1.6
+3840x2160 12x24             1.8    2.8    2.9               2.2    3.1    3.0
+3840x2160 24x48             1.2    1.7    1.6               1.2    1.8    1.7
+1908x1080 18x36             1.0    1.3    1.3               1.0    1.3    1.3
+3834x2160 18x36             1.4    2.1    2.3               1.5    2.6    2.3
+```
+
+- By every presenter there, a frame that changed cells moved by -4.4 to +7.5 % and the second
+  copy's by -3.8 to +3.6, neither's mean by more than 0.5. Without the swap's wait the cells
+  moved by -5.8 to +21 and the copy's by -12 to +14, their means by +4.3 and +3.9. The two rows
+  past the copy's, 14 % of 3840x2160 and all of 3834x2160, make the same calls of GL with the
+  same bytes, in 2.5 and 4.3 % fewer instructions.
+- With no GPU, on Xvfb, software GL too, those rows moved by -5 to +9 % at 1080p and the copy's
+  by -5 to +20; at 4K by -12 to +6 and -8 to +6. `BenchmarkRasterFlush` runs the same
+  instructions a frame to 0.02 %, but for one that changed nothing, 25 to 74 fewer.
+
+The records of a frame for a GPU or a view, `BenchmarkTexture`'s 240x66 cells: thousands of
+instructions a frame under callgrind, by the cells it changed.
+
+```
+                                 v0.38.4                   v0.39.0
+                                 2       14%     100%      2       14%     100%
+letters                          4.6     866     4,963     4.6     820     4,646
+wide, ▯ across each              6.7     3,179   21,152    6.9     3,345   22,308
+wide, a face's glyph drawn       6.6     3,181   21,171    8.8     3,623   24,264
+  before, ▯ in v0.38.4
+a Take of letters, one cluster   266     1,580   5,678     58      1,327   5,153
+  named
+```
+
+- `Texture.Frame` clears the two bits of a pair from its records, half a pair having a slot of
+  its own: one pass over a frame that has a pair in it, 7 instructions a record of the 1,400 a
+  cell of it takes. A frame with none is not walked, and is byte for byte v0.38.4's from a font
+  with no `Fallback`.
+- `BenchmarkTextureFrame`, letters on Hack, takes 6.4 % fewer: a cell's rune is no longer
+  looked at twice.
+- `Frames.Take` copied the whole frame once a cluster was named, to put its first rune in place
+  of its number: 17 µs of the 43 a `Take` of two changed cells took, 26 since.
+
+A strike's texture, as it is made and with all the slots its frames may add:
+
+```
+          Hack                                its family
+          slots    bytes      with all        slots    bytes      with all
+6x12      3,460    249,132    8,637,708       6,899    496,740    8,885,316
+8x16      3,461    443,020    8,831,628       6,900    883,212    9,271,820
+12x24     3,461    996,780    9,385,356       6,900    1,987,212  10,375,788
+```
+
+- The window holds the bytes there are, and a raster what faces drew, in room that doubles as it
+  fills, with an index beside them: past the most, 8.3 MiB of heap at 12x24 and 8.7 at 6x12, and
+  a raster at another cell than the strike's twice that. The GPU's texture is whole from the
+  start, where the font has a face to ask, and the size of the third column.
 
 ## Measured
 

@@ -43,6 +43,10 @@ type Config struct {
 	// own that may call Paste, and NoFullscreenChords Windows' F11 and Alt+Enter, for
 	// ones that may call SetFullscreen
 	NoPasteChords, NoFullscreenChords bool
+	// Class is the name X11 knows the program's windows by, both parts of WM_CLASS, which a
+	// manager's rules, a dock and a desktop entry match: "" for the program's file name.
+	// Windows has none.
+	Class string
 }
 
 // Window is a terminal.Host over a window of the platform's. Frames, Sync and the
@@ -215,7 +219,7 @@ func part(dst, plane [][]terminal.Extra, x, y, width, height int) [][]terminal.E
 }
 
 // SetCluster has n draw the cluster runes from the next frame on, "" for none: whole where
-// the raster draws and a face of Config.Font's Fallback has it, else its first rune
+// a face of Config.Font's Fallback has it, else its first rune
 func (w *Window) SetCluster(n rune, runes string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
