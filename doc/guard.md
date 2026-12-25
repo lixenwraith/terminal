@@ -55,18 +55,36 @@ the terminal goes nowhere; `Fini`, `Suspend` and `EmergencyReset` put it back.
 
 - That a program started it: its first line a Unix socket whose other end this user
   made, the record on it one this version writes, its two terminals terminals, and no
-  right its starter had not (set-user-ID). Else it ends with status 2, having touched
-  nothing. A program with another user's rights is refused one.
+  right its starter had not (set-user-ID). Else it ends with status 2, the terminal
+  untouched. A program with another user's rights is refused one.
 - What it writes to: the terminal it was handed. It opens one device by name, a kernel
   console the kernel hung up with the program's session, and only as the device it was
   handed.
 - A command is an absolute path, never searched for, started under the same name and
   held to the same checks.
-- On FreeBSD a process has its file's name, so the binary is linked, or copied where it
-  is on another file system, into a directory made for it (mode 0700), and both are gone
-  once the guard runs or fails to; a program killed in the millisecond between leaves
-  them in `$TMPDIR`. Where nothing can be run from there (`noexec`, no room) it runs under
-  the program's name, and a `pkill` of the program ends both.
+
+## The file it runs from on FreeBSD
+
+A process has its file's name there, so the binary is linked, or copied where it is on
+another file system, into a directory made for it under `$TMPDIR`: `terminal-guard` and a
+number, mode 0700. Where nothing can be run from there (`noexec`, no room) the guard runs
+under the program's name, and a `pkill` of the program ends both.
+
+- It stays as long as the terminal is the program's. The system has no name for a binary
+  whose place another file has taken, as in an upgrade, so a guard asked for after one was
+  lost runs from the file the first ran from, the version its program is. A first guard
+  asked for only then does not start.
+- It goes with the program. The guard takes it away, the last thing it does, whatever ended
+  its program or as `Fini` lets it go; `Fini` does where the guard was lost and no other is
+  there.
+- It is left there by a program killed with no guard beside it: one that asked for no other,
+  one that died in the same moment as its guard, or in the millisecond before the first ran.
+  Nothing reads it again. A link takes no room until the binary is replaced, a copy as much
+  as the binary; `ps` shows a guard that runs from one with its path.
+
+Keeping it costs a start nothing: `Init` with a guard took 22 ms before and 21 after from a
+link, and 118 and 126 from a copy of 3.6 MB, on an emulated 15.1 where a second build of the
+first was as far from it.
 
 ## A guard that ends first
 

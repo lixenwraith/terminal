@@ -556,6 +556,8 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   `pkg.freebsd.org/FreeBSD:15:amd64/quarterly`, copied in and put in by `pkg add
   -M`. The window's tests want `xorg-vfbserver`, `setxkbmap` and `xclip`, and for
   GL `mesa-libs`, `mesa-dri` and `llvm19`, `mesa-libs` again once those are in.
+- `kill -STOP` keeps an idle guest off the cores the host measures on, where qemu runs under
+  `setsid`: a session's own background command that stops is taken for ended, and killed.
 - It has no `/dev/ptmx`: `posix_openpt` is a system call. A session leader's
   exit revokes its terminal, so a harness reads the termios through the master.
   A process's own cost is `getrusage`'s context switches; emulation stretches
@@ -781,6 +783,12 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   terminal it revoked, and drops with `TIOCFLUSH` what a pty's far end has not read, where
   Linux has handed most of it over. A shell written in Go starts its children with SIGTSTP
   ignored there, unless it takes the signal itself.
+- Go's `syscall.ForkExec` hands a FreeBSD process its path for an `argv[0]` longer than
+  that, so a run named `terminal-guard` by `/root/a` or `./t.test` is no guard and runs the
+  program: the guard's start puts slashes ahead of a short path, and a test binary is run
+  there by a whole one.
+- `ensure` takes a guard that ended at once for one that is ready, both closing its line: a
+  test that wants a guard looks a moment later whether it is still there.
 - The keyboard of a real console is tried by hand: `/dev/tty8` in a container whose kernel
   has `CONFIG_VT`, and a `/dev/ttyvN` no `getty` has on FreeBSD, as the program's
   controlling terminal, killed as it leads its session and under a shell.

@@ -929,10 +929,11 @@ if err := terminal.Guard(term); err != nil {
   A program that sets its own later has the text of a panic there, and none on the screen.
 - FreeBSD names a process after its file, so there the binary runs from a link in a
   directory made for it under `$TMPDIR`, or from a copy where that is another file system.
-  A copy takes as much room as the binary until the guard ends: of the disk, or of memory
-  where that file system is in memory. A link takes none. Where neither can be run
-  (`noexec`, no room) the guard has the program's name, and a `pkill -9` by that name ends
-  both, the terminal left as it is.
+  It is there as long as the terminal is the program's, for another guard to run from where
+  one is lost after an upgrade. A copy takes as much room as the binary meanwhile: of the
+  disk, or of memory where that file system is in memory. A link takes none. Where neither
+  can be run (`noexec`, no room) the guard has the program's name, and a `pkill -9` by that
+  name ends both, the terminal left as it is.
 
 [doc/guard.md](doc/guard.md) has what the guard is and checks, and how often it comes too
 late.

@@ -307,16 +307,6 @@ what tells of a death ahead of the shell, and whether a terminal outlives the pr
 leads its session. Closes with those three answered on a Mac, and the tests of
 `guard_test.go` run there.
 
-## A guard lost on FreeBSD is not started again once the program's file is replaced
-
-- Priority: P2
-- Affected files: `console_freebsd.go` (`runOwnBinary`)
-
-`os.Executable` fails there once another file has the binary's name, as after an
-upgrade under a running program, and the guard is that binary run again: the first
-starts, and one asked for after an `EventGuardLost` does not. Closes with the link
-the first guard ran from, or its copy, kept for the next.
-
 ## A program cannot tell no guard here from a guard that failed
 
 - Priority: P3
