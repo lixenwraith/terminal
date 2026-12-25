@@ -13,6 +13,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -1234,18 +1235,65 @@ func TestTheTitleSetIsTheWindowsName(t *testing.T) {
 	w.SetTitle(title)
 	var got string
 	for until := time.Now().Add(5 * time.Second); got != title && time.Now().Before(until); time.Sleep(10 * time.Millisecond) {
-		var kind uintptr
-		var format int32
-		var n, after uint64
-		var data *byte
-		xGetWindowProperty(dpy, w.win, xInternAtom(dpy, "_NET_WM_NAME", 0), 0, propWhole, 0, 0, &kind, &format, &n, &after, &data)
-		if data != nil {
-			got = string(unsafe.Slice(data, n))
-			xFree(data)
-		}
+		_, got = property(dpy, w.win, "_NET_WM_NAME")
 	}
 	if got != title {
 		t.Errorf("the window is named %q, want %q", got, title)
+	}
+}
+
+// property is the type of a window's property, by its atom, and what it holds: its text, or its
+// words as Go prints them
+func property(dpy, win uintptr, name string) (kind uintptr, holds string) {
+	var format int32
+	var n, after uint64
+	var data *byte
+	xGetWindowProperty(dpy, win, xInternAtom(dpy, name, 0), 0, propWhole, 0, 0, &kind, &format, &n, &after, &data)
+	if data == nil {
+		return 0, ""
+	}
+	defer xFree(data)
+	if format == 32 { // a C long each
+		return kind, fmt.Sprint(unsafe.Slice((*uint64)(unsafe.Pointer(data)), n))
+	}
+	return kind, string(unsafe.Slice(data, n))
+}
+
+// TestAWindowNamesItsProgramAsItIsMapped: a manager finds on it, as it is asked to map it, the
+// class in both parts of WM_CLASS, the program's file name for none, and the program's process
+// beside the machine that runs it
+func TestAWindowNamesItsProgramAsItIsMapped(t *testing.T) {
+	xvfb(t)
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	machine, err := os.Hostname()
+	if err != nil {
+		t.Skip(err)
+	}
+	maps := xMapWindow
+	defer func() { xMapWindow = maps }()
+	const str, cardinal = 31, 6 // the predefined atoms STRING and CARDINAL
+	for class, name := range map[string]string{"org.example.App": "org.example.App", "": filepath.Base(os.Args[0])} {
+		w, mapped := newWindow(Config{Font: atlas.Hack(), Cols: 8, Rows: 4}), 0
+		xMapWindow = func(dpy, win uintptr) int32 {
+			mapped++
+			for _, want := range []struct {
+				property string
+				kind     uintptr
+				holds    string
+			}{{"WM_CLASS", str, name + "\x00" + name + "\x00"}, {"WM_CLIENT_MACHINE", str, machine}, {"_NET_WM_PID", cardinal, fmt.Sprint([]int{os.Getpid()})}} {
+				if kind, holds := property(dpy, win, want.property); kind != want.kind || holds != want.holds {
+					t.Errorf("with the class %q, %s is %q of type %d, want %q of %d", class, want.property, holds, kind, want.holds, want.kind)
+				}
+			}
+			return maps(dpy, win)
+		}
+		if err := w.create(Config{Class: class, Cols: 8, Rows: 4}); err != nil {
+			t.Fatal(err)
+		}
+		if w.release(); mapped != 1 {
+			t.Errorf("the window was mapped %d times", mapped)
+		}
 	}
 }
 

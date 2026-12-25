@@ -192,6 +192,9 @@ built for other targets too opens the window in a file under that constraint.
 - On X11 text is typed through the input method `XMODIFIERS` names (ibus, fcitx)
   or else Xlib's own, which reads dead keys and Compose sequences by the locale's
   table. Where none opens, a layout's own characters are typed all the same.
+- On X11 `Config.Class`, or the program's file name where it is empty, is the window's
+  class, by which a manager's rules, a dock and a desktop entry know it
+  ([doc/window.md](doc/window.md#whose-window-it-is)).
 - Ctrl with `=`, `-` or the wheel zooms once `Config.Zoom` names a range with a
   step, as `glyph.Zoom{Least: 4, Most: 40, Step: 0.5}` does, and Ctrl with `0`
   goes back to the font's own size. Ctrl-Shift-V and Shift-Insert post the

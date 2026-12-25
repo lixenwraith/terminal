@@ -72,6 +72,23 @@ of pixels on, and is told both again at each cell a zoom or `SetCell` leaves.
   short. The window's states are read as the hints are told, since xfwm4 and icewm size
   it before they write them.
 
+## Whose window it is
+
+An X window names its program before its manager maps it. Windows takes none of this.
+
+- Both parts of `WM_CLASS`, instance and class, are `Config.Class`, or the program's file name
+  where that is empty. A manager's rules match either.
+- A dock finds a window's desktop entry by them, GNOME's in this order: an entry whose
+  `StartupWMClass` is the name, letter for letter; the one whose file is called that,
+  `vif.desktop` for a program `vif`; and that in lower case. So an entry called as its program
+  is needs neither the line nor a `Class`. For one of another name, as
+  `org.example.App.desktop`, the program sets `Class: "org.example.App"`, or the entry says
+  `StartupWMClass=` and the program's file name.
+- Two builds under two file names are two classes until `Class` names both.
+- `_NET_WM_PID` is the program's process, which a manager ends where its window answers
+  nothing, and `WM_CLIENT_MACHINE` the machine it runs on, as over `ssh -X` that is not the
+  server's. A machine that says no name of its own gives neither.
+
 ## What faces draw, measured
 
 A screen of letters, every cell changed, beside one of wide runes a `Fallback`'s face draws,
