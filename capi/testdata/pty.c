@@ -392,10 +392,11 @@ static int guarding(const char *self, const char *path) {
 	if (pid < 0)
 		return perror("forkpty"), 1;
 	if (pid == 0) {
-		execl("/bin/sh", "sh", "-c", "\"$0\" --guarded \"$1\"; read line", self, path, (char *)NULL);
+		execl("/bin/sh", "sh", "-c", "read go; \"$0\" --guarded \"$1\"; read line", self, path, (char *)NULL);
 		_exit(2);
 	}
-	int had = tcgetattr(master, &found);
+	// The shell waits for a line, so the termios read here is the one the program finds
+	int had = tcgetattr(master, &found) || write(master, "\n", 1) != 1;
 	const char *left = NULL;
 	for (time_t end = time(NULL) + 10; !left && time(NULL) < end;) {
 		struct pollfd pf = {master, POLLIN, 0};

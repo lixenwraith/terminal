@@ -626,6 +626,9 @@ techniques, a bullet each. Delete a note the code has since made impossible.
 - A test never orders a cursor call against its frame's cells: one over `cursorWait` ahead
   goes alone, first. A binding's first calls take that long, 0.8 to 1.9 ms from Python's
   to its `flush` on a fast machine. A slow CI is played by a 2 ms sleep before the flush.
+- A test reads what it compares with before its program can change it: `forkpty`'s child
+  may run ahead of its parent, and a termios read late was the program's raw one, once in
+  some thirteen of CI's runs on FreeBSD. `pty.c`'s shell waits for a line first.
 - xterm answers DECRQSS (`ESC P $ q SP q ESC \`) with its cursor's shape, and
   `CSI 21 t` with its title once run with `-xrm 'XTerm*allowWindowOps: true'`. tmux
   3.4 answers neither: `display -p '#{pane_title}'` reads its title.
