@@ -23,9 +23,9 @@ How the window shows a frame, and what that was measured to save.
   draws nothing. A context that is lost fails its swap and is made again, with the mask and
   the frame it held.
 - A GPU that compiles no such shader, for want of a 32-bit float in a fragment,
-  or whose textures hold no strike's mask with that room, for which Hack takes 3,240
-  pixels a side, shows the raster's picture as one texture, drawn at the strike's cell and
-  stretched.
+  or whose textures hold no strike's mask with that room, for which Hack's family takes
+  3,240 pixels a side, shows the raster's picture as one texture, drawn at the strike's
+  cell and stretched.
 - A cluster's runes reach the window by `SetCluster`, from any goroutine, and wait for its
   next frame. The window keeps every name: its thread, which alone draws, tells those given
   since to the raster or the mask ahead of the frame, and all of them to that of a strike a
@@ -85,9 +85,10 @@ An X window names its program before its manager maps it. Windows takes none of 
   `org.example.App.desktop`, the program sets `Class: "org.example.App"`, or the entry says
   `StartupWMClass=` and the program's file name.
 - Two builds under two file names are two classes until `Class` names both.
-- `_NET_WM_PID` is the program's process, which a manager ends where its window answers
-  nothing, and `WM_CLIENT_MACHINE` the machine it runs on, as over `ssh -X` that is not the
-  server's. A machine that says no name of its own gives neither.
+- `_NET_WM_PID` is the program's process, by which a tool finds its windows (`xdotool search
+  --pid`), and `WM_CLIENT_MACHINE` the machine that number is of, as over `ssh -X` that is not
+  the server's. It is the name the machine has for itself, which may lack the domain EWMH asks
+  for; a machine that has none gives neither.
 
 ## What faces draw, measured
 
@@ -143,8 +144,10 @@ A strike's texture, as it is made and with all the slots its frames may add:
 12x24     3,461    996,780    9,385,356       6,900    1,987,212  10,375,788
 ```
 
-- The window holds the bytes there are, a raster too. The GPU's texture is whole from the start,
-  where the font has a face to ask, and the size of the third column.
+- The window holds the bytes there are, and a raster what faces drew, in room that doubles as it
+  fills, with an index beside them: past the most, 8.3 MiB of heap at 12x24 and 8.7 at 6x12, and
+  a raster at another cell than the strike's twice that. The GPU's texture is whole from the
+  start, where the font has a face to ask, and the size of the third column.
 
 ## Measured
 
