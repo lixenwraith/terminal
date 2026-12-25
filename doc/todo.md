@@ -31,8 +31,7 @@ Each host that draws was run without its real hardware:
   alterm's styles and cursors. Not run: a GPU Mesa drives, an X server with no
   compositor, a 4K display, FreeBSD on a desktop, `ssh -X` over a real link, a
   server of the other byte order, a visual with red in the low byte; `SetCell` and a
-  server that goes away on a GPU, `SetFullscreen` under a manager but openbox, and what a
-  `Fallback`'s faces draw on a GPU.
+  server that goes away on a GPU, and `SetFullscreen` under a manager but openbox.
 - The Android view: its tests, and a Go drawer over its texture. A strike swap
   under a drawer's own thread, and the styles and a `Take`'s slots as a Java one paints
   them, need an app on a device.
