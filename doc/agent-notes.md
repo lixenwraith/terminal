@@ -340,9 +340,24 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   lengths (`-test.benchtime 8x`, then `40x`), the self cost of `glyph`'s and the root's
   functions summed (`callgrind_annotate --auto=no --threshold=100`), one taken from the
   other. `--toggle-collect` on `Flush` loses its place as Go moves a stack.
+- That count takes the start of a run out only over many frames: at 8 and 40 two builds of one
+  code lay 20,000 instructions a frame apart, at 8 and 136 two. `-test.cpu 1` names a row
+  with no `-4` behind it, and a `-test.bench` that matches none counts the start alone, in
+  numbers that look like some.
 - A raster's pixels are set against a tag's by one overlay test run in both checkouts,
   which hashes every glyph of the four faces at some ten cells. It reads `atlas/*.bin`
-  by path, as a test in `glyph` cannot import `atlas`.
+  by path, as a test in `glyph` cannot import `atlas`. A view's frames are set so too, byte
+  for byte, from a test in `android`, which holds a texture, `Frames` and zooms at once.
+- vif's Canvas drawer is played without a device by its `CellDrawer.OnCanvas.apply` written out
+  in Go in an overlay test, a pair's bits stretching half a slot: `NewProbe`'s frame painted
+  from the texture's bytes is `Probe.Pixels`, as vif's own instrumented test has it.
+- What faces drew is given up as a frame needs more slots than there are, and a fault there
+  shows where one asks for exactly as many: a sweep that kept one glyph too many failed 90 seeds
+  in 240 of the property in `glyph` and not the one committed. Run it over hundreds, the seed
+  from the environment, before a change of it is trusted.
+- `glyph`'s own tests lower `most` to a few slots; the window's and the view's have the real
+  29,127 at 12x24, filled in ten frames by a face that costs nothing and a grid larger than the
+  window, whose cells outside take slots as any.
 - A sub-benchmark's name is split at each `/`, and so is `-bench`: `-bench
   'Present/.*/cell=18x36'`, not `'Present/.*18x36'`.
 - v0.19.0 against v0.18.2, Xvfb with llvmpipe on two threads, the two builds and

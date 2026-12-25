@@ -129,6 +129,32 @@ var shaded = faceFunc(func(mask []byte, runes []rune, _, _, _ int) bool {
 	return true
 })
 
+// noise is a face that draws what has says, no two glyphs alike, and counts what it is asked
+// for: the runes, and the pixels they are to cover
+type noise struct {
+	has   func(runes string) bool
+	asked map[string]int
+}
+
+func (f *noise) Cover(mask []byte, runes []rune, width, height, _ int) bool {
+	if f.asked == nil {
+		f.asked = map[string]int{}
+	}
+	f.asked[fmt.Sprintf("%s %dx%d", string(runes), width, height)]++
+	if !f.has(string(runes)) {
+		return false
+	}
+	seed := uint64(0)
+	for _, r := range runes {
+		seed = seed<<21 ^ seed>>43 ^ uint64(r)
+	}
+	rng := rand.New(rand.NewPCG(seed, 1))
+	for i := range mask {
+		mask[i] = byte(rng.Uint32())
+	}
+	return true
+}
+
 func parse(t testing.TB, file []byte) *Font {
 	t.Helper()
 	f, err := Parse(file)
@@ -476,12 +502,11 @@ func TestACopyThatFollowsChangedIsThePicture(t *testing.T) {
 	}
 }
 
-// BenchmarkRasterFlush draws a 120x40 frame of a 12x24 strike of 300 glyphs, at
-// the strike's own size and scaled to a cell half as large again, after one that
-// differs in none of its cells, in a seventh of them, in all, or by a row
-func BenchmarkRasterFlush(b *testing.B) {
+// boxes is a font of one 12x24 strike of 300 glyphs, a box each: strokes, as a face's
+// glyphs are, and no two alike
+func boxes(t testing.TB) *Font {
 	glyphs := map[rune][]string{}
-	for r := range rune(300) { // a box each: strokes, as a face's glyphs are, and no two alike
+	for r := range rune(300) {
 		left, right, top, foot := int(r%5), 6+int(r%6), 2+int(r%7), 12+int(r%11)
 		rows := slices.Repeat([]string{"............"}, 24)
 		for y := top; y <= foot; y++ {
@@ -491,7 +516,14 @@ func BenchmarkRasterFlush(b *testing.B) {
 		rows[foot] = rows[top]
 		glyphs[' '+r] = rows
 	}
-	a := parse(b, pack("bench", strike{12, 24, glyphs})).Strike(24)
+	return parse(t, pack("bench", strike{12, 24, glyphs}))
+}
+
+// BenchmarkRasterFlush draws a 120x40 frame of a 12x24 strike of 300 glyphs, at
+// the strike's own size and scaled to a cell half as large again, after one that
+// differs in none of its cells, in a seventh of them, in all, or by a row
+func BenchmarkRasterFlush(b *testing.B) {
+	a := boxes(b).Strike(24)
 	const w, h = 120, 40
 	long := make([]terminal.Cell, w*(h+1)) // a row more than a frame
 	for i := range long {
@@ -525,29 +557,90 @@ func BenchmarkRasterFlush(b *testing.B) {
 	}
 }
 
+// BenchmarkTexture encodes a 240x66 frame for a drawer of cells after one that differs in two
+// cells of it, a seventh of them or all: letters, pairs no face has and pairs one drew before.
+// A take is Frames' whole work for the letters, with no cluster named and with one, which no
+// cell holds.
+func BenchmarkTexture(b *testing.B) {
+	const w, h = 240, 66
+	letters := func(i int) terminal.Cell {
+		return terminal.Cell{Rune: rune('!' + i*7%94), Fg: color.RGB{R: uint8(i)}}
+	}
+	pairs := func(i int) terminal.Cell {
+		if i&1 != 0 {
+			return terminal.Cell{Fg: color.RGB{R: uint8(i)}, Attrs: terminal.AttrSpacer}
+		}
+		return terminal.Cell{Rune: '一' + rune(i/2%3000), Fg: color.RGB{R: uint8(i)}, Attrs: terminal.AttrWide}
+	}
+	for _, load := range []struct {
+		name        string
+		cell        func(i int) terminal.Cell
+		faces       []Face
+		take, named bool
+	}{{"frame/letters", letters, nil, false, false}, {"frame/pairs", pairs, nil, false, false},
+		{"frame/drawn", pairs, []Face{&noise{has: func(string) bool { return true }}}, false, false},
+		{"take/letters", letters, nil, true, false}, {"take/named", letters, nil, true, true}} {
+		for _, change := range []struct {
+			name  string
+			every int // two cells side by side of as many twos
+		}{{"changed=2", w * h}, {"changed=14%", 7}, {"changed=100%", 1}} {
+			b.Run(load.name+"/"+change.name, func(b *testing.B) {
+				var frames [2][]terminal.Cell
+				for i := range w * h {
+					cell := load.cell(i)
+					frames[0] = append(frames[0], cell)
+					if i/2%change.every == 0 {
+						cell.Fg.G++
+					}
+					frames[1] = append(frames[1], cell)
+				}
+				f, frame := boxes(b), []byte(nil)
+				f.Fallback = load.faces
+				tex := NewTexture(f.Strike(24))
+				frame = tex.Frame(frame, frames[0], w, h, nil)
+				changed := terminal.ChangedCells(nil, frames[0], frames[1])
+				takes := terminal.NewFrames(tex.Frame)
+				if load.named {
+					takes.SetCluster(terminal.ClusterFirst, "e\u0301")
+				}
+				b.ReportAllocs()
+				for i := 0; b.Loop(); i++ {
+					if load.take {
+						takes.Flush(frames[i%2], w, h)
+						takes.Take()
+					} else {
+						frame = tex.Frame(frame[:0], frames[i%2], w, h, changed)
+					}
+				}
+			})
+		}
+	}
+}
+
 // TestACellFramePaintedFromTheTextureIsTheRastersPixels: painting each record's
 // background, its slot in its foreground and the lines it asks for gives the raster's
-// pixels for the probe and for a live frame, the cursor over it in every shape. A
-// texture holds the lines, then a slot for each glyph a face of the strike's size
-// sets a bit of, and no more for a font of one face
+// pixels for the probe and for a live frame, the cursor over it in every shape, with faces
+// for what no strike holds and with none. A new texture holds the lines, a slot for each glyph
+// a face of the strike's size sets a bit of, and two for ▯ across a pair
 func TestACellFramePaintedFromTheTextureIsTheRastersPixels(t *testing.T) {
-	f, alone := family(t), family(t)
+	f, alone, faces := family(t), family(t), family(t)
 	alone.Bold, alone.Italic = nil, nil
+	whole := func(runes string) bool { return runes != "一" && strings.ContainsAny(runes, "一國\u0301") }
+	faces.Fallback, faces.Bold.Fallback = []Face{shaded, &noise{has: whole}}, []Face{&noise{has: whole}}
 	for _, c := range []struct {
 		a     *Atlas
 		slots int
-	}{{alone.Strike(12), 7 + 4}, {f.Strike(12), 7 + 4 + 2}, {f.Strike(18), 7 + 4 + 2 + 2}} {
+	}{{alone.Strike(12), 7 + 4 + 2}, {f.Strike(12), 7 + 4 + 2 + 2}, {f.Strike(18), 7 + 4 + 2 + 2 + 2},
+		{faces.Strike(12), 7 + 4 + 2 + 2}, {faces.Strike(18), 7 + 4 + 2 + 2 + 2}} {
 		tex, size := NewTexture(c.a), c.a.Width*c.a.Height
-		mask := tex.Bytes()
-		if n := int(binary.LittleEndian.Uint32(mask[8:])); n != c.slots || len(mask) != 12+n*size {
-			t.Errorf("a texture of %d bytes holds %d slots of %d, want %d", len(mask), n, size, c.slots)
+		if b := tex.Bytes(); int(word(b, 2)) != c.slots || len(b) != 12+c.slots*size {
+			t.Errorf("a texture of %d bytes holds %d slots of %d, want %d", len(b), word(b, 2), size, c.slots)
 		}
 		p := NewProbe(tex, 7)
-		c.a.font.Fallback = []Face{shaded} // none of whose glyphs is in a texture, nor so in a probe
-		if !bytes.Equal(paint(t, mask, p.Frame()), p.Pixels()) {
+		d := newDrawer(t, tex)
+		if d.take(nil, p.Frame()); !bytes.Equal(d.pixels(), p.Pixels()) {
 			t.Fatalf("%dx%d: the probe painted from the texture differs from the raster", c.a.Width, c.a.Height)
 		}
-		c.a.font.Fallback = nil
 		r := NewRaster(c.a)
 		cell, raster := terminal.NewFrames(tex.Frame), terminal.NewFrames(r.Frame)
 		for shape := range terminal.CursorBar + 1 {
@@ -557,10 +650,10 @@ func TestACellFramePaintedFromTheTextureIsTheRastersPixels(t *testing.T) {
 				for _, f := range []*terminal.Frames{cell, raster} {
 					f.SetCursor(cursor)
 					f.Flush(p.Cells())
-					f.Sync()
 				}
-				frame := raster.Take()
-				if got := paint(t, mask, cell.Take()); !bytes.Equal(got, frame[8:]) {
+				frame := cell.Take()
+				d.take(tex.Made(), frame)
+				if raster.Take(); !bytes.Equal(d.pixels(), r.Pix()) {
 					t.Fatalf("%dx%d: a live cell frame under %+v differs from the raster drawer's", c.a.Width, c.a.Height, cursor)
 				}
 			}
@@ -578,16 +671,337 @@ func TestACellFramePaintedFromTheTextureIsTheRastersPixels(t *testing.T) {
 		}
 		live := NewRaster(c.a)
 		for i, runes := range []string{"x\u0301", "一\u0301"} {
-			cell.SetCluster(terminal.ClusterFirst+rune(i), runes)
-			live.SetCluster(terminal.ClusterFirst+rune(i), runes)
+			for _, draws := range []interface{ SetCluster(rune, string) }{cell, tex, live} {
+				draws.SetCluster(terminal.ClusterFirst+rune(i), runes)
+			}
 		}
 		cell.SetCursor(terminal.Cursor{})
 		cell.FlushExtras(cells, plane, cols, rows)
-		cell.Sync()
 		live.FlushExtras(cells, plane, cols, rows)
-		if !bytes.Equal(paint(t, mask, cell.Take()), live.Pix()) {
+		frame := cell.Take()
+		if d.take(tex.Made(), frame); !bytes.Equal(d.pixels(), live.Pix()) {
 			t.Fatalf("%dx%d: a cell frame of clusters and colored underlines differs from the raster", c.a.Width, c.a.Height)
 		}
+	}
+}
+
+// TestAFrameOfNoPairIsWhatItsStrikesSlotsMakeIt: with no pair in it and no face to ask, a
+// texture's frame is byte for byte a terminal.CellFrame whose ids are the slots a drawer that
+// knows no other counts: each glyph with a set bit in rune order, the regular's and then each
+// other face's, past the seven lines
+func TestAFrameOfNoPairIsWhatItsStrikesSlotsMakeIt(t *testing.T) {
+	rng := rand.New(rand.NewPCG(11, 12))
+	f := family(t)
+	for _, height := range []int{12, 18} {
+		slots, n := [4]map[rune]uint32{}, uint32(lineKinds)
+		for style, face := range []*Font{f, f.Bold, f.Italic, nil} {
+			if slots[style] = map[rune]uint32{}; face == nil {
+				continue
+			}
+			for _, s := range unpack(face) {
+				if s.h != height || s.w != f.Strike(height).Width {
+					continue
+				}
+				for _, r := range face.Runes() {
+					if slots[style][r] = 0xffffffff; strings.Contains(strings.Join(s.glyphs[r], ""), "#") {
+						slots[style][r] = n
+						n++
+					}
+				}
+			}
+		}
+		id := func(r rune, attrs terminal.Attr) uint32 {
+			if slot, ok := slots[attrs&terminal.AttrBold|attrs&terminal.AttrItalic>>1][r]; ok {
+				return slot
+			}
+			if slot, ok := slots[0][r]; ok {
+				return slot
+			}
+			if r == ' ' || r == '\u00a0' || r == '\u2800' {
+				return 0xffffffff
+			}
+			return slots[0]['\ufffd'] // the font has no ▯
+		}
+		tex := NewTexture(f.Strike(height))
+		for step := range 500 {
+			cols, rows := 1+rng.IntN(12), 1+rng.IntN(6)
+			cells, was := make([]terminal.Cell, cols*rows), make([]terminal.Cell, cols*rows)
+			for i := range cells {
+				// A wide rune and a spacer that are no pair's are among them, and a cluster of no name
+				cells[i] = terminal.Cell{Rune: []rune{'x', '"', '.', 'y', ' ', '\u00a0', '\u2800', '一', 0x301, 'q', 0, -4, terminal.ClusterFirst}[rng.IntN(13)],
+					Fg: color.RGB{R: uint8(rng.Uint32()), G: 7}, Bg: color.RGB{B: uint8(rng.Uint32())}, Attrs: terminal.Attr(rng.Uint32()) &^ terminal.AttrWide}
+				if was[i] = cells[i]; rng.IntN(3) > 0 {
+					was[i].Fg.G++
+				}
+			}
+			changed := terminal.ChangedCells(nil, cells, was)
+			if step%5 == 0 {
+				changed = nil
+			}
+			got, want := tex.Frame([]byte("ahead"), cells, cols, rows, changed), terminal.CellFrame([]byte("ahead"), cells, cols, rows, changed, id)
+			if !bytes.Equal(got, want) || tex.Made() != nil {
+				t.Fatalf("%d high, step %d: a frame of %dx%d cells is\n%x, want\n%x", height, step, cols, rows, got, want)
+			}
+		}
+	}
+}
+
+// TestAFaceIsAskedForAGlyphOnce: over a screen drawn a hundred times, whole and each time with
+// two clusters' names swapped, a raster and a texture ask a face once for a rune or a cluster, a
+// size and the faces of a style, one no face has once each; a zoom within the strike asks for
+// nothing, and one to another strike for each again. What a screen keeps is not asked for again
+// as so many others come and go that they are given up.
+func TestAFaceIsAskedForAGlyphOnce(t *testing.T) {
+	any := func(of ...string) *noise { return &noise{has: func(s string) bool { return slices.Contains(of, s) }} }
+	const joined = "👩\u200d👩"
+	first, second, bold := any("一", "x\u0301", "一\u0301", joined), any("z", "一", "\u2764"), any("一")
+	f := family(t)
+	f.Fallback, f.Bold.Fallback = []Face{first, second}, []Face{bold}
+	names := []string{"x\u0301", "一\u0301", joined, "x\u0302"} // the last whole in no face
+	var cells []terminal.Cell
+	for _, style := range []terminal.Attr{0, terminal.AttrBold, terminal.AttrItalic, terminal.AttrBold | terminal.AttrItalic} {
+		for _, r := range []rune{'一', terminal.ClusterFirst + 1, terminal.ClusterFirst + 2} {
+			cells = append(cells, terminal.Cell{Rune: r, Fg: color.RGB{G: 200}, Attrs: style | terminal.AttrWide}, terminal.Cell{Attrs: style | terminal.AttrSpacer})
+		}
+		for _, r := range []rune{'z', 'q', terminal.ClusterFirst, terminal.ClusterFirst + 3} { // no face has the second
+			cells = append(cells, terminal.Cell{Rune: r, Fg: color.RGB{G: 200}, Attrs: style})
+		}
+	}
+	for _, a := range f.Strikes() {
+		r, tex := NewRaster(a), NewTexture(a)
+		for what, draws := range map[string]interface{ SetCluster(rune, string) }{"raster": r, "texture": tex} {
+			for _, face := range []*noise{first, second, bold} {
+				clear(face.asked)
+			}
+			for i := range 100 {
+				for n, runes := range names {
+					if n < 2 { // each a glyph of one column in a pair, and of two in one, in turn
+						runes = names[(n+i/2)%2]
+					}
+					draws.SetCluster(terminal.ClusterFirst+rune(n), runes)
+				}
+				if what == "texture" {
+					tex.Frame(nil, cells, len(cells), 1, nil)
+					continue
+				}
+				if i%10 == 5 {
+					r.SetCell(a.Width+i%7, a.Height+i%3)
+				}
+				r.Sync()
+				r.Flush(cells, len(cells), 1)
+			}
+			one, two := fmt.Sprintf(" %dx%d", a.Width, a.Height), fmt.Sprintf(" %dx%d", 2*a.Width, a.Height)
+			// The regular's faces are asked for the three styles that go by them, and for the bold's
+			// behind its own
+			want := map[*noise]map[string]int{
+				bold:   {"一" + two: 1, "x\u0301" + one: 1, "x\u0301" + two: 1, "一\u0301" + two: 1, joined + two: 1, "z" + one: 1, "q" + one: 1, "x\u0302" + one: 1},
+				first:  {"一" + two: 1, "x\u0301" + one: 2, "x\u0301" + two: 2, "一\u0301" + two: 2, joined + two: 2, "z" + one: 2, "q" + one: 2, "x\u0302" + one: 2},
+				second: {"z" + one: 2, "q" + one: 2, "x\u0302" + one: 2},
+			}
+			for i, face := range []*noise{first, second, bold} {
+				if !maps.Equal(face.asked, want[face]) {
+					t.Errorf("%dx%d: a %s asked face %d for %v, want %v", a.Width, a.Height, what, i, face.asked, want[face])
+				}
+			}
+		}
+	}
+
+	every := &noise{has: func(s string) bool { return s != "q" }}
+	f.Fallback, f.Bold.Fallback = []Face{every}, nil
+	r, tex := NewRaster(f.Strike(12)), NewTexture(f.Strike(12))
+	r.most, tex.most = 20, 20
+	for what, draw := range map[string]func([]terminal.Cell){
+		"raster":  func(cells []terminal.Cell) { r.Sync(); r.Flush(cells, len(cells), 1) },
+		"texture": func(cells []terminal.Cell) { tex.Frame(nil, cells, len(cells), 1, nil) },
+	} {
+		clear(every.asked)
+		for k := range 50 {
+			screen := []terminal.Cell{{Rune: '一', Attrs: terminal.AttrWide}, {Attrs: terminal.AttrSpacer}, {Rune: 'q'}}
+			for i := range 8 {
+				screen = append(screen, terminal.Cell{Rune: 0xf0000 + rune(8*k+i)})
+			}
+			draw(screen)
+		}
+		if n := len(every.asked); n != 2+8*50 || slices.Max(slices.Collect(maps.Values(every.asked))) != 1 {
+			t.Errorf("a %s of 20 glyphs at most asked for %d of %d on 50 screens, one of them %d times", what, n, 2+8*50,
+				slices.Max(slices.Collect(maps.Values(every.asked))))
+		}
+	}
+}
+
+// TestPastItsMostATextureGivesUpWhatNoCellHolds: over random frames that bring more glyphs than
+// its slots hold, changed, moved and their clusters named anew, each cell a texture's drawer
+// shows is the raster's, but ▯ where the frame that brought it asked for more by itself. A
+// raster held to as many draws every one, at any cell. Neither holds more than its most.
+func TestPastItsMostATextureGivesUpWhatNoCellHolds(t *testing.T) {
+	rng := rand.New(rand.NewPCG(14, 14))
+	f := family(t)
+	bare := [2]*Raster{NewRaster(f.Strike(12)), NewRaster(f.Strike(12))} // with no face to ask
+	f.Fallback = []Face{&noise{has: func(s string) bool { return s[len(s)-1]%5 != 0 }}}
+	f.Bold.Fallback = []Face{&noise{has: func(s string) bool { return s[len(s)-1]%3 == 0 }}}
+	a := f.Strike(12)
+	names := map[rune]string{}
+	cell := func() terminal.Cell {
+		c := terminal.Cell{Fg: color.RGB{R: uint8(rng.Uint32()), G: 90}, Bg: color.RGB{B: uint8(rng.Uint32())}}
+		c.Attrs = terminal.Attr(rng.Uint32()&rng.Uint32()) & (terminal.AttrStyle | terminal.AttrWide | terminal.AttrSpacer)
+		switch c.Rune = 'α' + rng.Int32N(25); rng.IntN(4) {
+		case 0:
+			c.Rune = 'x'
+		case 1:
+			c.Rune, c.Attrs = '一'+rng.Int32N(90), c.Attrs|terminal.AttrWide
+		case 2:
+			c.Rune = terminal.ClusterFirst + rng.Int32N(9)
+		}
+		if c.Attrs&terminal.AttrSpacer != 0 {
+			c.Rune = 0
+		}
+		return c
+	}
+	short, boxes, full := 0, 0, 0
+	for round := range 60 {
+		cols, rows, most := 2+rng.IntN(12), 1+rng.IntN(7), 2+rng.IntN(60)
+		r, tex := NewRaster(a), NewTexture(a)
+		if r.most, tex.most = most, most; round%2 == 0 {
+			r.SetCell(1+rng.IntN(15), 1+rng.IntN(25))
+		}
+		cells, takes, d := make([]terminal.Cell, cols*rows), terminal.NewFrames(tex.Frame), newDrawer(t, tex)
+		over := make([]bool, cols*rows) // by cell, whether the frame that brought it asked for too many
+		for i := range cells {
+			if cells[i] = cell(); i > 0 && cells[i-1].Attrs&terminal.AttrWide != 0 {
+				cells[i].Rune, cells[i].Attrs = 0, cells[i].Attrs&^terminal.AttrWide|terminal.AttrSpacer
+			}
+		}
+		for n, runes := range names {
+			for _, draws := range []interface{ SetCluster(rune, string) }{r, tex, takes} {
+				draws.SetCluster(n, runes)
+			}
+		}
+		for step := range 60 {
+			if by := rng.IntN(rows); rng.IntN(4) == 0 {
+				copy(cells, cells[by*cols:])
+			}
+			for range rng.IntN(1 + len(cells)/3) {
+				i := rng.IntN(len(cells))
+				if cells[i] = cell(); cells[i].Attrs&terminal.AttrWide != 0 && i+1 < len(cells) {
+					cells[i+1].Rune, cells[i+1].Attrs = 0, terminal.AttrSpacer|cells[i].Attrs&terminal.AttrStyle
+				}
+			}
+			for range rng.IntN(3) {
+				n := terminal.ClusterFirst + rng.Int32N(9)
+				names[n] = []string{"x", "β", "國", "❤\ufe0f", ""}[rng.IntN(5)] + string('\u0301'+rng.Int32N(9))
+				for _, draws := range []interface{ SetCluster(rune, string) }{r, tex, takes} {
+					draws.SetCluster(n, names[n])
+				}
+			}
+			// The frame's own picture, how many glyphs it asks for, and it with ▯ in place of those,
+			// across a pair and in a column, as where a cluster is its first rune in the left half
+			fresh, ample, box := NewRaster(a), NewTexture(a), [2][]terminal.Cell{slices.Clone(cells), slices.Clone(cells)}
+			for n, runes := range names {
+				fresh.SetCluster(n, runes)
+				ample.SetCluster(n, runes)
+			}
+			ample.Frame(nil, cells, cols, rows, nil)
+			for i, c := range cells {
+				if c.Rune == 'x' || c.Rune == 0 {
+					continue
+				}
+				box[0][i].Rune, box[1][i].Rune = 'q', 'q'
+				if _, attrs := terminal.CellGlyph(cells[i/cols*cols:][:cols], i%cols); attrs&terminal.AttrWide != 0 {
+					box[0][i].Rune = '一'
+				}
+			}
+			takes.Flush(cells, cols, rows)
+			frame := takes.Take()
+			for _, i := range d.take(tex.Made(), frame) {
+				if over[i] = ample.held.len() > most; over[i] {
+					short++
+				}
+			}
+			r.Flush(cells, cols, rows)
+			fresh.Flush(cells, cols, rows)
+			bare[0].Flush(box[0], cols, rows)
+			bare[1].Flush(box[1], cols, rows)
+			where := fmt.Sprintf("round %d, step %d: %dx%d cells of %d glyphs, %d at most", round, step, cols, rows, ample.held.len(), most)
+			got, line := d.pixels(), 4*cols*a.Width
+			for i := range cells {
+				same := func(pix []byte) bool {
+					for y := range a.Height {
+						at := (i/cols*a.Height+y)*line + i%cols*4*a.Width
+						if !bytes.Equal(got[at:][:4*a.Width], pix[at:][:4*a.Width]) {
+							return false
+						}
+					}
+					return true
+				}
+				if same(fresh.Pix()) {
+					continue
+				}
+				if boxes++; !over[i] || !same(bare[0].Pix()) && !same(bare[1].Pix()) {
+					t.Fatalf("%s: cell %d, %+v, is neither its glyph nor ▯ for want of room", where, i, cells[i])
+				}
+			}
+			for what, g := range map[string]*glyphs{"texture": &tex.glyphs, "raster": &r.glyphs} {
+				if n := g.held.len(); n > most || len(g.kept) > most*g.size() {
+					t.Fatalf("%s: the %s holds %d in %d bytes", where, what, n, len(g.kept))
+				} else if n == most {
+					full++
+				}
+			}
+			cw, ch := r.Cell()
+			if fresh.SetCell(cw, ch); cw != a.Width || ch != a.Height {
+				fresh.Flush(cells, cols, rows)
+			}
+			if !bytes.Equal(r.Pix(), fresh.Pix()) {
+				t.Fatalf("%s: a raster past its most draws another picture", where)
+			}
+		}
+	}
+	if short < 1000 || boxes < 1000 || full < 1000 {
+		t.Errorf("%d cells came in a frame of too many, %d were ▯ and %d times all was full: too few to have tried it", short, boxes, full)
+	}
+}
+
+// TestWhatFacesDrewTakesMemoryAsItIsKept: a new raster and a new texture hold no byte of it,
+// then twice what their glyphs take at most, and 8 MiB however many frames bring others, a
+// raster as much again at a cell not its strike's size, where it draws as one new to the frame
+func TestWhatFacesDrewTakesMemoryAsItIsKept(t *testing.T) {
+	f := boxes(t)
+	a := f.Strike(24)
+	if tex := NewTexture(a); tex.Most() != int(word(tex.Bytes(), 2)) {
+		t.Errorf("a texture with no face to ask has %d slots and is to have %d", word(tex.Bytes(), 2), tex.Most())
+	}
+	f.Fallback = []Face{&noise{has: func(string) bool { return true }}}
+	const cols, rows, frames = 25, 20, 75
+	r, tex, cells := NewRaster(a), NewTexture(a), make([]terminal.Cell, cols*rows)
+	r.SetCell(24, 48)
+	own, longest := int(word(tex.Bytes(), 2)), [3]int{}
+	for k := range frames {
+		for i := range cells {
+			cells[i] = terminal.Cell{Rune: 0xf0000 + rune(k*len(cells)+i), Fg: color.RGB{R: 200, G: uint8(i)}}
+		}
+		kept := [][]byte{r.kept, tex.kept, r.scaled}
+		if k == 0 && slices.ContainsFunc(kept, func(b []byte) bool { return cap(b) > 0 }) {
+			t.Error("a new raster or a new texture has room for a face's glyph")
+		}
+		tex.Frame(nil, cells, cols, rows, nil)
+		r.Flush(cells, cols, rows)
+		for i, b := range [][]byte{r.kept, tex.kept, r.scaled} {
+			if longest[i] = max(longest[i], len(b)); cap(b) > min(2*longest[i], 8<<20) {
+				t.Fatalf("frame %d: glyphs of %d bytes at most, of %d, have room for %d", k, longest[i], i, cap(b))
+			}
+		}
+		if slots := int(word(tex.Bytes(), 2)); slots > tex.Most() || slots < min(own+(k+1)*len(cells), tex.Most()) {
+			t.Fatalf("frame %d: a texture of %d slots, %d of them its strike's, is to have %d", k, slots, own, tex.Most())
+		}
+		fresh := NewRaster(a)
+		if fresh.SetCell(24, 48); k%10 == 9 || k == frames-1 {
+			if fresh.Flush(cells, cols, rows); !bytes.Equal(r.Pix(), fresh.Pix()) {
+				t.Fatalf("frame %d: a raster that kept glyphs of others draws another picture", k)
+			}
+		}
+	}
+	if most := 8 << 20 / (12 * 24); tex.Most() != own+most || len(tex.kept) != most*12*24 || len(r.kept) != most*12*24 {
+		t.Errorf("full, a texture of %d slots past its own %d keeps %d bytes and a raster %d, want %d slots", tex.Most(), own, len(tex.kept), len(r.kept), most)
 	}
 }
 
@@ -796,54 +1210,106 @@ func TestAPictureFollowsItsPlaneAndItsNames(t *testing.T) {
 	}
 }
 
-// paint is a cell drawer in Go: RGBA from a whole cell frame and the texture
-func paint(t *testing.T, mask, frame []byte) []byte {
-	t.Helper()
-	word := func(b []byte, i int) uint32 { return binary.LittleEndian.Uint32(b[4*i:]) }
-	w, h := int(word(mask, 0)), int(word(mask, 1))
-	cols, rows, n := int(word(frame, 0)), int(word(frame, 1)), int(word(frame, 2))
-	if n != cols*rows {
-		t.Fatalf("frame of %d records for %dx%d cells", n, cols, rows)
+// drawer is a drawer of a texture's frames, as a shader or a view's in Java is one: the slots
+// it was handed, and the records of the frame it holds
+type drawer struct {
+	t          *testing.T
+	w, h       int
+	mask       []byte // a slot below the last
+	handed     []bool
+	cols, rows int
+	cells      [][3]uint32 // a cell's slot, foreground and background
+	under      map[int]uint32
+}
+
+func word(b []byte, i int) uint32 { return binary.LittleEndian.Uint32(b[4*i:]) }
+
+func newDrawer(t *testing.T, tex *Texture) *drawer {
+	b := tex.Bytes()
+	d := &drawer{t: t, w: int(word(b, 0)), h: int(word(b, 1)), mask: bytes.Clone(b[12:])}
+	d.handed = slices.Repeat([]bool{true}, int(word(b, 2)))
+	if len(d.mask) != len(d.handed)*d.w*d.h {
+		t.Fatalf("a texture of %d bytes counts %d slots of %dx%d", len(b), len(d.handed), d.w, d.h)
 	}
-	pix, under := make([]byte, cols*w*rows*h*4), map[int]uint32{}
-	for at := 3 + 4*n; at < len(frame)/4; at += 2 {
-		under[int(word(frame, at))] = word(frame, at+1)
+	return d
+}
+
+// take takes the slots made for a frame and then the frame, and returns the cells it changed
+func (d *drawer) take(made, frame []byte) (changed []int) {
+	d.t.Helper()
+	if size := d.w * d.h; made != nil {
+		if n := int(word(made, 0)) - len(d.handed); n > 0 {
+			d.handed, d.mask = append(d.handed, make([]bool, n)...), append(d.mask, make([]byte, n*size)...)
+		}
+		for made = made[4:]; len(made) > 0; {
+			first, n := int(word(made, 0)), int(word(made, 1))
+			made = made[8+copy(d.mask[first*size:][:n*size], made[8:]):]
+			for i := range n {
+				d.handed[first+i] = true
+			}
+		}
+	}
+	if frame == nil {
+		return nil
+	}
+	cols, rows, n := int(word(frame, 0)), int(word(frame, 1)), int(word(frame, 2))
+	if cols != d.cols || rows != d.rows {
+		d.cols, d.rows, d.cells, d.under = cols, rows, make([][3]uint32, cols*rows), map[int]uint32{}
+		if n != cols*rows {
+			d.t.Fatalf("the first frame of %dx%d cells has %d records", cols, rows, n)
+		}
 	}
 	for r := range n {
-		idx, slot, fg, bg := int(word(frame, 3+4*r)), int(int32(word(frame, 4+4*r))), word(frame, 5+4*r), word(frame, 6+4*r)
+		i, c := int(word(frame, 3+4*r)), [3]uint32{word(frame, 4+4*r), word(frame, 5+4*r), word(frame, 6+4*r)}
+		if attrs := terminal.Attr(c[1]>>24 | c[2]>>24<<8); attrs&(terminal.AttrWide|terminal.AttrSpacer) != 0 {
+			d.t.Fatalf("cell %d's record has a pair's bits, %#x", i, attrs)
+		}
+		if slot := int(int32(c[0])); slot >= 0 && (slot >= len(d.handed) || !d.handed[slot]) {
+			d.t.Fatalf("cell %d is slot %d, which the drawer was not handed", i, slot)
+		}
+		d.cells[i], changed = c, append(changed, i)
+		delete(d.under, i)
+	}
+	for at := 3 + 4*n; at < len(frame)/4; at += 2 {
+		d.under[int(word(frame, at))] = word(frame, at+1)
+	}
+	return changed
+}
+
+// pixels is the frame held as RGBA, each texel the shade of the raster's that it is nearest to
+func (d *drawer) pixels() []byte {
+	pix := make([]byte, 4*d.cols*d.w*d.rows*d.h)
+	for i, c := range d.cells {
+		slot, fg, bg := int(int32(c[0])), c[1], c[2]
 		attrs := terminal.Attr(fg>>24 | bg>>24<<8)
-		// slotted paints what the slot sets of the cell, or all of it for none
-		slotted := func(slot int, c uint32, from func(x int) int) {
-			for i := range w * h {
-				x, y := i%w, i/w
-				if slot < 0 || mask[12+(slot*h+y)*w+from(x)] == 0xff {
-					at := (((idx/cols)*h+y)*cols*w + (idx%cols)*w + x) * 4
-					pix[at], pix[at+1], pix[at+2], pix[at+3] = byte(c>>16), byte(c>>8), byte(c), 0xff
+		at := 4 * (i/d.cols*d.h*d.cols*d.w + i%d.cols*d.w)
+		over := func(slot int, color uint32) { // mixes color over the cell by a slot, or fills it for none
+			for p := range d.w * d.h {
+				level := shades
+				if slot >= 0 {
+					level = (int(d.mask[slot*d.w*d.h+p])*shades + 127) / 255
 				}
+				px := pix[at+4*(p/d.w*d.cols*d.w+p%d.w):][:4]
+				for k := range 3 {
+					of := int(color >> (16 - 8*k) & 0xff)
+					px[k] = byte((of*level + int(px[k])*(shades-level) + shades/2) / shades)
+				}
+				px[3] = 0xff
 			}
 		}
-		own := func(x int) int { return x }
-		slotted(-1, bg, own)
-		if slot >= 0 {
-			from := own // a pair's halves are the glyph's, each column twice as wide
-			switch {
-			case attrs&terminal.AttrWide != 0:
-				from = func(x int) int { return x / 2 }
-			case attrs&terminal.AttrSpacer != 0:
-				from = func(x int) int { return (w + x) / 2 }
-			}
-			slotted(slot, fg, from)
+		if over(-1, bg); slot >= 0 {
+			over(slot, fg)
 		}
 		if attrs&terminal.AttrUnderline != 0 {
-			line, ok := under[idx]
+			line, ok := d.under[i]
 			if !ok {
 				line = fg
 			}
-			slotted(int(attrs&terminal.AttrUnderlineShape>>11), line, own)
+			over(int(attrs&terminal.AttrUnderlineShape>>11), line)
 		}
 		for bit, slot := range map[terminal.Attr]int{terminal.AttrStrikethrough: 4, 0x40: 5, 0x80: 6} { // the cursor's
 			if attrs&bit != 0 {
-				slotted(slot, fg, own)
+				over(slot, fg)
 			}
 		}
 	}
@@ -1009,24 +1475,29 @@ func TestAFacesPixelMixesTheColorsByItsShare(t *testing.T) {
 	}
 }
 
-// TestAFacesGlyphIsDrawnWithNoAllocationAndNotKept: frames of a face's glyphs alone, a
-// pair's and a cluster's among them, and of underlines in a color, once two of their size
-// were drawn, and no mask of theirs stays
-func TestAFacesGlyphIsDrawnWithNoAllocationAndNotKept(t *testing.T) {
+// TestAFacesGlyphOnceKeptIsDrawnWithNoAllocation: frames of a face's glyphs alone, a pair's
+// and a cluster's among them, and of underlines in a color, drawn or encoded once two of their
+// size were
+func TestAFacesGlyphOnceKeptIsDrawnWithNoAllocation(t *testing.T) {
 	f := family(t)
 	f.Fallback = []Face{shaded}
 	frames := [2][]terminal.Cell{{{Rune: 'z'}, {Rune: 'z'}, {Rune: 'z'}}, {{Rune: 'z', Attrs: terminal.AttrBold}, {Rune: '一', Attrs: terminal.AttrWide}, {Attrs: terminal.AttrSpacer}}}
-	r, plane := NewRaster(f.Strike(12)), [][]terminal.Extra{{{Kind: terminal.UnderRGB}}}
+	r, tex, plane, frame := NewRaster(f.Strike(12)), NewTexture(f.Strike(12)), [][]terminal.Extra{{{Kind: terminal.UnderRGB}}}, []byte(nil)
 	r.SetCell(8, 15)
 	r.SetCluster(terminal.ClusterFirst, "z\u0301")
+	tex.SetCluster(terminal.ClusterFirst, "z\u0301")
 	frames[0][1].Rune, frames[0][0].Attrs = terminal.ClusterFirst, terminal.AttrUnderline
 	cycle := func() {
 		r.FlushExtras(frames[0], plane, 3, 1)
 		r.Flush(frames[1], 3, 1)
+		for _, cells := range frames {
+			frame = tex.Frame(frame[:0], cells, 3, 1, nil)
+			tex.Made()
+		}
 	}
 	cycle()
-	if n := testing.AllocsPerRun(20, cycle); n != 0 || len(r.masks) != 0 {
-		t.Errorf("two frames of a face's glyphs allocate %v times and leave %d bytes of masks", n, len(r.masks))
+	if n := testing.AllocsPerRun(20, cycle); n != 0 {
+		t.Errorf("two frames of a face's glyphs allocate %v times", n)
 	}
 }
 
@@ -1047,7 +1518,7 @@ func TestARuneNoFaceHasIsARectangle(t *testing.T) {
 		"with neither":      {map[rune][]string{'x': other}, blank, blank},
 	} {
 		tex := NewTexture(parse(t, pack("", strike{4, 3, c.glyphs})).Strike(3))
-		r, cells := NewRaster(tex.Atlas()), terminal.NewFrames(tex.Frame)
+		r, cells, paints := NewRaster(tex.Atlas()), terminal.NewFrames(tex.Frame), newDrawer(t, tex)
 		for _, d := range []struct {
 			what    string
 			rune    rune
@@ -1068,12 +1539,12 @@ func TestARuneNoFaceHasIsARectangle(t *testing.T) {
 				row[0].Attrs, row[1].Attrs = terminal.AttrWide, terminal.AttrSpacer
 			}
 			if d.cluster != "" {
-				r.SetCluster(d.rune, d.cluster)
-				cells.SetCluster(d.rune, d.cluster)
+				for _, draws := range []interface{ SetCluster(rune, string) }{r, cells, tex} {
+					draws.SetCluster(d.rune, d.cluster)
+				}
 			}
 			r.Flush(row, 2, 1)
 			cells.Flush(row, 2, 1)
-			cells.Sync()
 			var got strings.Builder
 			for i := range 3 * 8 {
 				if i > 0 && i%8 == 0 {
@@ -1084,7 +1555,7 @@ func TestARuneNoFaceHasIsARectangle(t *testing.T) {
 			if got.String() != d.want {
 				t.Errorf("%s, %s: drawn %s, want %s", name, d.what, got.String(), d.want)
 			}
-			if !bytes.Equal(paint(t, tex.Bytes(), cells.Take()), r.Pix()) {
+			if paints.take(nil, cells.Take()); !bytes.Equal(paints.pixels(), r.Pix()) {
 				t.Errorf("%s, %s: painted from the texture it is another picture", name, d.what)
 			}
 		}

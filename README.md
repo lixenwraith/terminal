@@ -223,8 +223,9 @@ built for other targets too opens the window in a file under that constraint.
 
 `android.NewView` is the Go half of a view: the app binds a Go package of its
 own that calls it (gomobile, for one), and paints its frames in Java or Kotlin
-from the strike's texture, as [`glyph`](glyph/README.md) lays them out. The
-`android` entry in [Sub-packages](#sub-packages) has the drawer's calls.
+from the strike's texture, as [`glyph`](glyph/README.md) lays them out, and from the
+slots a frame adds to it where the font has a `Fallback`. The `android` entry in
+[Sub-packages](#sub-packages) has the drawer's calls.
 
 ## Features
 
@@ -327,8 +328,9 @@ with the rune, a wide one's in both its cells, each half marked. Behind the coun
 records come the index and the color of each underline of its own among them, which a
 drawer may leave unread. `RuneFrame`, the default, has the rune as the id, for a drawer
 that keeps glyphs of its own, and a cluster's number, whose runes `SetCluster` told
-that drawer; an encoder of the drawer's own is handed a cluster's first rune.
-[`glyph`](glyph/README.md) lays out the bits, and has the encoders of a drawer
+that drawer. An encoder of a program's own (`NewFrames`, `SetEncoder`) is handed the
+frame's cells as they are, a cluster's number among them, and the program tells it the
+runes. [`glyph`](glyph/README.md) lays out the bits, and has the encoders of a drawer
 that paints from a bitmap face.
 
 ### Rendering pipeline
@@ -525,9 +527,10 @@ A window, a page and a phone's view draw every style, a blink steady: the lines 
 code at the cell's size, bold and italic in the faces of the font handed to them,
 which a page's browser makes of a font without. A page draws a wide rune from the
 system's fonts, an emoji in shades of the cell's color, and a cluster as those fonts
-join it; a window and a view draw ▯ for a rune their font lacks, any wide one across
-its two cells, and of a cluster draw the first rune. A window whose raster draws asks
-the faces a font falls back to ([`glyph`](glyph/README.md)) for either whole.
+join it. A window and a view ask the faces their font falls back to
+([`glyph`](glyph/README.md#a-face-read-at-run-time)) for a wide rune, a cluster whole and
+any rune the font lacks, each once, and draw what those give; a rune no face has is ▯, a
+wide one's across its two cells, and a cluster none has whole is its first rune.
 
 `Attr` is 16 bits wide; past the styles, bits say how to read a cell's colors:
 - With `AttrFg256` / `AttrBg256` set, `Fg.R` / `Bg.R` holds an xterm-256
@@ -1001,21 +1004,22 @@ script, which draws them, rather than as a module a page calls into.
   texture (`Atlas`, then `AtlasChanged` before each `Take`, which hands over the
   next strike's once a zoom crossed to it and the program drew the zoomed grid,
   so the drawer repaints once) and paints the frames from it, both as
-  [`glyph/README.md`](glyph/README.md) lays them out. `Resize` comes first, before
-  the program reads `Size` or a finger lands.
+  [`glyph/README.md`](glyph/README.md) lays them out. A frame that names glyphs a
+  `Fallback`'s face drew for it has their slots behind it, for the drawer to take into
+  its texture; any other has nothing there. `Resize` comes first, before the program
+  reads `Size` or a finger lands.
 - `window` — a desktop window as a `Host`, in a nested module,
   `github.com/lixenwraith/terminal/window`, so the root keeps its imports. On
   Linux and FreeBSD a GPU draws the cells in a shader, through EGL and GLES 2
   or desktop OpenGL, pixel for pixel as `glyph.Raster` would, its textures
-  taking the rows of cells a frame changed and a frame that changed none not
-  drawn again; where GL draws on the CPU or not at all, the raster draws the
-  window's own cell and the X server copies the rows a frame changed and moves
-  the ones that scrolled ([doc/window.md](doc/window.md)); on Windows GDI
-  does, in its own byte order, a cell that is a whole multiple of its strike
-  stretched to blocks
-  and any other drawn by the raster at the cell's own size (`Raster.SetCell`),
-  so a display at 125 or 150 % filters nothing on the way. [In a desktop
-  window](#in-a-desktop-window) builds it.
+  taking the rows of cells a frame changed and the glyphs it brought, and a frame
+  that changed none not drawn again; where GL draws on the CPU or not at all, the
+  raster draws the window's own cell and the X server copies the rows a frame
+  changed and moves the ones that scrolled ([doc/window.md](doc/window.md)); on
+  Windows GDI does, in its own byte order, a cell that is a whole multiple of its
+  strike stretched to blocks and any other drawn by the raster at the cell's own
+  size (`Raster.SetCell`), so a display at 125 or 150 % filters nothing on the way.
+  [In a desktop window](#in-a-desktop-window) builds it.
 - [`capi`](capi/README.md) — liblxt, the Terminal as a C library for C, C++,
   Rust and any language with a C FFI, a frame one call over the caller's cells:
   `lxt.h`, `lxt.hpp` for C++20, the Rust crates, the Python package and the one

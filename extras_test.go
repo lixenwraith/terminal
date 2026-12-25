@@ -335,14 +335,14 @@ func TestAFrameHeldIsDrawnWithTheNamesThereAreThen(t *testing.T) {
 // that changes alone draws its cell again, as a new name does its cluster's; a link does
 // not, nor a color under no underline or one that is the same RGB. A cluster's record is its
 // number, in both halves of a pair, but U+FFFD for one of no name and a wide one in one
-// column, and an encoder of the drawer's own is handed its first rune.
+// column, and an encoder of the drawer's own is handed the cells as the program flushed them.
 func TestAFrameCarriesTheUnderlinesColorsAndTheClusters(t *testing.T) {
 	const n, none = ClusterFirst + 9, ClusterFirst + 10
 	cells := []Cell{{Rune: 'x', Attrs: AttrUnderline}, {Rune: 'y'}, {Rune: n, Attrs: AttrWide}, {Attrs: AttrSpacer}, {Rune: n}, {Rune: none}, {Rune: 'z', Attrs: AttrUnderlineCurly}}
 	red, black := Extra{Under: color.RGB{R: 0xff}, Kind: UnderRGB}, Extra{Kind: UnderRGB}
 	f := NewFrames(nil)
 	type pairs = [][2]uint32 // an index and a rune, or an index and a color
-	var given []rune         // what the encoder was handed
+	var given []Cell         // what the encoder was handed
 	for _, c := range []struct {
 		name           string
 		extras         [][]Extra
@@ -356,7 +356,7 @@ func TestAFrameCarriesTheUnderlinesColorsAndTheClusters(t *testing.T) {
 		{"no plane", nil, "-", pairs{{0, 'x'}, {6, 'z'}}, nil},
 		{"no name", nil, "", pairs{{2, 0xfffd}, {3, 0xfffd}, {4, 0xfffd}}, nil},
 		{"a wide one, in one column too", nil, "一\u0301", pairs{{2, uint32(n)}, {3, uint32(n)}, {4, 0xfffd}}, nil},
-		{"an encoder of its own", [][]Extra{{red}}, "o\u0308", pairs{{0, 'x'}, {1, 'y'}, {2, 'o'}, {3, ' '}, {4, 'o'}, {5, 0xfffd}, {6, 'z'}}, pairs{{0, 0xff0000}}},
+		{"an encoder of its own", [][]Extra{{red}}, "o\u0308", pairs{{0, 'x'}, {1, 'y'}, {2, uint32(n)}, {3, uint32(n)}, {4, uint32(n)}, {5, uint32(none)}, {6, 'z'}}, pairs{{0, 0xff0000}}},
 	} {
 		if c.cluster != "-" {
 			if f.SetCluster(n, c.cluster); f.Take() != nil {
@@ -365,9 +365,7 @@ func TestAFrameCarriesTheUnderlinesColorsAndTheClusters(t *testing.T) {
 		}
 		if c.name == "an encoder of its own" {
 			f.SetEncoder(func(dst []byte, cells []Cell, cols, rows int, changed []uint64) []byte {
-				for _, c := range cells {
-					given = append(given, c.Rune)
-				}
+				given = slices.Clone(cells)
 				return RuneFrame(dst, cells, cols, rows, changed)
 			})
 		}
@@ -387,8 +385,8 @@ func TestAFrameCarriesTheUnderlinesColorsAndTheClusters(t *testing.T) {
 			t.Errorf("%s: records %#x and colors %#x, want %#x and %#x", c.name, records, under, c.records, c.under)
 		}
 	}
-	if want := []rune{'x', 'y', 'o', 0, 'o', 0xfffd, 'z'}; !slices.Equal(given, want) {
-		t.Errorf("an encoder of its own was handed %q, want %q", given, want)
+	if !slices.Equal(given, cells) {
+		t.Errorf("an encoder of its own was handed %+v, want %+v", given, cells)
 	}
 }
 

@@ -1251,15 +1251,17 @@ func TestTheTitleSetIsTheWindowsName(t *testing.T) {
 
 // TestTheWindowDrawsWithEachGLLibraryThatLoads: desktop OpenGL takes the context
 // and the shaders GLES 2 takes, the cells' and the picture's, so the window draws
-// with GL on a system that has it and no GLES, as a Steam Linux Runtime
+// with GL on a system that has it and no GLES, as a Steam Linux Runtime: letters, and
+// what faces draw in each style, wide runes and clusters in a column and in a pair
 func TestTheWindowDrawsWithEachGLLibraryThatLoads(t *testing.T) {
 	screen(t)
 	all := glLibs
 	t.Cleanup(func() { glLibs, loaded.done = all, false }) // the next test binds the first again
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	cfg := Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 10}
+	cfg := Config{Title: "test", Font: withFaces(t, atlas.HackFamily()), Cols: 28, Rows: 10}
 	frame := newPlayer(cfg).cells
+	copy(frame[2*cfg.Cols:], strange())
 	for i := range all {
 		glLibs, loaded.done = all[i:i+1], false
 		if load(); loaded.gl == nil {
@@ -1272,9 +1274,13 @@ func TestTheWindowDrawsWithEachGLLibraryThatLoads(t *testing.T) {
 				t.Errorf("%s, %s: %v", all[i].path, with, err)
 				continue
 			}
+			name(w)
 			w.Flush(frame, cfg.Cols, cfg.Rows)
 			w.present()
-			holds(t, w, frame, cfg.Cols, cfg.Rows, 0, image.Rectangle{})
+			shows(t, w, func(ref *glyph.Raster) {
+				name(ref)
+				ref.Flush(frame, cfg.Cols, cfg.Rows)
+			}, 0, image.Rectangle{})
 			w.release()
 		}
 	}
@@ -1377,16 +1383,12 @@ func TestTheWindowShowsTheRastersPixels(t *testing.T) {
 // zoom comes to, told every name, are the pixels of a raster new to the frame
 func TestTheWindowShowsAnUnderlineInItsColorAndACluster(t *testing.T) {
 	screen(t)
-	font := atlas.Hack()
-	defer func() { font.Fallback = nil }()
+	font := withFaces(t, atlas.Hack())
 	shapes := []terminal.Attr{terminal.AttrUnderline, terminal.AttrUnderlineDouble, terminal.AttrUnderlineCurly, terminal.AttrUnderlineDotted}
 	for _, with := range presenters {
 		t.Run(with, func(t *testing.T) {
 			runtime.LockOSThread() // for GL, a subtest's goroutine being its own
 			defer runtime.UnlockOSThread()
-			if font.Fallback = nil; with != "cells" { // which draw no face's glyph
-				font.Fallback = []glyph.Face{marked{}}
-			}
 			cfg := Config{Title: "test", Font: font, Cols: 9, Rows: 8, Zoom: glyph.Zoom{Least: 4, Most: 40, Step: 0.5}}
 			w, err := openWith(cfg, with)
 			if err != nil {
@@ -1452,14 +1454,62 @@ func TestTheWindowShowsAnUnderlineInItsColorAndACluster(t *testing.T) {
 	}
 }
 
-// marked is a face that draws a base with marks, each cluster's its own pixels
-type marked struct{}
-
-func (marked) Cover(mask []byte, runes []rune, _, _, _ int) bool {
-	for i := range mask {
-		mask[i] = byte(i*37) ^ byte(runes[0])
+// withFaces is a font with a face for what its strikes lack, and one of the bold's own that
+// draws otherwise, until the test ends
+func withFaces(t testing.TB, font *glyph.Font) *glyph.Font {
+	fonts := []*glyph.Font{font}
+	if font.Fallback = []glyph.Face{marked{}}; font.Bold != nil {
+		fonts, font.Bold.Fallback = append(fonts, font.Bold), []glyph.Face{heavy{}}
 	}
-	return len(runes) > 1
+	t.Cleanup(func() {
+		for _, f := range fonts {
+			f.Fallback = nil
+		}
+	})
+	return font
+}
+
+// heavy is marked with each pixel's share turned over
+type heavy struct{}
+
+func (heavy) Cover(mask []byte, runes []rune, width, height, baseline int) bool {
+	drawn := marked{}.Cover(mask, runes, width, height, baseline)
+	for i := range mask {
+		mask[i] ^= 0xff
+	}
+	return drawn
+}
+
+// strangers are the clusters a frame of strange holds: a letter with a mark, a wide rune with
+// one, an emoji joined of three, and one no face has
+var strangers = []string{"e\u0301", "一\u0301", "👩\u200d👩\u200d👧", string(unmarked) + "\u0301"}
+
+// strange is a row of cells of which no strike holds one, in every style: wide runes, clusters
+// in a column and in a pair, and a rune no face has
+func strange() (row []terminal.Cell) {
+	lines := []terminal.Attr{0, terminal.AttrUnderlineCurly, terminal.AttrStrikethrough, terminal.AttrReverse | terminal.AttrDim}
+	add := func(r rune, attrs terminal.Attr) {
+		i := len(row)
+		row = append(row, terminal.Cell{Rune: r, Fg: color.RGB{R: uint8(i * 37), G: uint8(i * 91), B: 200}, Bg: color.RGB{R: uint8(i * 13), B: uint8(i * 7)}, Attrs: attrs})
+	}
+	for i := range 8 {
+		style := terminal.Attr(i&1)*terminal.AttrBold | terminal.Attr(i>>1&1)*terminal.AttrItalic | lines[i/2]
+		for _, r := range []rune{'漢' + rune(i), terminal.ClusterFirst, terminal.ClusterFirst + 1, terminal.ClusterFirst + 2, terminal.ClusterFirst + 3} {
+			add(r, style|terminal.AttrWide)
+			add(0, style|terminal.AttrSpacer)
+		}
+		for _, r := range []rune{terminal.ClusterFirst, unmarked, 'x', terminal.ClusterFirst + 1} {
+			add(r, style)
+		}
+	}
+	return row
+}
+
+// name names the strangers to what draws them
+func name(draws interface{ SetCluster(rune, string) }) {
+	for i, runes := range strangers {
+		draws.SetCluster(terminal.ClusterFirst+rune(i), runes)
+	}
 }
 
 // TestACellAtItsLargestIsShown: the largest cell SetCell gives, set in one go from the
@@ -1549,15 +1599,15 @@ func (s *taker) show(w *Window) { s.taken++; w.rasterize() }
 func (s *taker) draw(*Window)   {}
 func (s *taker) release()       {}
 
-// TestAGPUDrawsACellAsTheRasterDoes: the probe's cells, every glyph of each face
-// under each color rule and line, a pair among them, and the cursor in each shape
-// over a pair and a glyph, are the raster's pixels at each strike's own cell, at
-// cells between, which scale a glyph, and at twice the largest
+// TestAGPUDrawsACellAsTheRasterDoes: the probe's cells, every glyph of each face and of
+// those read at run time under each color rule and line, a pair among them, and the
+// cursor in each shape over a pair and a glyph, are the raster's pixels at each strike's
+// own cell, at cells between, which scale a glyph, and at twice the largest
 func TestAGPUDrawsACellAsTheRasterDoes(t *testing.T) {
 	screen(t)
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	cfg := Config{Title: "test", Font: atlas.HackFamily(), Cols: 52, Rows: 19, Zoom: glyph.Zoom{Least: 4, Most: 48, Step: 0.5}}
+	cfg := Config{Title: "test", Font: withFaces(t, atlas.HackFamily()), Cols: 52, Rows: 19, Zoom: glyph.Zoom{Least: 4, Most: 48, Step: 0.5}}
 	w, err := openWith(cfg, "cells")
 	if err != nil {
 		t.Skip(err)
@@ -1639,9 +1689,181 @@ func TestTheCellsTakeTheRowsAFrameChanged(t *testing.T) {
 	show("rows moved up by one", 1, 0, 9, 0, 9, 0, 9)
 }
 
-// TestAResizeAndALostContextLeaveTheCellsWhole: the frame held is drawn in a window
-// of another size and a frame of another grid after it, and a context that is gone
-// is made again with all it held, the frame that found it gone drawn in it
+// TestAFrameUploadsTheSlotsItMade: the mask's texture is made once a strike, with room for 8 MiB
+// of slots past the strike's own where the font has a face to ask, and for none where not. A
+// frame then uploads the slots of the glyphs it brings and no other: none for one held,
+// wherever it is drawn, whatever number names it, nor for one no face has. A GPU with no such
+// room draws no cells.
+func TestAFrameUploadsTheSlotsItMade(t *testing.T) {
+	screen(t)
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	image2D, sub, active, get := glTexImage2D, glTexSubImage2D, glActiveTexture, glGetIntegerv
+	defer func() { glTexImage2D, glTexSubImage2D, glActiveTexture, glGetIntegerv = image2D, sub, active, get }()
+	var unit uint32
+	var rooms []int // the pixels of each texture made for the mask
+	uploaded := 0   // and those uploaded to it
+	glActiveTexture = func(u uint32) { unit = u - glTexture0; active(u) }
+	glTexImage2D = func(target uint32, level, internal, w, h, border int32, format, kind uint32, pix unsafe.Pointer) {
+		if unit == texMask {
+			rooms = append(rooms, int(w*h))
+		}
+		image2D(target, level, internal, w, h, border, format, kind, pix)
+	}
+	glTexSubImage2D = func(target uint32, level, x, y, w, h int32, format, kind uint32, pix unsafe.Pointer) {
+		if unit == texMask {
+			uploaded += int(w * h)
+		}
+		sub(target, level, x, y, w, h, format, kind, pix)
+	}
+	for _, font := range []*glyph.Font{atlas.Hack(), withFaces(t, atlas.HackFamily())} {
+		cfg := Config{Title: "test", Font: font, Cols: 12, Rows: 2, Zoom: glyph.Zoom{Least: 4, Most: 48, Step: 0.5}}
+		rooms, uploaded = nil, 0
+		w, err := openWith(cfg, "cells")
+		if err != nil {
+			t.Skip(err)
+		}
+		size := w.atlas.Width * w.atlas.Height
+		own := uploaded / size
+		if spare := rooms[0] - uploaded; len(rooms) != 1 || own != int(binary.LittleEndian.Uint32(glyph.NewTexture(w.atlas).Bytes()[8:])) ||
+			font.Fallback == nil && spare > 1<<18 || font.Fallback != nil && (spare < 8<<20-size || spare > 8<<20+1<<18) {
+			t.Errorf("the masks made have room for %v pixels, %d slots of a strike uploaded", rooms, own)
+		}
+		cells := slices.Repeat([]terminal.Cell{{Rune: 'x', Fg: color.RGB{R: 200}}}, 24)
+		pair := func(x int, r rune, attrs terminal.Attr) {
+			cells[x].Rune, cells[x].Attrs, cells[x+1].Rune, cells[x+1].Attrs = r, attrs|terminal.AttrWide, 0, attrs|terminal.AttrSpacer
+		}
+		show := func(what string, slots int) {
+			t.Helper()
+			if font.Fallback == nil {
+				slots = 0
+			}
+			uploaded = 0
+			w.Flush(cells, cfg.Cols, cfg.Rows)
+			w.present()
+			if uploaded != slots*size || len(rooms) != 1 {
+				t.Errorf("%s uploads %d pixels of slots, want %d slots of %d; masks made: %v", what, uploaded, slots, size, rooms)
+			}
+		}
+		show("a frame of letters", 0)
+		pair(0, '漢', 0)
+		cells[4].Rune = unmarked
+		show("a wide rune, and one no face has", 2)
+		pair(6, '漢', terminal.AttrItalic)
+		cells[0], cells[1] = cells[20], cells[21]
+		show("it moved, in a style of the same faces", 0)
+		pair(2, '漢', terminal.AttrBold)
+		show("it in a style of others", 2)
+		w.SetCluster(terminal.ClusterFirst, "e\u0301")
+		w.SetCluster(terminal.ClusterFirst+1, "一\u0301")
+		cells[12].Rune = terminal.ClusterFirst
+		pair(14, terminal.ClusterFirst+1, 0)
+		cells[18].Rune = 'ꙮ'
+		show("a cluster in a column and one in a pair, and a letter", 1+2+1)
+		w.SetCluster(terminal.ClusterFirst, "一\u0301") // a wide one in a column is U+FFFD
+		w.SetCluster(terminal.ClusterFirst+1, "e\u0301")
+		show("their names changed over", 2)
+		w.SetCluster(terminal.ClusterFirst, "e\u0301")
+		w.SetCluster(terminal.ClusterFirst+1, "一\u0301")
+		show("and back", 0)
+		w.zoom(0.5)
+		if len(rooms) != 2 {
+			t.Errorf("a zoom to another strike made masks of %v", rooms)
+		}
+		w.release()
+		glGetIntegerv = func(name uint32, out *int32) {
+			if get(name, out); name == glMaxTextureSize {
+				*out = 2048
+			}
+		}
+		w, err = openWith(cfg, "cells")
+		if glGetIntegerv = get; (err != nil) != (font.Fallback != nil) {
+			t.Errorf("with faces to ask %v, a GPU of textures 2048 pixels a side opens a window of cells with %v", font.Fallback != nil, err)
+		}
+		if err == nil {
+			w.release()
+		}
+	}
+}
+
+// TestPastItsMostTheWindowDrawsEachCellsOwnGlyph: frames that bring more glyphs than the mask has
+// room for, their cells changed, moved and named anew, are shown as the raster draws them, and
+// ▯ is shown for what one frame has past that room by itself
+func TestPastItsMostTheWindowDrawsEachCellsOwnGlyph(t *testing.T) {
+	screen(t)
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	cfg := Config{Title: "test", Font: withFaces(t, atlas.Hack()), Cols: 40, Rows: 16}
+	w, err := openWith(cfg, "cells")
+	if err != nil {
+		t.Skip(err)
+	}
+	defer w.release()
+	rng := rand.New(rand.NewPCG(15, 16))
+	const cols, rows = 160, 50 // what lies past the window takes slots too
+	cells, names := make([]terminal.Cell, cols*rows), map[rune]string{}
+	change := func(i int) {
+		c := terminal.Cell{Rune: 0xf0001 + rng.Int32N(60000), Fg: color.RGB{R: uint8(rng.Uint32()), G: 180}, Bg: color.RGB{B: uint8(rng.Uint32())}}
+		switch rng.IntN(5) {
+		case 0:
+			c.Rune = terminal.ClusterFirst + rng.Int32N(40)
+		case 1, 2, 3:
+			if i%cols < cols-1 {
+				c.Rune, c.Attrs = 0x20000+rng.Int32N(100000), terminal.AttrWide
+				cells[i+1] = terminal.Cell{Fg: c.Fg, Bg: c.Bg, Attrs: terminal.AttrSpacer}
+			}
+		}
+		cells[i] = c
+	}
+	for i := range cells {
+		change(i)
+	}
+	brought := 0
+	for k := range 40 {
+		for range len(cells) / 3 {
+			change(rng.IntN(len(cells)))
+			brought++
+		}
+		if k%4 == 3 {
+			copy(cells, cells[2*cols:])
+		}
+		for range 10 {
+			n := terminal.ClusterFirst + rng.Int32N(40)
+			names[n] = []string{"e", "漢", "👩"}[rng.IntN(3)] + string('\u0301'+rng.Int32N(9))
+			w.SetCluster(n, names[n])
+		}
+		w.Flush(cells, cols, rows)
+		w.present()
+		shows(t, w, func(ref *glyph.Raster) {
+			for n, runes := range names {
+				ref.SetCluster(n, runes)
+			}
+			ref.Flush(cells, cols, rows)
+		}, k, image.Rectangle{})
+	}
+	size := w.atlas.Width * w.atlas.Height
+	if brought < 2*(8<<20)/size {
+		t.Errorf("%d cells changed bring too few glyphs to have tried a mask of %d", brought, 8<<20/size)
+	}
+
+	// 92 rows of 320 glyphs not held yet come ahead of the first cell shown
+	const wide, tall = 320, 200
+	cells = make([]terminal.Cell, wide*tall)
+	for i := range cells {
+		cells[i] = terminal.Cell{Rune: 0x100000 + rune(i), Fg: color.RGB{R: uint8(i), G: 180}}
+	}
+	w.Flush(cells, wide, tall)
+	w.present()
+	for i := range cells {
+		cells[i].Rune = unmarked
+	}
+	holds(t, w, cells, wide, tall, 40, image.Rectangle{})
+}
+
+// TestAResizeAndALostContextLeaveTheCellsWhole: the frame held, faces' glyphs in it, is
+// drawn in a window of another size and a frame of another grid after it; a context that is
+// gone is made again with all it held, the frame that found it gone drawn in it; and a zoom
+// to another strike, told the names given before it, and one back draw it too
 func TestAResizeAndALostContextLeaveTheCellsWhole(t *testing.T) {
 	screen(t)
 	runtime.LockOSThread()
@@ -1652,17 +1874,24 @@ func TestAResizeAndALostContextLeaveTheCellsWhole(t *testing.T) {
 	}
 	var xResizeWindow func(dpy, win uintptr, w, h uint32) int32
 	purego.RegisterLibFunc(&xResizeWindow, lib, "XResizeWindow")
-	cfg := Config{Title: "test", Font: atlas.HackFamily(), Cols: 30, Rows: 12}
+	cfg := Config{Title: "test", Font: withFaces(t, atlas.HackFamily()), Cols: 30, Rows: 12}
 	w, err := openWith(cfg, "cells")
 	if err != nil {
 		t.Skip(err)
 	}
 	defer w.release()
+	name(w)
 	cells, cols, _ := glyph.NewProbe(glyph.NewTexture(w.atlas), cfg.Cols).Cells()
+	for k := range 5 { // a row of them in each frame shown, others from one to the next
+		copy(cells[(k+6)*cols:][:cols], strange()[k*14:])
+	}
 	plane := slices.Repeat([][]terminal.Extra{slices.Repeat([]terminal.Extra{{Under: color.RGB{R: 9, B: 250}, Kind: terminal.UnderRGB}}, cols)}, cfg.Rows)
 	held := func(k, rows int) {
 		t.Helper()
-		shows(t, w, func(ref *glyph.Raster) { ref.FlushExtras(cells[k*cols:], plane, cols, rows) }, k, image.Rectangle{})
+		shows(t, w, func(ref *glyph.Raster) {
+			name(ref)
+			ref.FlushExtras(cells[k*cols:], plane, cols, rows)
+		}, k, image.Rectangle{})
 	}
 	show := func(k, cols, rows int) {
 		t.Helper()
@@ -1703,6 +1932,11 @@ func TestAResizeAndALostContextLeaveTheCellsWhole(t *testing.T) {
 	}
 	w.zoom(0.5)
 	show(0, cols, cfg.Rows-2)
+	w.SetCluster(terminal.ClusterFirst, "o\u0308")
+	strangers[0] = "o\u0308"
+	defer func() { strangers[0] = "e\u0301" }()
+	w.zoom(2)
+	show(1, cols, cfg.Rows-2)
 }
 
 // TestRowsMovedFromUnderAnotherWindowAreDrawn: rows the X server moves from where

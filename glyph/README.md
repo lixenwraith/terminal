@@ -38,7 +38,7 @@ any other, or one in a face its font has not, as the regular has it.
 `Font.Fallback` lists the faces that draw what no strike holds, a wide rune or one
 the font lacks: a program opens them from files, with
 [lixenwraith/font](https://github.com/lixenwraith/font), and a `Face` is the one
-call a raster makes of it.
+call a raster and a texture make of it.
 
 - `Cover(mask, runes, width, height, baseline)` lays out a cell's runes together, a
   base and its marks, and writes how much of each pixel they cover, a byte a pixel,
@@ -49,19 +49,24 @@ call a raster makes of it.
   cell shows the strike's ▯ (U+25AF), as a terminal shows a rectangle for a rune its
   font lacks: in its column, or across a pair for a wide rune. A font with no ▯ gives
   its U+FFFD, and a space no font need hold is blank.
-- A cluster (`Raster.SetCluster`) is asked for whole where it has more than one rune, in
-  one column less U+FE0F, and where no face has it is its first rune, as a cell draws
-  that alone: from the strike, or from a face. A first rune of one column is so in a
-  pair's left half, the right one blank.
+- A cluster (`Raster.SetCluster`, `Texture.SetCluster`) is asked for whole where it has
+  more than one rune, in one column less U+FE0F, and where no face has it is its first
+  rune, as a cell draws that alone: from the strike, or from a face. A first rune of one
+  column is so in a pair's left half, the right one blank.
 - A face is asked at the strike's size, two columns wide for a pair, whatever the cell
   a raster draws: its bytes are taken in the raster's 64 shades and scaled as a
   strike's pixels are. `baseline` is the rows above the line the strike's letters stand
   on, down to the foot of its H, or four fifths of the cell in a font with none.
-- A raster keeps nothing a face drew: every draw of such a cell asks again, each half
-  of a pair for itself.
-- A texture holds no face's glyph, nor does a probe: what paints cells from one, a
-  GPU's window or a phone's view, still has ▯ for a rune no strike holds, and a
-  cluster's first rune.
+- A raster and a texture each ask once for a rune or a cluster, a size and a style, and
+  keep what was drawn, a slot of the strike's size a column, or that no face has it. A
+  zoom within the strike asks for nothing, and a cluster is kept by its runes, so
+  numbers that change names and change back ask for nothing either.
+- Each keeps 8 MiB of slots at most, taken as they fill: 116,508 at 6x12, 65,536 at 8x16
+  and 29,127 at 12x24, where a screen of 3840x2160 has 115,200 cells, 64,800 and 28,800. A
+  raster keeps as much again scaled to a cell that is not the strike's. At its most it gives
+  up at once every slot that no cell of the frame it is drawing holds.
+- A glyph past the most of a frame that holds as many by itself is ▯ in a texture. A raster
+  asks for it at each draw.
 
 ## The texture
 
@@ -73,14 +78,37 @@ offset     size   field
 4          4      h, its height
 8          4      s, the count of slots
 12         s*w*h  the mask, a slot below the last: a slot's rows top first, a byte
-                  a pixel, 255 where it is set and 0 elsewhere
+                  a pixel, 255 where it covers all of it and 0 where none
 ```
 
 Slots 0 to 6 are [lines](#lines): an underline single, double, curly and dotted, a
 strikethrough, and the cursor's underline and bar. Past them each glyph with a set
 bit takes the next slot, in rune order, the regular's and then those of each other
-face the font has; a blank one has none and is painted as background. Each strike
-so has slots of its own.
+face the font has, and last come two for ▯ across a pair, each half with its columns
+twice as wide; a blank glyph has none and is painted as background. Each strike so has
+slots of its own.
+
+What a `Fallback`'s faces draw comes behind those, in slots `Texture.Frame` makes as a
+frame first names them, one for a glyph in a column and two for one in a pair. A pixel of
+theirs is one of the raster's 64 shades as a share of 255, `shade*255/64` rounded, and
+`byte*64/255` rounded is the shade again. `Texture.Made` is the slots made since its last
+call, nil for none:
+
+```
+offset  size       field
+0       4          the count of slots the texture has now
+4       8+n*w*h    for each run of slots made: the first's number, n, how many they
+                   are, and their rows as above
+```
+
+A drawer takes those into the mask it holds, then the frame, and draws with both or
+neither: a slot given up and used again is still the old glyph's in cells which that frame
+is about to change. `Texture.Most` is how many slots there will be at most, for a drawer
+that makes its mask once.
+
+`SetCluster`, `Frame` and `Made` are called by one goroutine at a time, or under one
+lock. A texture knows the clusters it was told: a host keeps their names, and tells the
+texture of the strike a zoom comes to every one before its first frame.
 
 ## Frames
 
@@ -103,6 +131,9 @@ offset  size  field
               0xRRGGBB; u is what the frame's length leaves
 ```
 
+`android.View.Take` puts the slots its frame made behind that, where it made any: the
+word 0xffffffff, which is no cell's index, and what `Made` gave.
+
 The attributes are `terminal.Attr`'s own bits, its low byte over the foreground
 and its high one over the background, so the top byte is no alpha: a drawer that
 takes a color as ARGB makes it 0xff. Reverse and dim are in the colors, so their
@@ -115,8 +146,8 @@ over the foreground        over the background
 0x01  bold                 0x04  strikethrough
 0x04  italic               0x18  the shape, with an underline: 0x00 single,
 0x08  underline                  0x08 double, 0x10 curly, 0x18 dotted
-0x10  blink                0x20  the left half of a wide rune
-0x40  the cursor's         0x40  its right half
+0x10  blink
+0x40  the cursor's
       underline
 0x80  the cursor's bar
 ```
@@ -125,10 +156,10 @@ A drawer paints the background, then the slot in the foreground, which is the
 glyph in its face already, then the lines over it: the slot of the underline's
 shape, 0 to 3, in its own color where the frame gives it one, then in the foreground
 slot 4 and the cursor's, 5 and 6. A wide rune is two records, a
-change to either half sending both, in the slot of ▯, as no strike holds one:
-the left half takes the slot's left half and the right one its right, each column
-twice as wide. A blink is drawn steady here, its bit there for a drawer that would
-blink.
+change to either half sending both, each with a slot of its own half, painted as any
+other: `Texture.Frame` clears the two bits, 0x20 and 0x40 over the background, by which
+`terminal.CellFrame` marks the halves. A blink is drawn steady here, its bit there for a
+drawer that would blink.
 
 `Raster.Frame`, the picture itself, for a drawer that cannot paint cells, the
 cursor `Raster.SetCursor` was handed last drawn in it:
@@ -143,8 +174,9 @@ offset  size             field
 ```
 
 A cell drawer is checked with `NewProbe(tex, cols)`: `Probe.Frame`, every glyph
-of every face and a pair with the color rules and the lines taken in turn, painted
-at the strike's size is `Probe.Pixels`, the raster's picture of it.
+of every face, a pair and a rune no strike holds with the color rules and the lines
+taken in turn, painted at the strike's size from the texture's `Bytes`, read after
+`NewProbe`, is `Probe.Pixels`, the raster's picture of it.
 
 ## Lines
 
@@ -177,9 +209,9 @@ font whose strikes share one aspect. With no zoom kept, a window draws at the
 face's own size, its largest strike's, and an Android view at
 `android.DefaultCell`. `Zoom.Scale` steps a zoom within its range and stops at
 the smallest strike; the zero `Zoom` keeps the cell. When a zoom crosses a
-strike, the host makes that strike's `Texture` or `Raster`, and one whose drawer
-runs elsewhere hands its encoder to `Frames.SetEncoder`: the next frame is whole,
-in the new slots.
+strike, the host makes that strike's `Texture` or `Raster`, tells it the clusters'
+names, and where its drawer runs elsewhere hands its encoder to `Frames.SetEncoder`: the
+next frame is whole, in the new slots.
 
 A raster draws a cell at its strike's size; a host with nothing to scale its
 picture, as the Windows window, tells it the cell instead (`Raster.SetCell`),
@@ -189,7 +221,8 @@ A strike's glyph is scaled once to its coverage of the cell, the share of each p
 its set pixels lie over, in 64 shades, and a changed cell is its two colors
 mixed by it: the strike's own size is its pixels, a whole multiple of it exact
 blocks, and a stem keeps one weight wherever it falls. The raster holds one such
-mask a strike's glyph drawn, for the one size it draws.
+mask a glyph drawn, for the one size it draws, a face's within
+[its bound](#a-face-read-at-run-time).
 
 `Raster.Changed` is what the last `Flush` changed, as a host's copy of the picture
 follows it: the rows of cells that moved, then each run of rows drawn. A frame

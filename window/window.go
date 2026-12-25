@@ -215,7 +215,7 @@ func part(dst, plane [][]terminal.Extra, x, y, width, height int) [][]terminal.E
 }
 
 // SetCluster has n draw the cluster runes from the next frame on, "" for none: whole where
-// the raster draws and a face of Config.Font's Fallback has it, else its first rune
+// a face of Config.Font's Fallback has it, else its first rune
 func (w *Window) SetCluster(n rune, runes string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()

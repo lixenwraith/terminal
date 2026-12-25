@@ -4,7 +4,6 @@ import (
 	"encoding/binary"
 	"math/bits"
 	"slices"
-	"unicode/utf8"
 
 	"github.com/lixenwraith/color"
 	"github.com/lixenwraith/terminal"
@@ -14,7 +13,7 @@ import (
 // terminal.Surface: Flush takes a whole frame and draws the cells that changed
 // since the last one.
 type Raster struct {
-	atlas      *Atlas
+	glyphs
 	cols, rows int
 	pix        []byte           // RGBA, cols*cw by rows*ch
 	prev       []terminal.Cell  // the frame drawn, so an unchanged cell is skipped
@@ -24,16 +23,13 @@ type Raster struct {
 	moved      Scroll           // the rows the last Flush moved
 	drawn      []Rows           // the runs of rows it drew then, in room for as many as a frame can have
 	cw, ch     int              // a cell's pixels: the strike's own until SetCell names others
-	faces      [4]*Atlas        // the strike in each of its font's faces
-	masks      []byte           // the glyphs drawn so far, each's coverage of its cell, cw*ch bytes, or of a pair's two
+	masks      []byte           // the strike's glyphs drawn so far, each's coverage of its cell, cw*ch bytes, or of a pair's two
 	placed     [4][]int32       // by face and glyph, 1 past where masks holds it: 0 until drawn, -1 when blank
-	missing    int              // the glyph of a rune no face has, -1 for none
-	pair       int32            // where masks holds that across a pair, as placed has it
-	fallback   [4][]Face        // the faces asked for a rune no strike holds, by a cell's bold and twice its italic
-	runes      [1]rune          // what a face is asked for, here so that no call allocates
-	clusters   map[rune]cluster // by the number a cell holds
-	renamed    map[rune]bool    // those named since the last Flush
-	glyph      []byte           // the glyph being scaled, at the strike's size, a byte a pixel in shades
+	across     int32            // where masks holds the missing one across a pair, as placed has it
+	scaled     []byte           // the slots drawn so far at a cell not the strike's size, each's coverage of it
+	fitted     []int32          // by slot, 1 past where scaled holds it, 0 until drawn
+	renamed    map[rune]bool    // the clusters named since the last Flush
+	glyph      []byte           // a strike's being scaled, a byte a pixel in shades
 	row        []int            // a row of what it covers, scaled
 	lines      [lineKinds][]bar // each line in the cell, nil until drawn
 	fg, bg     color.RGB        // the colors mix holds, the last cell's that mixed any
@@ -44,10 +40,6 @@ type Raster struct {
 	cursor     terminal.Cursor  // drawn over its cells from the next Flush on
 	over       overlay          // the cursor in the picture
 }
-
-// cluster is the runes a face is asked for in two columns and in one, which has no
-// U+FE0F: it asks for an emoji, two columns wide
-type cluster struct{ two, one []rune }
 
 // overlay is the cursor as a picture has it: over the cells from the first up to
 // the second, none where they are one, as a kind of line or a block
@@ -63,7 +55,7 @@ func (o overlay) mark(m []uint64, by, n int) {
 // NewRaster draws with a, and with the faces of its font at its size, a cell
 // a.Width by a.Height pixels
 func NewRaster(a *Atlas) *Raster {
-	r := &Raster{atlas: a, cw: a.Width, ch: a.Height, faces: a.faces(), fallback: a.font.fallbacks(), missing: a.missing(), whole: true}
+	r := &Raster{glyphs: newGlyphs(a), cw: a.Width, ch: a.Height, whole: true}
 	for i, face := range r.faces {
 		if face != nil {
 			r.placed[i] = make([]int32, face.font.Len())
@@ -72,17 +64,18 @@ func NewRaster(a *Atlas) *Raster {
 	return r
 }
 
-// SetCell draws a cell width by height pixels from the next frame on, drawn whole.
-// A strike's glyph is scaled once to its coverage of the cell, a face's at each draw, a
-// pixel taking the share of its area the glyph's set pixels lie over: the strike's own
-// size is its pixels, a whole multiple exact blocks, and a stem keeps one weight wherever
-// it falls. The glyphs scaled for the size before are dropped.
+// SetCell draws a cell width by height pixels from the next frame on, drawn whole. A
+// glyph is scaled once to its coverage of the cell, a pixel taking the share of its area
+// the glyph's set pixels lie over: the strike's own size is its pixels, a whole multiple
+// exact blocks, and a stem keeps one weight wherever it falls. The glyphs scaled for the
+// size before are dropped, and what a face drew at the strike's size stays.
 func (r *Raster) SetCell(width, height int) {
 	if width, height = max(width, 1), max(height, 1); width == r.cw && height == r.ch {
 		return
 	}
 	r.cw, r.ch, r.whole = width, height, width%r.atlas.Width == 0 && height%r.atlas.Height == 0
-	r.masks, r.pair, r.lines, r.mix[shades] = r.masks[:0], 0, [lineKinds][]bar{}, 0
+	r.masks, r.across, r.scaled, r.lines, r.mix[shades] = r.masks[:0], 0, r.scaled[:0], [lineKinds][]bar{}, 0
+	clear(r.fitted)
 	for _, face := range r.placed {
 		clear(face)
 	}
@@ -111,11 +104,10 @@ func (r *Raster) SetCursor(c terminal.Cursor) { r.cursor = c }
 // SetCluster has n draw runes, "" for none, from the next Flush on, which draws anew the
 // cells that hold it: all of them where one face has them all, else the first alone
 func (r *Raster) SetCluster(n rune, runes string) {
-	if r.clusters == nil {
-		r.clusters, r.renamed = map[rune]cluster{}, map[rune]bool{}
+	if r.renamed == nil {
+		r.renamed = map[rune]bool{}
 	}
-	two := []rune(runes)
-	r.clusters[n] = cluster{two, slices.DeleteFunc(slices.Clone(two), func(r rune) bool { return r == '\ufe0f' })}
+	r.name(n, runes)
 	r.renamed[n] = true
 }
 
@@ -208,7 +200,11 @@ func (r *Raster) FlushExtras(cells []terminal.Cell, extras [][]terminal.Extra, w
 	was, over := r.over, r.overlay(cells)
 	r.over, r.exact = over, r.whole
 	r.next = r.underlines(r.next, cells, extras)
-	defer clear(r.renamed)
+	r.frame, r.width, r.swept = cells, width, false
+	defer func() {
+		clear(r.renamed)
+		r.frame = nil
+	}()
 	if len(r.prev) != n {
 		r.under, r.next = r.next, r.under
 		for y := range height {
@@ -503,89 +499,65 @@ func stamp(pix, mask []byte, mix *[256]uint32, cw, ch, stride, wide int) {
 }
 
 // mask is the coverage of a cell's pixels by the glyph CellGlyph gives it, a row
-// every wide bytes, nil for a blank glyph. A rune no face has is ▯, in a pair, which no
-// strike holds, across it, each half from its own column on.
+// every wide bytes, nil for a blank glyph
 func (r *Raster) mask(ch rune, attrs terminal.Attr) (mask []byte, wide int) {
 	if attrs&(terminal.AttrWide|terminal.AttrSpacer) == 0 {
 		if style, i, ok := find(&r.faces, ch, attrs); ok {
 			return r.covered(&r.placed[style][i], r.faces[style], i, r.cw), r.cw
 		}
-		if ch >= terminal.ClusterFirst {
-			return r.narrow(r.clusters[ch].one, attrs)
+	}
+	switch style, i := r.ink(ch, attrs, true); style {
+	case inkKept:
+		return r.shaded(i), r.cw
+	case inkAcross:
+		if mask = r.covered(&r.across, r.atlas, r.missing, 2*r.cw); mask != nil {
+			mask = mask[i*r.cw:]
 		}
-		r.runes[0] = ch
-		if mask = r.asked(r.runes[:], attrs, 1); mask == nil && r.missing >= 0 && !inkless(ch) {
-			mask = r.covered(&r.placed[0][r.missing], r.atlas, r.missing, r.cw)
-		}
-		return mask, r.cw
+		return mask, 2 * r.cw
+	case inkNone:
+		return nil, r.cw
+	default:
+		return r.covered(&r.placed[style][i], r.faces[style], i, r.cw), r.cw
 	}
-	r.runes[0] = ch
-	runes := r.runes[:]
-	if ch >= terminal.ClusterFirst {
-		if runes = r.clusters[ch].two; len(runes) == 0 || terminal.RuneWidth(runes[0]) != 2 {
-			return r.narrow(runes, attrs)
-		}
-	}
-	if len(runes) > 1 { // a cluster that is not drawn whole is its first rune
-		mask = r.asked(runes, attrs, 2)
-	}
-	if mask == nil {
-		mask = r.asked(runes[:1], attrs, 2)
-	}
-	if mask == nil && r.missing >= 0 && !inkless(runes[0]) {
-		mask = r.covered(&r.pair, r.atlas, r.missing, 2*r.cw)
-	}
-	if mask != nil && attrs&terminal.AttrSpacer != 0 {
-		mask = mask[r.cw:]
-	}
-	return mask, 2 * r.cw
 }
 
-// narrow is mask for a cluster in one column, or in a pair its first rune fills half of:
-// what a face that has all its runes gives them, else the first's own glyph in the left
-// half. One of no rune, or a wide one in one column, is U+FFFD there.
-func (r *Raster) narrow(runes []rune, attrs terminal.Attr) (mask []byte, wide int) {
-	columns, side, first := 1, attrs&(terminal.AttrWide|terminal.AttrSpacer), utf8.RuneError
-	if side != 0 {
-		columns = 2
+// shaded is the coverage of a cell by a slot, or by shares where that is unkept: those bytes at
+// the strike's own size, else scaled to the cell, a slot's once until scaled is full. A pixel
+// covered in part needs the levels an exact raster has not mixed, so its colors are mixed again.
+func (r *Raster) shaded(slot int) []byte {
+	if r.exact {
+		r.exact, r.mix[shades] = false, 0
 	}
-	if len(runes) > 0 && terminal.RuneWidth(runes[0]) == 1 {
-		if first = terminal.CellRune(runes[0]); len(runes) > 1 {
-			mask = r.asked(runes, attrs, columns)
+	size, n, glyph := r.size(), r.cw*r.ch, r.shares
+	if slot >= 0 {
+		glyph = r.kept[slot*size:]
+	}
+	if r.cw == r.atlas.Width && r.ch == r.atlas.Height {
+		return glyph[:size]
+	}
+	if slot >= 0 {
+		if slot >= len(r.fitted) {
+			r.fitted = slices.Grow(r.fitted, slot+1-len(r.fitted))[:slot+1]
+		}
+		if marked(r.fresh, slot) { // written since it was scaled
+			r.fresh[slot>>6] &^= 1 << (slot & 63)
+			r.fitted[slot] = 0
+		}
+		if at := r.fitted[slot]; at > 0 {
+			return r.scaled[at-1:][:n]
 		}
 	}
-	switch {
-	case mask == nil && side != terminal.AttrSpacer:
-		return r.mask(first, attrs&^terminal.AttrWide)
-	case mask != nil && side == terminal.AttrSpacer:
-		mask = mask[r.cw:]
+	if len(r.scaled)+n > keptMost {
+		r.scaled = r.scaled[:0]
+		clear(r.fitted)
 	}
-	return mask, columns * r.cw
-}
-
-// asked is the coverage of so many columns' pixels by what the first face that has runes
-// gives them, at the strike's size and scaled as a strike's is, nil where none has. It
-// lies past the masks until the next is scaled, kept for no later draw. A pixel covered
-// in part needs the levels an exact raster has not mixed, so its colors are mixed again.
-func (r *Raster) asked(runes []rune, attrs terminal.Attr, columns int) []byte {
-	width, height := columns*r.atlas.Width, r.atlas.Height
-	for _, face := range r.fallback[styled(attrs)] {
-		r.glyph = slices.Grow(r.glyph[:0], width*height)[:width*height]
-		if !face.Cover(r.glyph, runes, width, height, r.atlas.baseline()) {
-			continue
-		}
-		for i, share := range r.glyph {
-			r.glyph[i] = byte((int(share)*shades + 127) / 255)
-		}
-		if r.exact {
-			r.exact, r.mix[shades] = false, 0
-		}
-		n := len(r.masks)
-		mask := r.scale(r.masks, width, columns*r.cw)
-		r.masks = mask[:n]
-		return mask[n:]
+	at := len(r.scaled)
+	mask := longer(r.scaled, n, keptMost)
+	r.scale(mask[at:], glyph[:size], r.atlas.Width, r.cw)
+	if r.scaled = mask[:at]; slot >= 0 {
+		r.scaled, r.fitted[slot] = mask, int32(at+1)
 	}
-	return nil
+	return mask[at:]
 }
 
 // covered is glyph i of a over a box cw wide, where place says masks holds it,
@@ -609,24 +581,24 @@ func (r *Raster) cover(a *Atlas, i, cw int) int32 {
 	}
 	at := len(r.masks)
 	r.glyph = a.pixels(r.glyph[:0], glyph, shades)
-	r.masks = r.scale(r.masks, a.Width, cw)
+	r.masks = slices.Grow(r.masks, cw*r.ch)[:at+cw*r.ch]
+	r.scale(r.masks[at:], r.glyph, a.Width, cw)
 	return int32(at + 1)
 }
 
-// scale appends to dst the coverage of each pixel of a box cw wide and a cell high by
-// r.glyph, whose rows are width pixels of the strike's, in shades. Those pixels are
+// scale writes to mask the coverage of each pixel of a box cw wide and a cell high by
+// glyph, whose rows are width pixels of the strike's, in shades. Those pixels are
 // squares stretched over the box; lengths are whole numbers in units one of them is cw or
 // r.ch of and a box's pixel width or the strike's height.
-func (r *Raster) scale(dst []byte, width, cw int) []byte {
-	at, height := len(dst), r.atlas.Height
-	dst = slices.Grow(dst, cw*r.ch)[:at+cw*r.ch]
+func (r *Raster) scale(mask, glyph []byte, width, cw int) {
+	height := r.atlas.Height
+	area := width * height
 	r.row = slices.Grow(r.row[:0], cw)[:cw]
-	mask, area := dst[at:], width*height
 	for y := range r.ch {
 		clear(r.row)
 		for sy := y * height / r.ch; sy*r.ch < (y+1)*height; sy++ {
 			tall := min((y+1)*height, (sy+1)*r.ch) - max(y*height, sy*r.ch)
-			for sx, level := range r.glyph[sy*width:][:width] {
+			for sx, level := range glyph[sy*width:][:width] {
 				if level == 0 {
 					continue
 				}
@@ -639,7 +611,6 @@ func (r *Raster) scale(dst []byte, width, cw int) []byte {
 			mask[y*cw+x] = byte((covered + area/2) / area)
 		}
 	}
-	return dst
 }
 
 // The kinds of line over a cell: those its attributes ask for, an underline by the
@@ -720,16 +691,17 @@ func lineBars(kind, w, h int) (bars []bar) {
 }
 
 // Probe is a frame of every glyph the strike's font has in every face, the color
-// rules and the styles the raster applies taken in turn, a pair in each, with the
-// raster's pixels for it: the oracle a drawer is checked against, same frame, same
-// pixels
+// rules and the styles the raster applies taken in turn, a pair in each and a rune no
+// strike holds, with the raster's pixels for it: the oracle a drawer is checked against,
+// same frame, same pixels
 type Probe struct {
 	tex        *Texture
 	cols, rows int
 	cells      []terminal.Cell
 }
 
-// NewProbe lays the probe out cols cells wide
+// NewProbe lays the probe out cols cells wide, and has tex make the slots its frame names, so
+// a drawer that holds its Bytes from here on holds them
 func NewProbe(tex *Texture, cols int) *Probe {
 	styles := [...]terminal.Attr{0, terminal.AttrReverse, terminal.AttrDim, terminal.AttrUnderline,
 		terminal.AttrFg256 | terminal.AttrBg256, terminal.AttrUnderlineDouble, terminal.AttrUnderlineCurly,
@@ -745,25 +717,30 @@ func NewProbe(tex *Texture, cols int) *Probe {
 			Attrs: attrs,
 		})
 	}
-	for _, style := range styles {
-		if len(p.cells)%p.cols == p.cols-1 { // its two halves in one row
-			add(' ', style)
-		}
-		add('一', style|terminal.AttrWide)
-		add(0, style|terminal.AttrSpacer)
-	}
 	for face, strike := range tex.faces {
-		if strike == nil {
+		if strike == nil && tex.as[face] != face { // drawn as the regular is
 			continue
 		}
 		bold, italic := terminal.Attr(face&1)*terminal.AttrBold, terminal.Attr(face>>1)*terminal.AttrItalic
+		for _, style := range styles {
+			if len(p.cells)%p.cols == p.cols-1 { // its two halves in one row
+				add(' ', style)
+			}
+			add('一', style|bold|italic|terminal.AttrWide)
+			add(0, style|bold|italic|terminal.AttrSpacer)
+		}
 		// Blank, a wide rune on its own, which is U+FFFD, and one no strike holds come last
-		for i, r := range append(strike.font.Runes(), ' ', '一', '\U000f0000') {
+		var runes []rune
+		if strike != nil {
+			runes = strike.font.Runes()
+		}
+		for i, r := range append(runes, ' ', '一', '\U000f0000') {
 			add(r, styles[i%len(styles)]|bold|italic)
 		}
 	}
 	p.rows = (len(p.cells) + p.cols - 1) / p.cols
 	p.cells = append(p.cells, make([]terminal.Cell, p.cols*p.rows-len(p.cells))...)
+	p.Frame()
 	return p
 }
 
@@ -775,11 +752,9 @@ func (p *Probe) Frame() []byte {
 	return p.tex.Frame(nil, p.cells, p.cols, p.rows, nil)
 }
 
-// Pixels is the frame as Raster draws it, RGBA rows top first, but for a Fallback's
-// glyphs, which no texture holds
+// Pixels is the frame as Raster draws it, RGBA rows top first
 func (p *Probe) Pixels() []byte {
 	r := NewRaster(p.tex.atlas)
-	r.fallback = [4][]Face{}
 	r.Flush(p.cells, p.cols, p.rows)
 	return r.Pix()
 }
