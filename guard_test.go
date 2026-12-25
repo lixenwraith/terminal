@@ -5,6 +5,7 @@ package terminal
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -150,11 +151,12 @@ func testProgram() {
 	os.Exit(4)
 }
 
-// testTerminal is the terminal a test plays: it answers what a program asks and keeps
-// what it was sent
+// testTerminal is the terminal a test plays: it answers what a program asks, in order and
+// late after it is asked, and keeps what it was sent
 type testTerminal struct {
 	master *os.File
 	found  unix.Termios
+	late   time.Duration
 
 	mute atomic.Bool // answers nothing
 	hung atomic.Bool // hangs up
@@ -163,7 +165,19 @@ type testTerminal struct {
 	sent bytes.Buffer
 }
 
+// answers is what a testTerminal says to each request, and to the focus mode, as VTE does
+var answers = map[string]string{string(csiDA1): "\x1b[?62c", string(csiStatus): "\x1b[0n",
+	string(csiKeyQuery): fmt.Sprintf("\x1b[?%du", protoFlags), string(csiFocusOn): "\x1b[I"}
+
 func (tt *testTerminal) read() {
+	due := make(chan arrival, 256)
+	defer close(due)
+	go func() {
+		for a := range due {
+			time.Sleep(time.Until(a.at))
+			tt.master.WriteString(a.data)
+		}
+	}()
 	b := make([]byte, 65536)
 	in := []unix.PollFd{{Fd: int32(tt.master.Fd()), Events: unix.POLLIN}}
 	for {
@@ -184,9 +198,11 @@ func (tt *testTerminal) read() {
 		if tt.mute.Load() {
 			continue
 		}
-		for q, a := range map[string]string{string(csiDA1): "\x1b[?62c", string(csiStatus): "\x1b[0n", string(csiKeyQuery): fmt.Sprintf("\x1b[?%du", protoFlags)} {
-			for range bytes.Count(b[:n], []byte(q)) {
-				tt.master.WriteString(a)
+		for i := range n {
+			for q, a := range answers {
+				if bytes.HasPrefix(b[i:n], []byte(q)) {
+					due <- arrival{time.Now().Add(tt.late), a}
+				}
 			}
 		}
 	}
@@ -513,13 +529,13 @@ func TestADyingProgramWaitsForNothing(t *testing.T) {
 }
 
 // guardedPty is a Terminal of this process's own on a pty, its guard asked for as asked
-// says, and the events it posts
-func guardedPty(t *testing.T, asked func(term *termImpl) error) (term *termImpl, tt *testTerminal) {
+// says, and the terminal, which answers late where that is given
+func guardedPty(t *testing.T, asked func(term *termImpl) error, late ...time.Duration) (term *termImpl, tt *testTerminal) {
 	t.Helper()
 	master, tty := openPty(t)
 	t.Setenv("TERM", "xterm")
 	fd := int(tty.Fd())
-	tt = &testTerminal{master: master}
+	tt = &testTerminal{master: master, late: cmp.Or(late...)}
 	tt.found = tt.termios(t)
 	term = newTerm(&unixBackend{in: tty, out: tty, inFd: fd, outFd: fd, wake: [2]int{-1, -1}}, ColorModeTrueColor)
 	if err := asked(term); err != nil {

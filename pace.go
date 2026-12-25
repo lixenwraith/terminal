@@ -47,7 +47,6 @@ const (
 	paceNear   = 150 * time.Millisecond // a queue this long stands without frames waiting
 	pacePeriod = 10 * time.Second       // how long a rate seen lasts, and the least delay unmet
 	paceDead   = 2 * time.Second        // past a frame's own time, no answer this long stops holding
-	paceSettle = 500 * time.Millisecond // how long Fini and Suspend wait for answers out
 )
 
 var csiStatus = []byte("\x1b[5n")
@@ -163,10 +162,7 @@ func (t *termImpl) paceAnswer() {
 	defer t.mu.Unlock()
 	now := time.Now()
 	t.pace.answer(now)
-	select {
-	case t.answered <- struct{}{}:
-	default:
-	}
+	t.answerLocked()
 	if t.holding && !t.pace.holds(now) {
 		select {
 		case t.wake <- struct{}{}:
@@ -189,24 +185,4 @@ func (t *termImpl) paceWakeLocked() {
 		return
 	}
 	t.paceTimer.Reset(wait)
-}
-
-// paceSettleLocked waits, mu released meanwhile, until what is queued is written
-// and the requests out are answered, so no answer reaches whatever takes the
-// terminal next; for paceSettle at most. Caller MUST hold mu.
-func (t *termImpl) paceSettleLocked() {
-	deadline := time.Now().Add(paceSettle)
-	for t.pace.state != paceOff && t.pace.n > 0 {
-		left := time.Until(deadline)
-		if left <= 0 {
-			return
-		}
-		t.mu.Unlock()
-		select {
-		case <-t.answered:
-		case <-t.drained:
-		case <-time.After(left):
-		}
-		t.mu.Lock()
-	}
 }

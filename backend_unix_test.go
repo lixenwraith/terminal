@@ -215,7 +215,7 @@ func TestATerminalThatHangsUpIsGoneForGood(t *testing.T) {
 	}
 	start := time.Now()
 	term.Fini()
-	if took := time.Since(start); took > paceSettle/2 {
+	if took := time.Since(start); took > settleMost/2 {
 		t.Errorf("Fini took %v", took)
 	}
 	if ev := nextEvent(t, term); ev.Type != EventClosed || term.Stats().Drawn != drawn {
@@ -223,23 +223,54 @@ func TestATerminalThatHangsUpIsGoneForGood(t *testing.T) {
 	}
 }
 
-// Fini on a terminal whose input has ended waits for no answer to what was asked of it,
-// which nothing would read
+// Fini on a terminal whose input has ended waits for no answer to what was asked of it, by
+// a frame or for the keys, which nothing would read
 func TestFiniWaitsForNoAnswerOnceTheInputEnded(t *testing.T) {
 	term, tt := guardedPty(t, func(*termImpl) error { return nil })
 	w, h := term.Size()
 	waitFor(t, "the probe's answer", func() bool { return term.Stats().Paced })
 	tt.mute.Store(true)
 	term.Flush(slices.Repeat([]Cell{{Rune: 'α'}}, w*h), w, h)
-	waitFor(t, "a frame, asking", func() bool { return strings.Contains(tt.all(), "α") })
+	term.SetKeyReport(KeyReportFull, KeySourceProtocol)
+	waitFor(t, "a frame and the keys, asking", func() bool {
+		return strings.Contains(tt.all(), "α") && strings.Contains(tt.all(), string(csiKeyQuery))
+	})
 	term.mu.Lock()
-	asked := term.pace.n
+	asked := term.pace.n > 0 && !term.asked.IsZero()
 	term.mu.Unlock()
 	tt.hung.Store(true)
 	nextEvent(t, term)
 	start := time.Now()
-	if term.Fini(); asked == 0 || time.Since(start) > paceSettle/2 {
-		t.Errorf("%d answers were owed and Fini took %v", asked, time.Since(start))
+	if term.Fini(); !asked || time.Since(start) > settleMost/2 {
+		t.Errorf("two answers were owed %v and Fini took %v", asked, time.Since(start))
+	}
+}
+
+// However soon a program ends it leaves its shell nothing to read, its terminal late by a
+// link: neither what Init asked is on its way, nor what asking for its keys did at any step
+// of that, nor the focus there is
+func TestAProgramThatEndsAtOnceLeavesNothingToRead(t *testing.T) {
+	const late = 20 * time.Millisecond
+	for i := range 12 {
+		after, focus := time.Duration(i/2)*late/2, i%2 == 0
+		p, tt := guardedPty(t, func(*termImpl) error { return nil }, late)
+		p.SetKeyReport(KeyReportFull, KeySourceProtocol)
+		time.Sleep(after)
+		p.SetFocusMode(focus)
+		p.Fini()
+		if tt.termios(t) != tt.found {
+			t.Fatalf("ended after %v: the termios is not as it was found", after)
+		}
+		// Raw, a terminal hands on what has no line's end too, as to a shell's prompt
+		tty := p.backend.(*unixBackend).in
+		if _, err := term.MakeRaw(int(tty.Fd())); err != nil {
+			t.Fatal(err)
+		}
+		if n, _ := unix.Poll([]unix.PollFd{{Fd: int32(tty.Fd()), Events: unix.POLLIN}}, int(2*late/time.Millisecond)); n > 0 {
+			left := make([]byte, 256)
+			n, _ := tty.Read(left)
+			t.Errorf("ended after %v, focus reports %v: its shell reads %q", after, focus, left[:n])
+		}
 	}
 }
 

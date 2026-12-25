@@ -136,6 +136,37 @@ v0.29.0 took an ESC and an answer behind it as Alt with a key it did not know, a
 dropped both, so a program that drew lost the Escapes a frame's answer came within
 10 ms of: in xterm, 11 of 24 pressed.
 
+## Handing the terminal back
+
+An answer still on its way as a program ends is typed into its shell. So `Fini` and
+`Suspend` wait for each that is out: a frame's, and `Init`'s ahead of it; those about the
+keys, which a DA1 reply ends; and the focus, which VTE reports as it is asked to report
+changes of it, so a request goes behind an ask made within the half second. They wait the
+rest of an answer's way, half a second at most (`settleMost`), and not for one past its
+own deadline or once the input has ended.
+
+Programs that had asked for their keys, their shell reading the terminal after each end,
+and the ends that left it an answer: alterm's client, refused as it started, under tmux 3.4
+in six shells at once; and one that ended 0.1 ms after `Init`, 150 times in each of xterm,
+VTE, kitty, Alacritty, st, urxvt and mlterm.
+
+```
+                               v0.38.2   v0.38.3
+tmux, 7,500 ends                   320         0
+seven terminals, 1,050 ends        141         0
+```
+
+`Fini`'s time on a pseudo-terminal in ms, the median, the builds in turn with a copy of the
+first:
+
+```
+                                         v0.38.2   its copy   v0.38.3
+every answer in                             0.30       0.29      0.30
+one about the keys out, 40 ms away          0.33       0.28      40.0
+ended as `Init` returns, 40 ms away         41.0       41.1      41.0
+a terminal that never answers                501        501       501
+```
+
 ## Reading the answers
 
 Each answer is input, so a paced program's reader wakes once a frame, as it does

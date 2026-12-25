@@ -131,7 +131,7 @@ techniques, a bullet each. Delete a note the code has since made impossible.
 - `lxt-sys` names `LXT_ABI_MINOR`, the flags and the constants no Go type has by hand:
   its test holds the version to the library's.
 - The pty test's parent answers each status request (`ESC [ 5 n`): unanswered,
-  every `Fini` and `Suspend` waits out `paceSettle`, half a second.
+  a `Fini` or `Suspend` within two seconds of one waits out `settleMost`, half a second.
 - macOS sets `PENDIN` in `c_lflag` as a tty goes canonical again, until the next
   read: a termios read after `lxt_fini` differs from the one before `lxt_init` by
   that bit alone. FreeBSD does not.
@@ -751,6 +751,11 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   times, then prints the termios flags and the screen modes left. A panic on a
   goroutine of the package's own ends the process, so its test runs the test
   binary again (`TERMINAL_TEST_CRASH`) and reads that run's output.
+- What an exit leaves its shell to read is counted under the shell: ends by the hundred, a
+  `read -rs -t 0.05 -N 256` after each, in a few tmux panes and in each real terminal on an
+  Xvfb of its own. How soon the program ends decides it, and the terminal: ended 0.1 ms
+  after `Init`, one in two was left an answer in Alacritty, one in forty under tmux. VTE
+  answers `CSI ? 1004 h` itself, with `CSI I` or `O`, and foot and others may.
 - What a terminal does to its screen on a resize shows only in that terminal:
   run the program in it under Xvfb, shrink it with `xdotool windowsize --sync`
   and take it with `import -window`. Alacritty, xterm and tmux all keep the

@@ -1244,6 +1244,7 @@ type arrival struct {
 }
 
 func (l *linkBackend) keySources() KeySource { return KeySourceProtocol }
+func (l *linkBackend) suspend() error        { return nil }
 
 func (l *linkBackend) Write(p []byte) error {
 	l.fakeBackend.Write(p)

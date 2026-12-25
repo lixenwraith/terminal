@@ -317,6 +317,11 @@ type termImpl struct {
 	answered  chan struct{}
 	paceTimer *time.Timer
 
+	// Until when the answer to the input reader's request out may come, zero with none
+	// out, and when focus reports were last turned on, which VTE answers. Guarded by mu.
+	asked   time.Time
+	focused time.Time
+
 	// The delays of the last answers that told the round trip, newest over oldest,
 	// and how many have. Guarded by mu.
 	trips [8]time.Duration
@@ -341,6 +346,10 @@ type termImpl struct {
 // queued, the restoring sequences last: a terminal that stopped reading would
 // otherwise hold the process at exit
 const finiDrainTimeout = 2 * time.Second
+
+// settleMost bounds how long Fini and Suspend wait for the answers the terminal owes: one
+// that never answers would otherwise hold the process at exit
+const settleMost = 500 * time.Millisecond
 
 // New creates a Terminal on the tty, or in a browser on the page its Init opens.
 // Without a mode it uses DetectColorMode's, or ColorModeNone when NO_COLOR is
@@ -490,6 +499,7 @@ func (t *termImpl) Init() error {
 	t.input.sources = backendKeySources(t.backend)
 	t.input.write = t.keyWrite
 	t.input.status, t.input.trip, t.input.lost = t.answer, t.trip, t.lose
+	t.input.closed = t.exchanged
 	if t.input.console = backendConsole(t.backend); t.input.console != nil {
 		t.input.keysRaw, t.input.keysCooked = t.keysRaw, t.keysCooked
 	}
@@ -580,7 +590,7 @@ func (t *termImpl) Suspend() error {
 	}
 	t.giveBackLocked()
 	t.idleLocked(finiDrainTimeout)
-	t.paceSettleLocked()
+	t.settleLocked()
 	links := t.modes & modeLink // named still when the screen comes back
 	t.modes = 0                 // the backend has the guard undo none meanwhile
 	t.mu.Unlock()
@@ -609,8 +619,7 @@ func (t *termImpl) Suspend() error {
 		keyProtoPushed.Store(true)
 	}
 	if t.focus || t.protoFocus {
-		t.guards(modeFocus)
-		o.buf = append(o.buf, csiFocusOn...)
+		t.focusOnLocked()
 	}
 	if w, h := t.backend.Size(); w != o.width || h != o.height {
 		t.postSize(w, h)
@@ -701,7 +710,7 @@ func (t *termImpl) Fini() {
 	t.setFocusLocked(false, false)
 	t.sendLocked()
 	// Answers to requests out are read here rather than typed into the shell
-	t.paceSettleLocked()
+	t.settleLocked()
 	t.mu.Unlock()
 
 	// Stop handlers; the reader may be waiting on mu to write, and finds Fini begun
@@ -728,6 +737,55 @@ func (t *termImpl) Fini() {
 	t.mu.Lock()
 	t.takeSignalsLocked()
 	t.mu.Unlock()
+}
+
+// settleLocked waits, mu released meanwhile, until the terminal has answered all it was
+// asked, by Init and frames (pace) and the input reader (asked), so no answer reaches what
+// takes the terminal next. One past its own deadline is not coming, and settleMost ends the
+// wait. Focus reports just turned on, which VTE answers with the focus there is, have a
+// request put behind them. Caller MUST hold mu.
+func (t *termImpl) settleLocked() {
+	now := time.Now()
+	if t.pace.state != paceOff && t.pace.n < paceMost && now.Sub(t.focused) < settleMost {
+		t.pace.push(now, len(csiStatus), false)
+		t.output.buf = append(t.output.buf, csiStatus...)
+		t.sendLocked()
+	}
+	for by := now.Add(settleMost); ; {
+		until := t.asked
+		if t.pace.n > 0 && t.pace.deadline().After(until) {
+			until = t.pace.deadline()
+		}
+		if until.After(by) {
+			until = by
+		}
+		left := time.Until(until)
+		if left <= 0 {
+			return
+		}
+		t.mu.Unlock()
+		select {
+		case <-t.answered:
+		case <-time.After(left):
+		}
+		t.mu.Lock()
+	}
+}
+
+// exchanged notes that the input reader's request out is answered, or given up
+func (t *termImpl) exchanged() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.asked = time.Time{}
+	t.answerLocked()
+}
+
+// answerLocked wakes who waits for an answer. Caller MUST hold mu.
+func (t *termImpl) answerLocked() {
+	select {
+	case t.answered <- struct{}{}:
+	default:
+	}
 }
 
 func (t *termImpl) Size() (int, int) {
@@ -1186,11 +1244,8 @@ func (t *termImpl) loseLocked(err error) {
 		t.failed <- err
 		close(t.over)
 	})
-	t.pace = pace{}
-	select {
-	case t.answered <- struct{}{}:
-	default:
-	}
+	t.pace, t.asked = pace{}, time.Time{}
+	t.answerLocked()
 }
 
 // PostEvent injects a synthetic event
@@ -1331,11 +1386,17 @@ func (t *termImpl) setFocusLocked(app, proto bool) {
 	t.focus, t.protoFocus = app, proto
 	switch now := app || proto; {
 	case now && !was:
-		t.guards(modeFocus)
-		t.output.buf = append(t.output.buf, csiFocusOn...)
+		t.focusOnLocked()
 	case was && !now:
 		t.output.buf = append(t.output.buf, csiFocusOff...)
 	}
+}
+
+// focusOnLocked turns the terminal's focus reports on. Caller MUST hold mu.
+func (t *termImpl) focusOnLocked() {
+	t.guards(modeFocus)
+	t.output.buf = append(t.output.buf, csiFocusOn...)
+	t.focused = time.Now()
 }
 
 // keyProtoPushed is whether a Terminal has the key protocol's flags pushed, for
@@ -1358,6 +1419,9 @@ func (t *termImpl) keyWrite(seq []byte, pushed, focus bool) bool {
 		t.guards(modeKeys)
 	}
 	t.output.buf = append(t.output.buf, seq...)
+	if len(seq) > 0 {
+		t.asked = time.Now().Add(protoTimeout)
+	}
 	t.setFocusLocked(t.focus, focus)
 	t.sendLocked()
 	// A terminal that takes a request for its own (an old st restores the

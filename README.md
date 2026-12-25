@@ -430,8 +430,10 @@ round trip and 150 ms more, plus the last frame's; once answers come later than
 that, in the round trip alone. So a slow link stays busy and holds about a round
 trip of frames, not seconds of them. A queue that stands ten seconds is drained
 once for a fresh probe. A terminal that never answers is waited on once, two
-seconds; one that stops is not waited on past its deadline; `Fini` and `Suspend`
-read the answers still out before handing the terminal back.
+seconds; one that stops is not waited on past its deadline. `Fini` and `Suspend`
+hand the terminal back once every answer it owes is in, those about its keys too, so
+none is typed into the shell: the rest of a round trip where one is out, half a
+second at most, and no time where none is or the input has ended.
 [doc/pacing.md](doc/pacing.md) has why, and what it saves and costs.
 
 `Waits()` says whether a frame flushed now would wait, a write being out or the

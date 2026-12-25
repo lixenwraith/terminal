@@ -104,7 +104,7 @@ func (r *inputReader) serviceKeys() {
 		}
 	default:
 	}
-	if r.exchange != exchangeNone && time.Now().After(r.deadline) {
+	if r.exchange != exchangeNone && !time.Now().Before(r.deadline) {
 		r.exchangeDone(false)
 	}
 	r.reconcile()
@@ -181,6 +181,9 @@ func (r *inputReader) exchangeDone(answered bool) {
 		return
 	}
 	r.exchange = exchangeNone
+	if r.closed != nil {
+		r.closed()
+	}
 	switch x {
 	case exchangeProbe:
 		r.protoHas = -1

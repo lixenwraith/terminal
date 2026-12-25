@@ -317,17 +317,6 @@ upgrade under a running program, and the guard is that binary run again: the fir
 starts, and one asked for after an `EventGuardLost` does not. Closes with the link
 the first guard ran from, or its copy, kept for the next.
 
-## An answer on its way as `Fini` ends is typed into the shell
-
-- Priority: P2
-- Affected files: `terminal.go` (`Fini`), `input.go`
-
-`Fini` settles the answers frames wait on and no other. A program that ends within
-milliseconds of `Init` leaves an answer to what `Init` asked on its way, and its
-shell reads it at the prompt (`^[[?1;2;4c` under tmux): after 579 of 7,500 ends of
-a client refused at once. Closes with `Fini` waiting, within the link's round trip,
-for each answer still asked for.
-
 ## A program cannot tell no guard here from a guard that failed
 
 - Priority: P3
