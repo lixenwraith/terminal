@@ -6,6 +6,7 @@ import (
 	"math/rand/v2"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -438,19 +439,48 @@ func TestAHeldFrameGoesByTheDeadlineAnswersMoved(t *testing.T) {
 	}
 }
 
-// Fini and Suspend read the answers to requests still out before the terminal is
-// handed back, so none is typed into the shell
-func TestAnswersOutAreReadBeforeTheTerminalIsHandedBack(t *testing.T) {
-	a := &answerBackend{}
-	term := newTerm(a, ColorMode256)
-	if err := term.Init(); err != nil {
-		t.Fatal(err)
-	}
-	term.Flush([]Cell{{Rune: 'a'}}, 1, 1)
-	waitFor(t, "the first frame, asking", a.asks(2))
-	time.AfterFunc(50*time.Millisecond, func() { a.answer(); a.answer() })
-	term.Fini()
-	if _, given, unread := a.count(); given != 2 || unread != 0 {
-		t.Fatalf("Fini returned with %d of %d answers unread", unread, given)
+// Fini and Suspend hand the terminal back as the last answer it owes is in: at once where
+// all are, or are too old to come, the rest of the way on for one out, and at settleMost on
+// a terminal that never answers
+func TestTheTerminalIsHandedBackOnceItHasAnswered(t *testing.T) {
+	const trip, gone, never = 60 * time.Millisecond, 20 * time.Millisecond, time.Hour
+	frame := func(term *termImpl) { term.Flush([]Cell{{Rune: 'a'}}, 1, 1) }
+	keys := func(term *termImpl) { term.SetKeyReport(KeyReportFull, KeySourceProtocol) }
+	focus := func(term *termImpl) { term.SetFocusMode(true) }
+	all := func(term *termImpl) { keys(term); focus(term); frame(term) }
+	for _, c := range []struct {
+		name  string
+		trip  time.Duration
+		at    time.Duration // when it is asked, from Init
+		ask   func(term *termImpl)
+		since time.Duration // how long before it is handed back
+		want  time.Duration
+	}{
+		{"asked by Init alone", trip, 0, func(*termImpl) {}, 0, trip},
+		{"every answer in", trip, time.Second, all, time.Second, 0},
+		{"a frame's out", trip, time.Second, frame, gone, trip - gone},
+		{"the keys' out", trip, time.Second, keys, gone, trip - gone},
+		{"focus reports just on", trip, time.Second, focus, gone, trip},
+		{"no answer", never, 0, all, 0, settleMost},
+		{"no answer, asked long since", never, 0, all, 2 * paceDead, 0},
+	} {
+		for what, back := range map[string]func(term *termImpl){"Fini": (*termImpl).Fini, "Suspend": func(term *termImpl) { term.Suspend() }} {
+			synctest.Test(t, func(t *testing.T) {
+				term := newTerm(&linkBackend{trip: c.trip, stirs: make(chan bool, 1)}, ColorMode256)
+				if err := term.Init(); err != nil {
+					t.Fatal(err)
+				}
+				defer term.Fini()
+				time.Sleep(c.at)
+				c.ask(term)
+				synctest.Wait()
+				time.Sleep(c.since)
+				start := time.Now()
+				back(term)
+				if took := time.Since(start); took != c.want {
+					t.Errorf("%s, %s: took %v, want %v", c.name, what, took, c.want)
+				}
+			})
+		}
 	}
 }

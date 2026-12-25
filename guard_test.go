@@ -5,6 +5,7 @@ package terminal
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -36,6 +37,8 @@ func TestMain(m *testing.M) {
 		testShell()
 	case "program":
 		testProgram()
+	case "guard":
+		os.Exit(5) // a run meant for a guard, which never comes here
 	}
 	os.Exit(m.Run())
 }
@@ -47,7 +50,7 @@ func testShell() {
 	// Taken here, they are a program's by default, as a shell leaves them: ignored, its
 	// guard would have them ignored too
 	signal.Notify(make(chan os.Signal, 1), syscall.SIGTSTP, syscall.SIGTTIN, syscall.SIGTTOU)
-	cmd := exec.Command(os.Args[0])
+	cmd := exec.Command(cmp.Or(os.Getenv("TERMINAL_TEST_BINARY"), os.Args[0]))
 	cmd.Env = append(os.Environ(), "TERMINAL_TEST_ROLE=program")
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	cmd.ExtraFiles = []*os.File{os.NewFile(3, "report")}
@@ -87,6 +90,8 @@ func testProgram() {
 			os.Exit(1)
 		}
 	}
+	was, err := os.Stat(os.Args[0])
+	die("its own file", err)
 	t := New(ColorModeTrueColor).(*termImpl)
 	die("Guard", Guard(t))
 	die("Init", t.Init())
@@ -111,13 +116,16 @@ func testProgram() {
 	}
 	draw()
 	k := &t.backend.(*unixBackend).keep
-	k.mu.Lock()
-	pid := 0
-	if k.guard != nil {
-		pid = k.guard.pid
+	guard := func() (pid int) {
+		k.mu.Lock()
+		if k.guard != nil {
+			pid = k.guard.pid
+		}
+		k.mu.Unlock()
+		fmt.Fprintln(os.NewFile(3, "report"), "guard", pid)
+		return pid
 	}
-	k.mu.Unlock()
-	fmt.Fprintln(os.NewFile(3, "report"), "guard", pid)
+	pid := guard()
 	time.Sleep(50 * time.Millisecond) // for what the test does to the terminal
 	draw()
 
@@ -136,6 +144,20 @@ func testProgram() {
 		os.Exit(3)
 	case "suspended": // its shell kills it as it stops
 		die("Suspend", t.Suspend())
+	case "replaced": // once another file has its binary's name, and a second guard for the first
+		for now := was; os.SameFile(now, was); now, err = os.Stat(os.Args[0]) {
+			die("the file in its place", err)
+			time.Sleep(time.Millisecond)
+		}
+		unix.Kill(pid, unix.SIGKILL)
+		for t.PollEvent().Type != EventGuardLost {
+		}
+		die("the second Guard", Guard(t))
+		if !k.ensure() {
+			die("the second Guard", errors.New("is not ready"))
+		}
+		guard()
+		unix.Kill(os.Getpid(), unix.SIGKILL)
 	case "guard stopped":
 		for range 300 {
 			go func() { select {} }()
@@ -150,11 +172,13 @@ func testProgram() {
 	os.Exit(4)
 }
 
-// testTerminal is the terminal a test plays: it answers what a program asks and keeps
-// what it was sent
+// testTerminal is the terminal a test plays: it answers what a program asks, in order and
+// late after it is asked, and keeps what it was sent
 type testTerminal struct {
 	master *os.File
 	found  unix.Termios
+	late   time.Duration
+	tmp    string // $TMPDIR of the program run on it
 
 	mute atomic.Bool // answers nothing
 	hung atomic.Bool // hangs up
@@ -163,7 +187,19 @@ type testTerminal struct {
 	sent bytes.Buffer
 }
 
+// answers is what a testTerminal says to each request, and to the focus mode, as VTE does
+var answers = map[string]string{string(csiDA1): "\x1b[?62c", string(csiStatus): "\x1b[0n",
+	string(csiKeyQuery): fmt.Sprintf("\x1b[?%du", protoFlags), string(csiFocusOn): "\x1b[I"}
+
 func (tt *testTerminal) read() {
+	due := make(chan arrival, 256)
+	defer close(due)
+	go func() {
+		for a := range due {
+			time.Sleep(time.Until(a.at))
+			tt.master.WriteString(a.data)
+		}
+	}()
 	b := make([]byte, 65536)
 	in := []unix.PollFd{{Fd: int32(tt.master.Fd()), Events: unix.POLLIN}}
 	for {
@@ -184,9 +220,11 @@ func (tt *testTerminal) read() {
 		if tt.mute.Load() {
 			continue
 		}
-		for q, a := range map[string]string{string(csiDA1): "\x1b[?62c", string(csiStatus): "\x1b[0n", string(csiKeyQuery): fmt.Sprintf("\x1b[?%du", protoFlags)} {
-			for range bytes.Count(b[:n], []byte(q)) {
-				tt.master.WriteString(a)
+		for i := range n {
+			for q, a := range answers {
+				if bytes.HasPrefix(b[i:n], []byte(q)) {
+					due <- arrival{time.Now().Add(tt.late), a}
+				}
 			}
 		}
 	}
@@ -264,6 +302,7 @@ type guardedRun struct {
 	guard int           // its guard's process
 	took  time.Duration // how long it ran
 	how   string        // how it ended
+	files []os.DirEntry // what was left in its $TMPDIR
 }
 
 // runGuarded runs the program to its death, and until its guard has ended. unread has
@@ -272,7 +311,7 @@ type guardedRun struct {
 func runGuarded(t *testing.T, death string, unread bool, before, drawn func(tt *testTerminal)) *guardedRun {
 	t.Helper()
 	master, tty := openPty(t)
-	g := &guardedRun{testTerminal: &testTerminal{master: master}}
+	g := &guardedRun{testTerminal: &testTerminal{master: master, tmp: t.TempDir()}}
 	if err := unix.IoctlSetWinsize(int(master.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Row: 50, Col: 200}); err != nil {
 		t.Fatal(err)
 	}
@@ -286,7 +325,7 @@ func runGuarded(t *testing.T, death string, unread bool, before, drawn func(tt *
 	}
 	t.Cleanup(func() { stay.Close(); reports.Close() })
 	cmd := exec.Command(os.Args[0])
-	cmd.Env = append(os.Environ(), "TERMINAL_TEST_ROLE=shell", "TERMINAL_TEST_DEATH="+death, "TERM=xterm-256color")
+	cmd.Env = append(os.Environ(), "TERMINAL_TEST_ROLE=shell", "TERMINAL_TEST_DEATH="+death, "TERM=xterm-256color", "TMPDIR="+g.tmp)
 	if unread {
 		cmd.Env = append(cmd.Env, "TERMINAL_TEST_UNREAD=1")
 	}
@@ -337,8 +376,20 @@ func runGuarded(t *testing.T, death string, unread bool, before, drawn func(tt *
 		t.Fatalf("%s: no guard, the program %s", death, g.how)
 	}
 	waitFor(t, "the guard to end", func() bool { return processEnded(g.guard) })
+	g.files, _ = os.ReadDir(g.tmp)
 	time.Sleep(20 * time.Millisecond) // for the master to have read what it wrote
 	return g
+}
+
+// ownTmp has $TMPDIR be a directory of the test's own, where nothing is left once its
+// terminals are finished and their guards have ended
+func ownTmp(t *testing.T) string {
+	dir := t.TempDir()
+	t.Setenv("TMPDIR", dir)
+	t.Cleanup(func() {
+		waitFor(t, "$TMPDIR to be empty", func() bool { left, _ := os.ReadDir(dir); return len(left) == 0 })
+	})
+	return dir
 }
 
 // processEnded is whether pid's process has, one nobody waited for yet too
@@ -395,6 +446,9 @@ func TestAGuardedTerminalIsLeftAsItWasFound(t *testing.T) {
 			}
 			if n := strings.Count(g.all(), "\x1b[?1049l"); n != c.exits {
 				t.Errorf("left the alternate screen %d times, want %d", n, c.exits)
+			}
+			if len(g.files) > 0 {
+				t.Errorf("left %v in $TMPDIR", g.files)
 			}
 		})
 	}
@@ -487,7 +541,7 @@ func FuzzACrashsTextIsTextAlone(f *testing.F) {
 // A dying program waits for no guard and no terminal: one nobody reads, full of a frame,
 // one with its output stopped, one that hung up, and a guard stopped as the program
 // crashes, in as many writes as a trace of many goroutines takes. The guard ends by
-// guardPatience.
+// guardPatience, with the file it ran from.
 func TestADyingProgramWaitsForNothing(t *testing.T) {
 	stopped := func(tt *testTerminal) { stopOutput(int(tt.master.Fd())) }
 	hangup := func(tt *testTerminal) { tt.hung.Store(true) }
@@ -495,31 +549,36 @@ func TestADyingProgramWaitsForNothing(t *testing.T) {
 		name, death string
 		unread      bool
 		drawn       func(tt *testTerminal)
+		alone       bool // its guard ends first, and leaves the file it ran from
 	}{
-		{"nobody reads", "a panic of its own", true, nil},
-		{"nobody reads, killed", "SIGKILL", true, nil},
-		{"output stopped", "a panic of its own", false, stopped},
-		{"hung up", "a panic of its own", false, hangup},
-		{"guard stopped", "guard stopped", false, nil},
+		{"nobody reads", "a panic of its own", true, nil, false},
+		{"nobody reads, killed", "SIGKILL", true, nil, false},
+		{"output stopped", "a panic of its own", false, stopped, false},
+		{"hung up", "a panic of its own", false, hangup, false},
+		{"guard stopped", "guard stopped", false, nil, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			// A millisecond's wait at each write of the trace would be minutes
-			if g := runGuarded(t, c.death, c.unread, nil, c.drawn); g.took > 5*time.Second {
+			g := runGuarded(t, c.death, c.unread, nil, c.drawn)
+			if g.took > 5*time.Second {
 				t.Errorf("the program ended after %v", g.took)
+			}
+			if len(g.files) > 0 && !c.alone {
+				t.Errorf("left %v in $TMPDIR", g.files)
 			}
 		})
 	}
 }
 
 // guardedPty is a Terminal of this process's own on a pty, its guard asked for as asked
-// says, and the events it posts
-func guardedPty(t *testing.T, asked func(term *termImpl) error) (term *termImpl, tt *testTerminal) {
+// says, and the terminal, which answers late where that is given
+func guardedPty(t *testing.T, asked func(term *termImpl) error, late ...time.Duration) (term *termImpl, tt *testTerminal) {
 	t.Helper()
 	master, tty := openPty(t)
 	t.Setenv("TERM", "xterm")
 	fd := int(tty.Fd())
-	tt = &testTerminal{master: master}
+	tt = &testTerminal{master: master, late: cmp.Or(late...)}
 	tt.found = tt.termios(t)
 	term = newTerm(&unixBackend{in: tty, out: tty, inFd: fd, outFd: fd, wake: [2]int{-1, -1}}, ColorModeTrueColor)
 	if err := asked(term); err != nil {
@@ -580,6 +639,7 @@ func TestAGuardOutlivesItsJobsSignals(t *testing.T) {
 // changes nothing else: the program draws on, and may ask for another. One stopped is
 // ended, so it never wakes to a terminal it no longer minds.
 func TestAGuardThatEndsFirstIsAnEvent(t *testing.T) {
+	ownTmp(t)
 	term, tt := guardedPty(t, func(term *termImpl) error { return Guard(term) })
 	keep := &term.backend.(*unixBackend).keep
 	pid := func() int { keep.mu.Lock(); defer keep.mu.Unlock(); return keep.guard.pid }
@@ -609,29 +669,35 @@ func TestAGuardThatEndsFirstIsAnEvent(t *testing.T) {
 }
 
 // A guard's command is an absolute path, which no search finds, and runs under the
-// guard's name and checks as the program's own binary does
+// guard's name and checks as the program's own binary does, by a path shorter than that
+// name too
 func TestAGuardsCommandIsAnAbsolutePath(t *testing.T) {
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
-	if err := os.Symlink(exe, filepath.Join(dir, "guard")); err != nil {
-		t.Fatal(err)
-	}
+	dir, short := t.TempDir(), "/tmp/"+strconv.Itoa(os.Getpid())
 	t.Setenv("PATH", dir)
+	t.Setenv("TERMINAL_TEST_ROLE", "guard")
 	for _, command := range []string{"guard", "./guard", ""} {
 		if err := Guard(New(), command); err == nil {
 			t.Errorf("a guard from %q", command)
 		}
 	}
-	term, _ := guardedPty(t, func(term *termImpl) error { return Guard(term, filepath.Join(dir, "guard")) })
-	time.Sleep(50 * time.Millisecond)
-	keep := &term.backend.(*unixBackend).keep
-	keep.mu.Lock()
-	defer keep.mu.Unlock()
-	if keep.guard == nil {
-		t.Fatal("no guard from an absolute path")
+	for _, command := range []string{filepath.Join(dir, "guard"), short} {
+		if err := os.Symlink(exe, command); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Remove(command)
+		term, _ := guardedPty(t, func(term *termImpl) error { return Guard(term, command) })
+		keep := &term.backend.(*unixBackend).keep
+		ready := keep.ensure()
+		time.Sleep(50 * time.Millisecond) // for a run that is no guard to have ended
+		keep.mu.Lock()
+		if !ready || keep.guard == nil {
+			t.Errorf("no guard from %q", command)
+		}
+		keep.mu.Unlock()
 	}
 }
 

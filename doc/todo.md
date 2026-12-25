@@ -307,27 +307,6 @@ what tells of a death ahead of the shell, and whether a terminal outlives the pr
 leads its session. Closes with those three answered on a Mac, and the tests of
 `guard_test.go` run there.
 
-## A guard lost on FreeBSD is not started again once the program's file is replaced
-
-- Priority: P2
-- Affected files: `console_freebsd.go` (`runOwnBinary`)
-
-`os.Executable` fails there once another file has the binary's name, as after an
-upgrade under a running program, and the guard is that binary run again: the first
-starts, and one asked for after an `EventGuardLost` does not. Closes with the link
-the first guard ran from, or its copy, kept for the next.
-
-## An answer on its way as `Fini` ends is typed into the shell
-
-- Priority: P2
-- Affected files: `terminal.go` (`Fini`), `input.go`
-
-`Fini` settles the answers frames wait on and no other. A program that ends within
-milliseconds of `Init` leaves an answer to what `Init` asked on its way, and its
-shell reads it at the prompt (`^[[?1;2;4c` under tmux): after 579 of 7,500 ends of
-a client refused at once. Closes with `Fini` waiting, within the link's round trip,
-for each answer still asked for.
-
 ## A program cannot tell no guard here from a guard that failed
 
 - Priority: P3
@@ -501,6 +480,17 @@ each as the one before it closed and under its id, was gone in its first frames:
 process. Who destroyed it is not found; the manager's frame for the window before
 is suspected. Closes with the requests of both read as it happens (`xtrace`),
 and the window made again or the error posted as `EventClosed`.
+
+## An X server that goes may crash a GPU's open window
+
+- Priority: P3
+- Affected files: `window/window_x11.go` (`run`, `hint`)
+
+A GL driver takes the connection for requests of its own, and Xlib writes its next one,
+the server gone by then, through NULL: a title set after the server's end and before the
+window's thread has read of it ends the program (SIGSEGV, libX11 1.8.7). A window that
+closes takes the connection back first (`XFlush`). Closes with the same ahead of `heed`
+and of the iconify, off a frame's path, and ahead of `hint` behind a draw.
 
 ## A jump of the cell in a 4K window shows part of the last frame
 

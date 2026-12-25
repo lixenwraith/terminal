@@ -218,13 +218,19 @@ func xError(dpy uintptr, e *xErrorEvent) uintptr {
 // windows are the windows open by their display
 var windows sync.Map
 
+// errLost is what serverLost panics with, out of a call that would not return
+var errLost = errors.New("window: the X server went")
+
 // serverLost is the process's handler of a connection to an X server that broke, and
 // what a window's display then calls in place of ending the process: the window's
 // thread, whose call found it, tells the program once that returns. Another display's
 // loss, or any where Xlib has no such call, goes to the handler Xlib had, which exits.
 func serverLost(dpy, _ uintptr) uintptr {
 	if w, ok := windows.Load(dpy); ok && xSetIOErrorExitHandler != nil {
-		w.(*Window).lost = true
+		w := w.(*Window)
+		if w.lost = true; w.waits {
+			panic(errLost)
+		}
 		return 0
 	}
 	r, _, _ := purego.SyscallN(loaded.xGone, dpy)

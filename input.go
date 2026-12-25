@@ -93,6 +93,7 @@ type inputReader struct {
 	asks    chan keyAsk
 	write   func(seq []byte, pushed, focus bool) bool
 	status  func() // takes a status report, the answer to a frame's request
+	closed  func() // hears that an exchange is over, answered or given up; nil for nothing
 
 	// The REP probe Init wrote ahead of any exchange: until the DA1 reply after
 	// it, or repBy, a cursor report is its answer, and one at column 3, where a

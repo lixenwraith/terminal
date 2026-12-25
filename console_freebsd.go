@@ -3,6 +3,7 @@
 package terminal
 
 import (
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -240,36 +241,45 @@ func (c *freebsdConsole) front() bool {
 // close switches the keyboard back
 func (c *freebsdConsole) close() { c.cooked() }
 
-// runOwnBinary runs the program's binary as the guard, under the guard's name where
-// it can: FreeBSD names a process after its file, and pkill goes by that name
+// runOwnBinary runs the program's binary as the guard, under the guard's name where it
+// can: FreeBSD names a process after its file, and pkill goes by that name. The next guard
+// runs from the first one's file, as the system has no name for the binary once another
+// file, an upgrade's, has taken its place.
 func runOwnBinary(run func(exe string) error) error {
+	if own := guardFile.Load(); own != nil {
+		if err := run(*own); !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		dropGuardFile() // as cleaned out of $TMPDIR
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	if runNamed(exe, run) == nil {
-		return nil
+	if own, err := nameBinary(exe); err == nil {
+		guardFile.Store(&own)
+		if run(own) == nil {
+			return nil
+		}
+		dropGuardFile()
 	}
 	return run(exe)
 }
 
-// runNamed runs exe as guardName from a directory made for it, which no other user
-// may enter: by a link, or a copy where that is another file system. Both are gone
-// again once it runs, and where it does not.
-func runNamed(exe string, run func(exe string) error) error {
+// nameBinary has the binary exe be guardName in a directory made for it, which no other
+// user may enter: by a link, or a copy where that is another file system
+func nameBinary(exe string) (own string, err error) {
 	dir, err := os.MkdirTemp("", guardName) // mode 0700
 	if err != nil {
-		return err
+		return "", err
 	}
-	defer os.Remove(dir)
-	own := filepath.Join(dir, guardName)
-	defer os.Remove(own)
+	own = filepath.Join(dir, guardName)
 	if os.Link(exe, own) != nil {
-		if err := copyBinary(exe, own); err != nil {
-			return err
+		if err = copyBinary(exe, own); err != nil {
+			dropFile(own)
 		}
 	}
-	return run(own)
+	return own, err
 }
 
 // copyBinary copies the binary from to a new file. No child is forked meanwhile: one

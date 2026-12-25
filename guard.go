@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -89,6 +90,26 @@ type guard struct {
 
 // kept is the keeper of the terminal the program has, for EmergencyReset
 var kept atomic.Pointer[keeper]
+
+// guardFile is the file made for the program's guards to run from, nil with none, as only
+// FreeBSD makes one (runOwnBinary). The next runs from it where one is lost. The guard, told
+// of it as its argument, takes it away as its program or the terminal ends, and the program
+// where it has no guard by then.
+var guardFile atomic.Pointer[string]
+
+func dropGuardFile() {
+	if own := guardFile.Swap(nil); own != nil {
+		dropFile(*own)
+	}
+}
+
+// dropFile removes a file made for a guard, "" for none, and the directory made for it
+func dropFile(own string) {
+	if own != "" {
+		os.Remove(own)
+		os.Remove(filepath.Dir(own))
+	}
+}
 
 // open notes the terminal and the termios found, ahead of the program setting its
 // own, and starts the guard asked for: one that does not start is one lost
@@ -202,10 +223,13 @@ func (k *keeper) close() {
 	k.arm(false)
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	if k.guard != nil {
-		k.guard.cut()
-		k.guard = nil
+	if k.guard == nil {
+		dropGuardFile()
+		return
 	}
+	k.guard.cut()
+	k.guard = nil
+	guardFile.Store(nil) // the guard's to take away
 }
 
 // muteLocked has the program's stderr go nowhere where it is the terminal, or puts it
@@ -330,7 +354,14 @@ func (k *keeper) startLocked() (err error) {
 		uintptr(line[1]), uintptr(k.in), uintptr(k.out), uintptr(crash[0]), uintptr(early[1]),
 	}}
 	run := func(exe string) (err error) {
-		g.pid, err = syscall.ForkExec(exe, []string{guardName}, attr)
+		argv := []string{guardName}
+		if own := guardFile.Load(); own != nil && *own == exe {
+			argv = append(argv, exe)
+		}
+		// On FreeBSD Go hands a process its path for a name longer than that, and the run would
+		// be the program's: slashes ahead of the path, which change nothing, make it as long
+		exe = strings.Repeat("/", max(len(guardName)-len(exe), 0)) + exe
+		g.pid, err = syscall.ForkExec(exe, argv, attr)
 		return err
 	}
 	if k.command != "" {
@@ -422,13 +453,20 @@ func inLibrary() bool {
 func runGuard() int {
 	signal.Ignore(unix.SIGHUP, unix.SIGINT, unix.SIGQUIT, unix.SIGTERM, unix.SIGTSTP, unix.SIGTTIN, unix.SIGTTOU, unix.SIGPIPE)
 	debug.SetGCPercent(-1) // its few allocations are not worth the wakeups
-	if raisedRights() || !ownSocket(guardLine) || !isTTY(guardIn) || !isTTY(guardOut) {
+	if raisedRights() || !ownSocket(guardLine) {
 		return 2
 	}
 	unix.SetNonblock(guardLine, true)
 	w := &ward{}
 	more := w.records()
 	if w.rec.kind != guardKind {
+		return 2
+	}
+	if len(os.Args) > 1 {
+		w.own = os.Args[1]
+	}
+	if !isTTY(guardIn) || !isTTY(guardOut) {
+		dropFile(w.own) // no guard has anything to do on a terminal that is gone
 		return 2
 	}
 	unix.SetNonblock(guardCrash, true)
@@ -459,6 +497,7 @@ type ward struct {
 	ours    bool                      // the terminal is as the program left it: no shell has it yet
 	shown   bool                      // the main screen is given back
 	text    []byte                    // what the program printed as it crashed, past crashMost by a byte at most
+	own     string                    // the file made for this guard to run from, "" for none, removed last
 	limit   *time.Timer               // ends the guard
 	died    atomic.Pointer[time.Time] // when its program did, nil before
 	buf     [4096]byte                // what a read took
@@ -492,6 +531,7 @@ func (w *ward) late() {
 		left -= time.Since(*died)
 	}
 	if left <= 0 {
+		dropFile(w.own)
 		os.Exit(1)
 	}
 	w.limit.Reset(left)
@@ -570,6 +610,7 @@ func (w *ward) watch(more bool) {
 	if w.rec.armed {
 		w.leave()
 	}
+	dropFile(w.own)
 }
 
 // read takes the crash's text, as far as it is shown, and is whether more may come

@@ -131,7 +131,7 @@ techniques, a bullet each. Delete a note the code has since made impossible.
 - `lxt-sys` names `LXT_ABI_MINOR`, the flags and the constants no Go type has by hand:
   its test holds the version to the library's.
 - The pty test's parent answers each status request (`ESC [ 5 n`): unanswered,
-  every `Fini` and `Suspend` waits out `paceSettle`, half a second.
+  a `Fini` or `Suspend` within two seconds of one waits out `settleMost`, half a second.
 - macOS sets `PENDIN` in `c_lflag` as a tty goes canonical again, until the next
   read: a termios read after `lxt_fini` differs from the one before `lxt_init` by
   that bit alone. FreeBSD does not.
@@ -429,7 +429,15 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   (`XSetIOErrorHandler`) that returns. Xlib finds a server gone where it reads
   (`XPending`, a reply) and never where it writes: `_XSend` waits for an
   `xcb_writev` below 0, which returns 0. After it, requests stay in Xlib's 16 KB
-  buffer, and one that no longer fits is a NULL written through.
+  buffer, and one that no longer fits is a NULL written through: the very next, where a GL
+  driver has used the connection by XCB meanwhile. `XFlush` takes it back and reads, which
+  finds the loss first; `XPending` reads nothing while events are queued.
+- `XIfEvent` never returns once its server is gone, where the handlers do: it reads and
+  looks again for good, at full CPU. Xlib waits so for an input method's server alone, as a
+  method or a context is made or closed, and a panic out of the handler ends it (`waited`):
+  Go unwinds one through C, as its own tests have it. `ibus-daemon --xim` shows it, its
+  server there once `xprop -root XIM_SERVERS` names it, with `xDestroyIC` wrapped to kill
+  the X server first.
 - A server is killed under a window by `Process.Kill` on the `Xvfb` that `xvfb`
   returns; killed so, it leaves its socket and lock under `/tmp`.
 - Full screen is tried under a real manager with openbox on Xvfb, its `rc.xml` holding
@@ -556,6 +564,8 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   `pkg.freebsd.org/FreeBSD:15:amd64/quarterly`, copied in and put in by `pkg add
   -M`. The window's tests want `xorg-vfbserver`, `setxkbmap` and `xclip`, and for
   GL `mesa-libs`, `mesa-dri` and `llvm19`, `mesa-libs` again once those are in.
+- `kill -STOP` keeps an idle guest off the cores the host measures on, where qemu runs under
+  `setsid`: a session's own background command that stops is taken for ended, and killed.
 - It has no `/dev/ptmx`: `posix_openpt` is a system call. A session leader's
   exit revokes its terminal, so a harness reads the termios through the master.
   A process's own cost is `getrusage`'s context switches; emulation stretches
@@ -751,6 +761,11 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   times, then prints the termios flags and the screen modes left. A panic on a
   goroutine of the package's own ends the process, so its test runs the test
   binary again (`TERMINAL_TEST_CRASH`) and reads that run's output.
+- What an exit leaves its shell to read is counted under the shell: ends by the hundred, a
+  `read -rs -t 0.05 -N 256` after each, in a few tmux panes and in each real terminal on an
+  Xvfb of its own. How soon the program ends decides it, and the terminal: ended 0.1 ms
+  after `Init`, one in two was left an answer in Alacritty, one in forty under tmux. VTE
+  answers `CSI ? 1004 h` itself, with `CSI I` or `O`, and foot and others may.
 - What a terminal does to its screen on a resize shows only in that terminal:
   run the program in it under Xvfb, shrink it with `xdotool windowsize --sync`
   and take it with `import -window`. Alacritty, xterm and tmux all keep the
@@ -776,6 +791,12 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   terminal it revoked, and drops with `TIOCFLUSH` what a pty's far end has not read, where
   Linux has handed most of it over. A shell written in Go starts its children with SIGTSTP
   ignored there, unless it takes the signal itself.
+- Go's `syscall.ForkExec` hands a FreeBSD process its path for an `argv[0]` longer than
+  that, so a run named `terminal-guard` by `/root/a` or `./t.test` is no guard and runs the
+  program: the guard's start puts slashes ahead of a short path, and a test binary is run
+  there by a whole one.
+- `ensure` takes a guard that ended at once for one that is ready, both closing its line: a
+  test that wants a guard looks a moment later whether it is still there.
 - The keyboard of a real console is tried by hand: `/dev/tty8` in a container whose kernel
   has `CONFIG_VT`, and a `/dev/ttyvN` no `getty` has on FreeBSD, as the program's
   controlling terminal, killed as it leads its session and under a shell.

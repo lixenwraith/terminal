@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -1014,37 +1015,23 @@ func TestARequestorThatIsGoneEndsNothing(t *testing.T) {
 }
 
 // TestAServerKilledUnderAWindowIsItsClose: a program whose X server goes, its window
-// at rest or drawing, is told by an EventClosed and ends by its own Fini; whatever
-// shows a window's frames, its thread finds the server gone and calls it no more
+// at rest, drawing or opening its input method, is told by an EventClosed and ends by its
+// own Fini; whatever shows a window's frames, its thread finds the server gone and calls
+// it no more
 func TestAServerKilledUnderAWindowIsItsClose(t *testing.T) {
 	xvfb(t)
 	if xSetIOErrorExitHandler == nil {
 		t.Skip("this Xlib ends the process as a server goes")
 	}
 	cfg := Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 10}
-	kill := func(server *os.Process) {
-		server.Kill()
-		number := strings.TrimPrefix(os.Getenv("DISPLAY"), ":")
-		os.Remove("/tmp/.X11-unix/X" + number) // left behind, as its lock is
-		os.Remove("/tmp/.X" + number + "-lock")
-	}
-	within := func(what string, do func()) {
-		t.Helper()
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			runtime.LockOSThread() // for GL, whose context goes with the thread
-			do()
-		}()
-		select {
-		case <-done:
-		case <-time.After(10 * time.Second):
-			t.Fatalf("%s: the program was not told, or its window did not close", what)
-		}
-	}
-	for what, draws := range map[string]bool{"at rest": false, "drawing": true} {
+	waits, method := forGood(t), xOpenIM
+	for what, draws := range map[string]bool{"at rest": false, "drawing": true, "opening": false} {
 		server := xvfb(t)
+		if what == "opening" {
+			xOpenIM = func(dpy, _, _, _ uintptr) uintptr { kill(server, nil); waits(dpy); return 0 }
+		}
 		w, err := Open(cfg)
+		xOpenIM = method
 		if err != nil {
 			t.Skip(err)
 		}
@@ -1063,8 +1050,8 @@ func TestAServerKilledUnderAWindowIsItsClose(t *testing.T) {
 			}
 		}()
 		time.Sleep(20 * time.Millisecond)
-		kill(server)
-		within(what, func() {
+		kill(server, nil)
+		within(t, what, func() {
 			for term.PollEvent().Type != terminal.EventClosed {
 			}
 			term.Fini()
@@ -1075,7 +1062,7 @@ func TestAServerKilledUnderAWindowIsItsClose(t *testing.T) {
 	defer func() { xSetWMNormalHints, xPutImage = tell, put }()
 	for _, with := range presenters {
 		server := xvfb(t)
-		within(with, func() {
+		within(t, with, func() {
 			w, err := openWith(cfg, with)
 			if err != nil {
 				t.Logf("%s: not run: %v", with, err)
@@ -1084,9 +1071,7 @@ func TestAServerKilledUnderAWindowIsItsClose(t *testing.T) {
 			p := newPlayer(cfg)
 			for k := 0; w.pump(); k++ {
 				if k == 10 {
-					kill(server)
-					// Once the server's end is closed a zoom's hints find it gone, ahead of its frame
-					unix.Poll([]unix.PollFd{{Fd: xConnectionNumber(w.dpy), Events: unix.POLLIN}}, 5000)
+					kill(server, w) // a zoom's hints find it gone, ahead of its frame
 					xSetWMNormalHints = func(uintptr, uintptr, *sizeHints) { t.Errorf("%s: hints told a server that went", with) }
 					xPutImage = func(uintptr, uintptr, uintptr, *xImage, int32, int32, int32, int32, uint32, uint32) int32 {
 						t.Errorf("%s: a frame put on a server that went", with)
@@ -1102,6 +1087,130 @@ func TestAServerKilledUnderAWindowIsItsClose(t *testing.T) {
 			}
 			w.release()
 		})
+	}
+}
+
+// kill ends the display's server as a kill does, what it leaves behind too, and waits
+// for w's connection to be closed, nil for none
+func kill(server *os.Process, w *Window) {
+	server.Kill()
+	number := strings.TrimPrefix(os.Getenv("DISPLAY"), ":")
+	os.Remove("/tmp/.X11-unix/X" + number)
+	os.Remove("/tmp/.X" + number + "-lock")
+	if w != nil {
+		unix.Poll([]unix.PollFd{{Fd: xConnectionNumber(w.dpy), Events: unix.POLLIN}}, 5000)
+	}
+}
+
+// within runs do on a thread of its own, for GL, whose context goes with the thread, and
+// fails where that has not returned in time
+func within(t *testing.T, what string, do func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runtime.LockOSThread()
+		do()
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("%s: the program was not told, or its window did not close", what)
+	}
+}
+
+// forGood is a wait of Xlib's for what never comes, as for the answer of an input method's
+// server once the X server is gone
+func forGood(t *testing.T) func(dpy uintptr) {
+	lib, err := purego.Dlopen(libX11, purego.RTLD_NOW|purego.RTLD_GLOBAL)
+	if err != nil {
+		t.Skip(err)
+	}
+	var xIfEvent func(dpy uintptr, ev *xEvent, is, arg uintptr) int32
+	purego.RegisterLibFunc(&xIfEvent, lib, "XIfEvent")
+	never := purego.NewCallback(func(_, _, _ uintptr) uintptr { return 0 })
+	return func(dpy uintptr) { xIfEvent(dpy, new(xEvent), never, 0) }
+}
+
+// TestAServerEndedAsAWindowClosesIsItsCloseOnce: a server that goes as a window closes ends
+// no program and holds none, at each call that closes one, whatever showed its frames, a
+// wait on an input method's server among them; and of a hundred windows closed as theirs
+// go, each that finds it gone tells of it by one EventClosed
+func TestAServerEndedAsAWindowClosesIsItsCloseOnce(t *testing.T) {
+	xvfb(t)
+	if xSetIOErrorExitHandler == nil {
+		t.Skip("this Xlib ends the process as a server goes")
+	}
+	cfg := Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 10}
+	waits := forGood(t)
+	terminate, method, window, display := eglTerminate, xDestroyIC, xDestroyWindow, xCloseDisplay
+	restore := func() { eglTerminate, xDestroyIC, xDestroyWindow, xCloseDisplay = terminate, method, window, display }
+	defer restore()
+	for what, at := range map[string]func(w *Window, goes func()){
+		"ahead of it": func(_ *Window, goes func()) {
+			goes()
+			xDestroyWindow = func(uintptr, uintptr) int32 { t.Error("a request made of a server that went"); return 0 }
+		},
+		"GL":               func(_ *Window, goes func()) { eglTerminate = func(d uintptr) uint32 { goes(); return terminate(d) } },
+		"its input method": func(w *Window, goes func()) { xDestroyIC = func(uintptr) { goes(); waits(w.dpy) } },
+		"the window": func(_ *Window, goes func()) {
+			xDestroyWindow = func(d, w uintptr) int32 { goes(); return window(d, w) }
+		},
+		"the display": func(_ *Window, goes func()) { xCloseDisplay = func(d uintptr) int32 { goes(); return display(d) } },
+	} {
+		for _, with := range presenters {
+			if what == "GL" && with == "ximage" {
+				continue
+			}
+			server := xvfb(t)
+			within(t, what+", "+with, func() {
+				w, err := openWith(cfg, with)
+				if err != nil {
+					t.Logf("%s: not run: %v", with, err)
+					return
+				}
+				dpy := w.dpy
+				at(w, func() { kill(server, w) })
+				w.release()
+				if _, known := windows.Load(dpy); known || !w.lost {
+					t.Errorf("%s, %s: found gone %v, its display still the window's %v", what, with, w.lost, known)
+				}
+			})
+			restore()
+		}
+	}
+	for range 10 {
+		server := xvfb(t)
+		wins := make([]*Window, 10)
+		var opening, closing sync.WaitGroup
+		for i := range wins {
+			opening.Go(func() { wins[i], _ = Open(cfg) })
+		}
+		opening.Wait()
+		within(t, "at any moment", func() {
+			closing.Go(func() { time.Sleep(rand.N(time.Millisecond)); kill(server, nil) })
+			for _, w := range wins {
+				if w != nil {
+					closing.Go(func() { time.Sleep(rand.N(2 * time.Millisecond)); w.Close() })
+				}
+			}
+			closing.Wait()
+		})
+		for _, w := range wins {
+			if w == nil {
+				t.Error("a window did not open")
+				continue
+			}
+			told := 0
+			for len(w.events) > 0 {
+				if (<-w.events).Type == terminal.EventClosed {
+					told++
+				}
+			}
+			if told > 1 || (told == 1) != w.lost {
+				t.Errorf("a window that found its server gone %v told of it %d times", w.lost, told)
+			}
+		}
 	}
 }
 
