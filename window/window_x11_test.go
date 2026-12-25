@@ -1365,7 +1365,6 @@ func TestTheServerCopiesTheFramesWhereGLRunsOnTheCPUOrNotAtAll(t *testing.T) {
 	for _, libs := range [][]glLib{all, nil} {
 		glLibs, loaded.done = libs, false
 		load()
-		rest()
 		w := newWindow(cfg)
 		if err := w.open(cfg); err != nil {
 			t.Fatalf("with %d GL libraries to try: %v", len(libs), err)
@@ -2229,18 +2228,9 @@ const realDisplay = "WINDOW_TEST_DISPLAY"
 // managed reports whether the display is the one the run named
 func managed() bool { return os.Getenv("DISPLAY") == os.Getenv(realDisplay) }
 
-// rest gives a manager the time to be done with the window before, whose id the next one
-// takes: GNOME's may unmap or destroy that one for it
-func rest() {
-	if managed() {
-		time.Sleep(settleQuiet)
-	}
-}
-
 // openWith opens a window that shows its frames by the presenter named, whatever
 // GL's renderer, and waits for a manager to place it on a display the run named
 func openWith(cfg Config, with string) (*Window, error) {
-	rest()
 	w := newWindow(cfg)
 	if err := w.create(cfg); err != nil {
 		return nil, err
@@ -2320,4 +2310,25 @@ func benchWindow(b *testing.B, cfg Config, with string) (*Window, func()) {
 		return w, glFinish
 	}
 	return w, func() {}
+}
+
+// A window's id is not the one the window before it had, though its connection takes that
+// one's place: a manager not yet done with the last does its due to whatever has its id
+func TestAWindowTakesAnIdTheLastOneHadNot(t *testing.T) {
+	xvfb(t)
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	cfg := Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 10}
+	var last uintptr
+	for range 4 {
+		w := newWindow(cfg)
+		if err := w.open(cfg); err != nil {
+			t.Skip(err)
+		}
+		id := w.win
+		if w.release(); id == last {
+			t.Fatalf("a window has the id %#x of the one closed before it", id)
+		}
+		last = id
+	}
 }
