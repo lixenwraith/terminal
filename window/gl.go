@@ -248,9 +248,13 @@ func load() error {
 		loaded.err = bindLib(libX11, xSyms, []symbol{{"XkbSetDetectableAutoRepeat", &xkbSetDetectableAutoRepeat},
 			{"XSetIOErrorExitHandler", &xSetIOErrorExitHandler}})
 		if loaded.err == nil {
-			loaded.xError = xSetErrorHandler(purego.NewCallback(xError))
-			loaded.ended, loaded.lost = purego.NewCallback(imEnded), purego.NewCallback(serverLost)
-			loaded.xGone = xSetIOErrorHandler(loaded.lost)
+			// Once, however often a test binds: the handlers Xlib had would be these, and an
+			// error handed on to them come back without end
+			if loaded.lost == 0 {
+				loaded.xError = xSetErrorHandler(purego.NewCallback(xError))
+				loaded.ended, loaded.lost = purego.NewCallback(imEnded), purego.NewCallback(serverLost)
+				loaded.xGone = xSetIOErrorHandler(loaded.lost)
+			}
 			loaded.noGL = bindGL()
 		}
 	}

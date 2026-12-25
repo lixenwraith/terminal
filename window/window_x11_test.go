@@ -1310,9 +1310,13 @@ func TestTheWindowDrawsWithEachGLLibraryThatLoads(t *testing.T) {
 	cfg := Config{Title: "test", Font: withFaces(t, atlas.HackFamily()), Cols: 28, Rows: 10}
 	frame := newPlayer(cfg).cells
 	copy(frame[2*cfg.Cols:], strange())
+	had := loaded.xError
 	for i := range all {
 		glLibs, loaded.done = all[i:i+1], false
-		if load(); loaded.gl == nil {
+		if load(); loaded.xError != had {
+			t.Fatal("bound again, the window hands an X error to its own handler")
+		}
+		if loaded.gl == nil {
 			t.Logf("not on this system: %v", loaded.noGL)
 			continue
 		}
@@ -1361,6 +1365,7 @@ func TestTheServerCopiesTheFramesWhereGLRunsOnTheCPUOrNotAtAll(t *testing.T) {
 	for _, libs := range [][]glLib{all, nil} {
 		glLibs, loaded.done = libs, false
 		load()
+		rest()
 		w := newWindow(cfg)
 		if err := w.open(cfg); err != nil {
 			t.Fatalf("with %d GL libraries to try: %v", len(libs), err)
@@ -2224,9 +2229,18 @@ const realDisplay = "WINDOW_TEST_DISPLAY"
 // managed reports whether the display is the one the run named
 func managed() bool { return os.Getenv("DISPLAY") == os.Getenv(realDisplay) }
 
+// rest gives a manager the time to be done with the window before, whose id the next one
+// takes: GNOME's may unmap or destroy that one for it
+func rest() {
+	if managed() {
+		time.Sleep(settleQuiet)
+	}
+}
+
 // openWith opens a window that shows its frames by the presenter named, whatever
 // GL's renderer, and waits for a manager to place it on a display the run named
 func openWith(cfg Config, with string) (*Window, error) {
+	rest()
 	w := newWindow(cfg)
 	if err := w.create(cfg); err != nil {
 		return nil, err
