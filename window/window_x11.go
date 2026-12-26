@@ -120,6 +120,13 @@ type sizeHints struct {
 
 const hintMinSize, hintResizeInc, hintBaseSize = 1 << 4, 1 << 6, 1 << 8
 
+// xColor is XColor: a color of 16 bits a channel, and its pixel in a colormap
+type xColor struct {
+	pixel            uint64
+	red, green, blue uint16
+	flags, _         byte
+}
+
 // run opens the window on $DISPLAY, reports to opened once the window manager has
 // placed it (settle), and is its thread until Close. A server that goes is one
 // EventClosed, found gone while the window is open or as it closes.
@@ -177,7 +184,7 @@ func (w *Window) open(cfg Config) error {
 	if err := w.create(cfg); err != nil {
 		return err
 	}
-	p, err := newPresenter(w.dpy, w.win, w.font)
+	p, err := newPresenter(w)
 	if err != nil {
 		w.release()
 		return err
@@ -204,14 +211,17 @@ func (w *Window) create(cfg Config) error {
 	screen := xDefaultScreen(w.dpy)
 	cw, ch := w.cell()
 	w.winW, w.winH = cfg.Cols*cw, cfg.Rows*ch
-	black, root := xBlackPixel(w.dpy, screen), xRootWindow(w.dpy, screen)
+	root := xRootWindow(w.dpy, screen)
 	// A connection's first id is the one the last connection's window had, and a manager not
 	// yet done with that one does to this one what was its due: the window's id comes after
 	// some made and freed, as many as the window before it had not
 	for range 1 + (os.Getpid()+int(created.Add(1)))%idsAhead {
 		xFreePixmap(w.dpy, xCreatePixmap(w.dpy, root, 1, 1, 1))
 	}
-	w.win = xCreateSimpleWindow(w.dpy, root, 0, 0, uint32(w.winW), uint32(w.winH), 0, black, black)
+	// The background is the server's to draw, from the map on and wherever a resize uncovers
+	c := xColor{red: uint16(w.back.R) * 0x101, green: uint16(w.back.G) * 0x101, blue: uint16(w.back.B) * 0x101}
+	xAllocColor(w.dpy, xDefaultColormap(w.dpy, screen), &c)
+	w.win = xCreateSimpleWindow(w.dpy, root, 0, 0, uint32(w.winW), uint32(w.winH), 0, c.pixel, c.pixel)
 	xSelectInput(w.dpy, w.win, xEventMask)
 	if xkbSetDetectableAutoRepeat != nil {
 		var supported int32

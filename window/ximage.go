@@ -28,21 +28,21 @@ type presenter interface {
 // GPU's, or the raster's picture where that GPU draws no cell, and else has the X
 // server copy the picture, which outdraws a renderer on the CPU; GL's software
 // renderer is kept where the server's visual takes no such copy
-func newPresenter(dpy, win uintptr, font *glyph.Font) (presenter, error) {
+func newPresenter(w *Window) (presenter, error) {
 	noGL := loaded.noGL
 	var soft *gpu
 	if loaded.gl != nil {
-		g, err := newGPU(dpy)
+		g, err := newGPU(w.dpy)
 		switch {
 		case err != nil:
 			noGL = err
 		case software(g.renderer):
 			soft = g
 		default:
-			if noGL = g.attach(win); noGL == nil {
+			if noGL = g.attach(w); noGL == nil {
 				// A renderer that names itself only with a surface may be the CPU's
 				if g.renderer = glGetString(glRenderer); !software(g.renderer) {
-					if d, err := newDrawer(g, font); err == nil {
+					if d, err := newDrawer(g, w.font); err == nil {
 						return d, nil
 					}
 				}
@@ -53,7 +53,7 @@ func newPresenter(dpy, win uintptr, font *glyph.Font) (presenter, error) {
 			g.release()
 		}
 	}
-	x, err := newXImage(dpy, win)
+	x, err := newXImage(w.dpy, w.win)
 	if err == nil {
 		if soft != nil {
 			soft.release()
@@ -61,7 +61,7 @@ func newPresenter(dpy, win uintptr, font *glyph.Font) (presenter, error) {
 		return x, nil
 	}
 	if soft != nil {
-		if noGL = soft.attach(win); noGL == nil {
+		if noGL = soft.attach(w); noGL == nil {
 			if noGL = soft.setup(); noGL == nil {
 				return soft, nil
 			}
@@ -175,7 +175,8 @@ func (x *ximage) show(w *Window) {
 	xSync(x.dpy, 0)
 }
 
-// draw clears what the frame, centered, leaves of the window and copies it whole
+// draw clears what the frame, centered, leaves of the window to the background create
+// gave it, and copies it whole
 func (x *ximage) draw(w *Window) {
 	r, winW, winH := w.raster, w.winW, w.winH
 	x.image(r)

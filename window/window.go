@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/lixenwraith/color"
 	"github.com/lixenwraith/terminal"
 	"github.com/lixenwraith/terminal/glyph"
 )
@@ -47,6 +48,9 @@ type Config struct {
 	// manager's rules, a dock and a desktop entry match: "" for the program's file name.
 	// Windows has none.
 	Class string
+	// Backdrop is the color of the window where it has no cell: the pixels past its whole
+	// cells, and all of them from its opening to its first frame; black where none is named
+	Backdrop color.RGB
 }
 
 // Window is a terminal.Host over a window of the platform's. Frames, Sync and the
@@ -60,6 +64,7 @@ type Window struct {
 	own     float64 // the font's own cell height, its largest strike's
 	density float64 // the window's pixels to a dp
 	keeps   glyph.Zoom
+	back    color.RGB                        // Config.Backdrop
 	leaves  struct{ paste, fullscreen bool } // the chords left to the program
 	events  chan terminal.Event
 	ready   chan struct{} // a frame is waiting to be drawn
@@ -151,6 +156,7 @@ func newWindow(cfg Config) *Window {
 		own:     float64(strikes[len(strikes)-1].Height),
 		density: float64(max(cfg.Scale, 1)),
 		keeps:   cfg.Zoom,
+		back:    cfg.Backdrop,
 		events:  make(chan terminal.Event, eventQueue),
 		ready:   make(chan struct{}, 1),
 		stop:    make(chan struct{}),

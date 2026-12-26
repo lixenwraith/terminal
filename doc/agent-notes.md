@@ -17,10 +17,10 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   edit after that takes the next version, never a moved tag;
   `proxy.golang.org/cached-only/<module>/@v/<version>.info` says what it holds.
 - The module proxy lists a v0.40.0 of the root and of `window/`, v0.26.0's code
-  under a tag since deleted, which `@latest` and `-u` take: name every version
-  fetched. Go reads a `retract` from the highest version alone, so the one in both
-  `go.mod` files holds from v0.40.1 on, a second pair of tags on v0.33.0's commit.
-  The releases to come pass both numbers by, v0.41.0 after v0.39.
+  under a tag since deleted, which `@latest` and `-u` took before v0.41.0: name every
+  version fetched. Go reads a `retract` from the highest version alone, so the one in
+  both `go.mod` files holds from v0.41.0 on, the release after v0.39. No v0.40.1 was
+  ever tagged.
 - The root's hash before its tag exists: `zip.CreateFromVCS` of
   `golang.org/x/mod` at the commit, `dirhash.HashZip` of that zip, and
   `dirhash.Hash1` of the one file `go.mod`. The zip, its `.mod` and an `.info`
@@ -266,6 +266,9 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   `ssh -X` is played on one machine: an sshd of its own on 127.0.0.1
   (`X11Forwarding yes`, `StrictModes no` for a key under `/tmp`), the forwarded
   cookie passed as `XAUTHORITY` where the program's `HOME` is moved.
+- What a window shows for a moment is seen by reading it back after each call it makes:
+  the backdrop's test wraps every entry of `xSyms` and the swap by reflection. A server's
+  background left black, which GL's first clear hides, is one picture more there.
 - Desktop GLSL of a context made with no version has no precision line: without
   `#ifdef GL_ES` around it Mesa does not fail the compile, it crashes in
   `glLinkProgram`.
