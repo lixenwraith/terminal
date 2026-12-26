@@ -125,9 +125,10 @@ Run under Wine 9.0 on Xvfb and on Windows 11 on amd64: its tests,
 `BenchmarkPresent` and a program in it, a border dragged under Windows' own size
 loop. Not run: Windows 10, arm64, a DPI change between monitors, an input
 method, dead keys and left Ctrl+Alt as Windows delivers them, a touch screen, a
-high-refresh display, `SetCell` and `SetFullscreen` but under Wine. Closes with
-`go test -v ./...` in `window\` and a program zoomed across the strikes on Windows
-10 and 11, amd64 and arm64; what a run finds becomes its own item.
+high-refresh display, `SetCell`, `SetFullscreen` and a `Backdrop` as the window
+opens but under Wine. Closes with `go test -v ./...` in `window\` and a program
+zoomed across the strikes on Windows 10 and 11, amd64 and arm64; what a run finds
+becomes its own item.
 
 ## The Windows window's copy is not measured on Windows
 
@@ -483,6 +484,16 @@ window's thread has read of it ends the program (SIGSEGV, libX11 1.8.7). A windo
 closes takes the connection back first (`XFlush`). Closes with the same ahead of `heed`
 and of the iconify, off a frame's path, and ahead of `hint` behind a draw.
 
+## A 16-bit X display shows frames in the wrong colors
+
+- Priority: P3
+- Affected files: `window/gl.go` (`newGPU`)
+
+Where the default visual is 16-bit TrueColor, as `Xvfb -screen 0 800x600x16` has it,
+GL draws in the first config `eglChooseConfig` gives, of 8 bits a channel, whose 32-bit
+pixels Mesa hands the window as 16-bit ones. Closes with the config whose
+`EGL_NATIVE_VISUAL_ID` is the window's visual, or with `Open` refusing such a display.
+
 ## A jump of the cell in a 4K window shows part of the last frame
 
 - Priority: P3
@@ -491,7 +502,7 @@ and of the iconify, off a frame's path, and ahead of `hint` behind a draw.
 `SetCell` from the font's smallest strike to its largest cell has the last frame
 drawn eight times as wide until the program draws the new grid: 30,720 pixels in a
 4K window, past the 16,384 many a GPU's viewport ends at, so a quarter of the window
-is black for that frame. The raster is handed no cells that lie outside the window
+shows no cell for that frame. The raster is handed no cells that lie outside the window
 (`rasterize`). Closes with the cells' drawer handed the frame less those too.
 
 ## `canvas.Light` tones and blurs by itself

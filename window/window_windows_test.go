@@ -7,6 +7,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/lixenwraith/color"
 	"github.com/lixenwraith/terminal"
 	"github.com/lixenwraith/terminal/atlas"
 	"github.com/lixenwraith/terminal/glyph"
@@ -20,7 +21,8 @@ var (
 	procInvalidateRect   = user32.NewProc("InvalidateRect")
 	procCreateCompatDC   = gdi32.NewProc("CreateCompatibleDC")
 	procCreateDIBSection = gdi32.NewProc("CreateDIBSection")
-	procSelectObject     = gdi32.NewProc("SelectObject")
+	procDeleteDC         = gdi32.NewProc("DeleteDC")
+	procDeleteObject     = gdi32.NewProc("DeleteObject")
 	procBitBlt           = gdi32.NewProc("BitBlt")
 )
 
@@ -488,19 +490,13 @@ func TestTheWindowShowsTheRastersPixels(t *testing.T) {
 				t.Fatalf("a cell of %v dp, a %dx%d grid; want 96 dp, 5x4", w.Cell(), cfg.Cols, cfg.Rows)
 			}
 		}
-		info := bitmapInfo{width: int32(w.winW), height: -int32(w.winH), planes: 1, bits: 32}
-		info.size = uint32(unsafe.Sizeof(info))
-		var bits uintptr
-		mem, _, _ := procCreateCompatDC.Call(w.dc)
-		bitmap, _, _ := procCreateDIBSection.Call(w.dc, uintptr(unsafe.Pointer(&info)), 0, uintptr(unsafe.Pointer(&bits)), 0, 0)
-		procSelectObject.Call(mem, bitmap)
 		p, scrolled := newPlayer(cfg), 0
 		for k := range 13 {
 			if k < 12 {
 				p.step(k)
 				w.Flush(p.cells, cfg.Cols, cfg.Rows)
 			} else {
-				procPatBlt.Call(w.dc, 5, 5, 90, 90, blackness)
+				procPatBlt.Call(w.dc, 5, 5, 90, 90, patCopy)
 				procInvalidateRect.Call(w.hwnd, uintptr(unsafe.Pointer(&windows.Rect{Left: 5, Top: 5, Right: 95, Bottom: 95})), 0)
 			}
 			if n := painted(); n != 1 {
@@ -509,14 +505,11 @@ func TestTheWindowShowsTheRastersPixels(t *testing.T) {
 			if moved, _ := w.raster.Changed(); moved.By != 0 {
 				scrolled++
 			}
-			procGdiFlush.Call()
-			procBitBlt.Call(mem, 0, 0, uintptr(w.winW), uintptr(w.winH), w.dc, 0, 0, srcCopy)
-			procGdiFlush.Call()
 			ref := glyph.NewRaster(w.atlas)
 			ref.SetCell(w.cw, w.ch) // at scale 2 the strike's pixels as blocks, as GDI stretches them
 			ref.SetBGRA(true)
 			ref.Flush(p.cells, cfg.Cols, cfg.Rows)
-			got, wrong := unsafe.Slice(at[byte](bits), len(ref.Pix())), 0
+			got, wrong := shown(w), 0
 			for i := 0; i < len(got); i += 4 {
 				if string(got[i:i+3]) != string(ref.Pix()[i:i+3]) {
 					wrong++
@@ -531,6 +524,70 @@ func TestTheWindowShowsTheRastersPixels(t *testing.T) {
 		}
 		w.once.Do(func() { close(w.stop) })
 		<-relayed
+		w.release()
+	}
+}
+
+// shown is the window's pixels as GDI holds them, B, G, R and a byte unused
+func shown(w *Window) []byte {
+	info := bitmapInfo{width: int32(w.winW), height: -int32(w.winH), planes: 1, bits: 32}
+	info.size = uint32(unsafe.Sizeof(info))
+	var bits uintptr
+	mem, _, _ := procCreateCompatDC.Call(w.dc)
+	defer procDeleteDC.Call(mem)
+	bitmap, _, _ := procCreateDIBSection.Call(w.dc, uintptr(unsafe.Pointer(&info)), 0, uintptr(unsafe.Pointer(&bits)), 0, 0)
+	defer procDeleteObject.Call(bitmap)
+	procSelectObject.Call(mem, bitmap)
+	procBitBlt.Call(mem, 0, 0, uintptr(w.winW), uintptr(w.winH), w.dc, 0, 0, srcCopy)
+	procGdiFlush.Call()
+	return slices.Clone(unsafe.Slice(at[byte](bits), w.winW*w.winH*4))
+}
+
+// TestWhereNoCellIsTheWindowIsItsBackdrop: a window is the color Config.Backdrop names as it
+// is shown, before it takes a message, as its size changes and as it is painted with no
+// frame, and past its whole cells in one, at a size that is no number of them
+func TestWhereNoCellIsTheWindowIsItsBackdrop(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if err := load(); err != nil {
+		t.Skip(err)
+	}
+	for _, maximized := range []bool{false, true} {
+		cfg := Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 8, Maximized: maximized, Backdrop: color.RGB{R: 0x2e, G: 0x9c, B: 0xf1}}
+		w := newWindow(cfg)
+		if err := w.open(cfg); err != nil {
+			t.Skip(err)
+		}
+		// holds compares the window with a frame of its cells, centered, or with none
+		holds := func(when string, pix []byte, pw, ph int) {
+			t.Helper()
+			got, fx, fy := shown(w), (w.winW-pw)/2, (w.winH-ph)/2
+			for i := 0; i < len(got); i += 4 {
+				x, y, want := i/4%w.winW-fx, i/4/w.winW-fy, []byte{0xf1, 0x9c, 0x2e}
+				if x >= 0 && x < pw && y >= 0 && y < ph {
+					want = pix[(y*pw+x)*4:][:3]
+				}
+				if string(got[i:i+3]) != string(want) {
+					t.Fatalf("maximized %v, %s: pixel %d,%d of %dx%d is %v, want %v", maximized, when, x+fx, y+fy, w.winW, w.winH, got[i:i+3], want)
+				}
+			}
+		}
+		holds("shown", nil, 0, 0)
+		width, height := w.winW, w.winH
+		procSetWindowPos.Call(w.hwnd, 0, 0, 0, 700, 500, swpNoZOrder)
+		if w.winW == width || w.winH == height || w.winW%w.cw == 0 || w.winH%w.ch == 0 {
+			t.Fatalf("maximized %v: the window went from %dx%d to %dx%d, want one of no whole number of cells", maximized, width, height, w.winW, w.winH)
+		}
+		holds("resized", nil, 0, 0)
+		w.handle(wmPaint, 0, 0)
+		holds("painted", nil, 0, 0)
+		p := newPlayer(cfg)
+		w.Flush(p.cells, cfg.Cols, cfg.Rows)
+		w.present()
+		ref := glyph.NewRaster(w.atlas)
+		ref.SetBGRA(true)
+		ref.Flush(p.cells, cfg.Cols, cfg.Rows)
+		holds("a frame", ref.Pix(), cfg.Cols*w.cw, cfg.Rows*w.ch)
 		w.release()
 	}
 }

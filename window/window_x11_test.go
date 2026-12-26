@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -1926,7 +1927,7 @@ func TestAResizeAndALostContextLeaveTheCellsWhole(t *testing.T) {
 	}
 	var xResizeWindow func(dpy, win uintptr, w, h uint32) int32
 	purego.RegisterLibFunc(&xResizeWindow, lib, "XResizeWindow")
-	cfg := Config{Title: "test", Font: withFaces(t, atlas.HackFamily()), Cols: 30, Rows: 12}
+	cfg := Config{Title: "test", Font: withFaces(t, atlas.HackFamily()), Cols: 30, Rows: 12, Backdrop: color.RGB{R: 250, G: 128, B: 1}}
 	w, err := openWith(cfg, "cells")
 	if err != nil {
 		t.Skip(err)
@@ -1989,6 +1990,74 @@ func TestAResizeAndALostContextLeaveTheCellsWhole(t *testing.T) {
 	defer func() { strangers[0] = "e\u0301" }()
 	w.zoom(2)
 	show(1, cols, cfg.Rows-2)
+}
+
+// TestWhereNoCellIsTheWindowIsItsBackdrop: whatever shows its frames, a window is the color
+// Config.Backdrop names from its map to its first frame, and past its whole cells in one, at
+// a size that is no number of them. It is read back after every call of Xlib's and every
+// swap the window makes, so each picture the server held of it meanwhile is seen.
+func TestWhereNoCellIsTheWindowIsItsBackdrop(t *testing.T) {
+	xvfb(t)
+	lib, err := purego.Dlopen(libX11, purego.RTLD_NOW|purego.RTLD_GLOBAL)
+	if err != nil {
+		t.Skip(err)
+	}
+	var xResizeWindow func(dpy, win uintptr, w, h uint32) int32
+	purego.RegisterLibFunc(&xResizeWindow, lib, "XResizeWindow")
+	for _, with := range presenters {
+		t.Run(with, func(t *testing.T) {
+			runtime.LockOSThread() // for GL, a subtest's goroutine being its own
+			defer runtime.UnlockOSThread()
+			var pictures [][]byte // each other than the last
+			mapped, reads := false, false
+			for _, s := range append(slices.Clone(xSyms), symbol{"eglSwapBuffers", &eglSwapBuffers}) {
+				call := reflect.ValueOf(s.fptr).Elem()
+				was := reflect.ValueOf(call.Interface())
+				defer call.Set(was)
+				call.Set(reflect.MakeFunc(call.Type(), func(args []reflect.Value) []reflect.Value {
+					got := was.Call(args)
+					if mapped = s.name == "XMapWindow" || mapped && s.name != "XDestroyWindow"; mapped && !reads {
+						reads = true // calls of its own
+						windows.Range(func(_, w any) bool {
+							if now := shown(t, w.(*Window)); len(pictures) == 0 || !bytes.Equal(now, pictures[len(pictures)-1]) {
+								pictures = append(pictures, now)
+							}
+							return true
+						})
+						reads = false
+					}
+					return got
+				}))
+			}
+			cfg := Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 8, Backdrop: color.RGB{R: 0x2e, G: 0x9c, B: 0xf1}}
+			w, err := openWith(cfg, with)
+			if err != nil {
+				t.Skip(err)
+			}
+			defer w.release()
+			width, height := w.winW+5, w.winH+9
+			xResizeWindow(w.dpy, w.win, uint32(width), uint32(height))
+			for until := time.Now().Add(time.Second); w.winW != width && time.Now().Before(until); {
+				xSync(w.dpy, 0)
+				w.pump()
+			}
+			w.present() // as for a cursor set ahead of any frame
+			p := newPlayer(cfg)
+			w.Flush(p.cells, cfg.Cols, cfg.Rows)
+			w.present()
+			if w.winW != width || w.winH != height || len(pictures) != 3 {
+				t.Errorf("%d pictures of the window, %dx%d at last; want one as it opened, one at %dx%d and the frame",
+					len(pictures), w.winW, w.winH, width, height)
+			}
+			back := []byte{cfg.Backdrop.R, cfg.Backdrop.G, cfg.Backdrop.B}
+			for i, picture := range pictures[:len(pictures)-1] {
+				if !bytes.Equal(picture, bytes.Repeat(back, len(picture)/3)) {
+					t.Errorf("picture %d, ahead of the first frame, is not the backdrop alone", i)
+				}
+			}
+			holds(t, w, p.cells, cfg.Cols, cfg.Rows, 0, image.Rectangle{})
+		})
+	}
 }
 
 // TestRowsMovedFromUnderAnotherWindowAreDrawn: rows the X server moves from where
@@ -2071,7 +2140,7 @@ func holds(t *testing.T, w *Window, frame []terminal.Cell, cols, rows, k int, ov
 
 // shows compares what the window shows, but for what over covers, with what an RGBA
 // raster handed frame k by draw has at the window's cell under the window's cursor,
-// centered, and black around it. A GPU's swap reaches a desktop's server when its
+// centered, and its backdrop around it. A GPU's swap reaches a desktop's server when its
 // compositor takes it, so a display the run named is read until it holds the frame.
 func shows(t *testing.T, w *Window, draw func(*glyph.Raster), k int, over image.Rectangle) {
 	t.Helper()
@@ -2085,7 +2154,7 @@ func shows(t *testing.T, w *Window, draw func(*glyph.Raster), k int, over image.
 		got := shown(t, w)
 		for y := range w.winH {
 			for x := range w.winW {
-				want := []byte{0, 0, 0}
+				want := []byte{w.back.R, w.back.G, w.back.B}
 				if x >= fx && x < fx+pw && y >= fy && y < fy+ph {
 					want = ref.Pix()[((y-fy)*pw+x-fx)*4:][:3]
 				}
@@ -2250,7 +2319,7 @@ func openWith(cfg Config, with string) (*Window, error) {
 			break
 		}
 		w.presenter = g
-		if err = g.attach(w.win); err != nil {
+		if err = g.attach(w); err != nil {
 			break
 		}
 		if with == "gl" {

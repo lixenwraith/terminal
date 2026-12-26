@@ -66,11 +66,23 @@ of pixels on, and is told both again at each cell a zoom or `SetCell` leaves.
   change, 960x576 to 952x560 at a cell of 28x56; with it none of these moves it, nor
   xfwm4, icewm, fluxbox, fvwm3, jwm or awesome.
 - Once its manager has sized the window the base is 0: an edge dragged stops at whole
-  cells, as the Windows window's own does, and leaves no black around the grid.
+  cells, as the Windows window's own does, and leaves nothing around the grid.
 - In full screen or maximized nothing is told until the manager gives the window back.
   Told meanwhile, icewm gives it back as large as it was maximized, and openbox a row
   short. The window's states are read as the hints are told, since xfwm4 and icewm size
   it before they write them.
+
+## Where the window has no cell
+
+The pixels past its whole cells, and all of them until its first frame, are
+`Config.Backdrop`.
+
+- An X window is made with it as its background, which the server draws from the map on,
+  ahead of any call of the window's, and wherever a resize uncovers. The server's copy
+  clears to that, and a GL context to the same color.
+- On Windows it is the brush of the window's device context. The system has the window
+  erased as it shows it, ahead of its first paint, and that fills it; once there is a frame
+  an erase fills nothing, or a dragged edge would flicker.
 
 ## Whose window it is
 

@@ -95,6 +95,9 @@ var (
 	procGlobalUnlock                  = proc(kernel, "GlobalUnlock")
 	procStretchDIBits                 = proc(gdi32, "StretchDIBits")
 	procSetStretchBltMode             = proc(gdi32, "SetStretchBltMode")
+	procGetStockObject                = proc(gdi32, "GetStockObject")
+	procSelectObject                  = proc(gdi32, "SelectObject")
+	procSetDCBrushColor               = proc(gdi32, "SetDCBrushColor")
 	procPatBlt                        = proc(gdi32, "PatBlt")
 )
 
@@ -141,7 +144,7 @@ const (
 	mkButtons                             = mkLButton | mkRButton | mkMButton | 0x0020 | 0x0040 // and the X buttons
 	cfUnicodeText, srcCopy                = 13, 0x00CC0020
 	gmemMoveable, rdwInternalPaint        = 0x0002, 0x0002
-	blackness, colorOnColor               = 0x00000042, 3
+	patCopy, dcBrush, colorOnColor        = 0x00F00021, 18, 3
 	gwlStyle                              = ^uintptr(15) // -16
 	dpiPerMonitorV2                       = ^uintptr(3)  // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, -4
 )
@@ -240,7 +243,7 @@ func register() error {
 	loaded.module = uintptr(module)
 	loaded.class, _ = windows.UTF16PtrFromString("terminal.window")
 	cursor, _, _ := procLoadCursorW.Call(0, idcArrow)
-	// A device context of its own keeps the stretch mode open sets
+	// A device context of its own keeps the stretch mode and the brush open sets
 	class := wndClassEx{style: csOwnDC, wndProc: windows.NewCallback(wndProc), instance: loaded.module,
 		cursor: cursor, className: loaded.class}
 	class.size = uint32(unsafe.Sizeof(class))
@@ -308,6 +311,9 @@ func (w *Window) open(cfg Config) error {
 	w.hwnd, w.down, w.scale = hwnd, noKey, w.density
 	w.dc, _, _ = procGetDC.Call(hwnd)
 	procSetStretchBltMode.Call(w.dc, colorOnColor) // a pixel stretched is a block of itself
+	brush, _, _ := procGetStockObject.Call(dcBrush)
+	procSelectObject.Call(w.dc, brush)
+	procSetDCBrushColor.Call(w.dc, uintptr(w.back.R)|uintptr(w.back.G)<<8|uintptr(w.back.B)<<16)
 	w.info = bitmapInfo{size: uint32(unsafe.Sizeof(w.info)), planes: 1, bits: 32}
 	live.Lock()
 	live.windows[hwnd] = w
@@ -455,14 +461,14 @@ func (w *Window) blit(rows glyph.Rows) {
 		uintptr(unsafe.Pointer(&w.raster.Pix()[rows.First*rh*fw*4])), uintptr(unsafe.Pointer(&w.info)), 0, srcCopy)
 }
 
-// draw shows the raster's frame whole and fills what it leaves of the window black
+// draw shows the raster's frame whole and fills what it leaves of the window with its backdrop
 func (w *Window) draw() {
 	w.stale = false
 	x, y, dw, dh := w.area()
 	for _, m := range [4][4]int{{0, 0, w.winW, y}, {0, y + dh, w.winW, w.winH - y - dh},
 		{0, y, x, dh}, {x + dw, y, w.winW - x - dw, dh}} {
 		if m[2] > 0 && m[3] > 0 {
-			procPatBlt.Call(w.dc, uintptr(m[0]), uintptr(m[1]), uintptr(m[2]), uintptr(m[3]), blackness)
+			procPatBlt.Call(w.dc, uintptr(m[0]), uintptr(m[1]), uintptr(m[2]), uintptr(m[3]), patCopy)
 		}
 	}
 	w.blit(glyph.Rows{Last: dh / w.ch})
@@ -510,7 +516,14 @@ func (w *Window) handle(message uint32, wParam, lParam uintptr) uintptr {
 		}
 		return 0
 	case wmEraseBkgnd:
-		return 1 // draw leaves no pixel of the window as it was
+		// Sent as the window is shown, ahead of its size there and of any paint. Once there
+		// is a frame draw leaves no pixel of the window as it was.
+		if width, _ := w.raster.Bounds(); width == 0 {
+			var client windows.Rect
+			procGetClientRect.Call(w.hwnd, uintptr(unsafe.Pointer(&client)))
+			procPatBlt.Call(w.dc, 0, 0, uintptr(client.Right), uintptr(client.Bottom), patCopy)
+		}
+		return 1
 	case wmSize:
 		// Restored or maximized: a minimized window keeps its grid
 		if wParam&^sizeMaximized == 0 && w.fit(int(lParam&0xffff), int(lParam>>16&0xffff)) && w.placed {

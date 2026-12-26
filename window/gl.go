@@ -50,7 +50,8 @@ var (
 	xCloseDisplay       func(dpy uintptr) int32
 	xDefaultScreen      func(dpy uintptr) int32
 	xRootWindow         func(dpy uintptr, screen int32) uintptr
-	xBlackPixel         func(dpy uintptr, screen int32) uint64
+	xDefaultColormap    func(dpy uintptr, screen int32) uintptr
+	xAllocColor         func(dpy, colormap uintptr, c *xColor) int32
 	xCreateSimpleWindow func(dpy, parent uintptr, x, y int32, w, h, border uint32, borderPixel, background uint64) uintptr
 	xCreatePixmap       func(dpy, drawable uintptr, w, h, depth uint32) uintptr
 	xFreePixmap         func(dpy, pixmap uintptr) int32
@@ -278,7 +279,8 @@ func bindLib(path string, syms, optional []symbol) error {
 var xSyms = []symbol{
 	{"XOpenDisplay", &xOpenDisplay}, {"XCloseDisplay", &xCloseDisplay},
 	{"XDefaultScreen", &xDefaultScreen}, {"XRootWindow", &xRootWindow},
-	{"XBlackPixel", &xBlackPixel}, {"XCreateSimpleWindow", &xCreateSimpleWindow},
+	{"XDefaultColormap", &xDefaultColormap}, {"XAllocColor", &xAllocColor},
+	{"XCreateSimpleWindow", &xCreateSimpleWindow},
 	{"XCreatePixmap", &xCreatePixmap}, {"XFreePixmap", &xFreePixmap},
 	{"XDestroyWindow", &xDestroyWindow}, {"XSelectInput", &xSelectInput},
 	{"XStoreName", &xStoreName}, {"XInternAtom", &xInternAtom},
@@ -430,10 +432,10 @@ func newGPU(xdpy uintptr) (*gpu, error) {
 	return g, nil
 }
 
-// attach makes the context that draws to win, current on the calling thread and
-// holding nothing yet
-func (g *gpu) attach(win uintptr) error {
-	if g.surface = eglCreateWindowSurface(g.display, g.config, win, nil); g.surface == 0 {
+// attach makes the context that draws to w, current on the calling thread and
+// holding nothing yet but the color it clears to
+func (g *gpu) attach(w *Window) error {
+	if g.surface = eglCreateWindowSurface(g.display, g.config, w.win, nil); g.surface == 0 {
 		return eglErr("eglCreateWindowSurface")
 	}
 	if g.context = eglCreateContext(g.display, g.config, 0, loaded.gl.context); g.context == 0 {
@@ -443,6 +445,7 @@ func (g *gpu) attach(win uintptr) error {
 		return eglErr("eglMakeCurrent")
 	}
 	eglSwapInterval(g.display, 1)
+	glClearColor(float32(w.back.R)/255, float32(w.back.G)/255, float32(w.back.B)/255, 1)
 	return nil
 }
 
@@ -486,7 +489,6 @@ func shade(fragment string) (uint32, error) {
 	glVertexAttribPointer(0, 2, glFloat, 0, 0, 0)
 	glEnableVertexAttribArray(0)
 	glPixelStorei(glUnpackAlignment, 1)
-	glClearColor(0, 0, 0, 1)
 	return program, nil
 }
 
@@ -971,7 +973,7 @@ func (d *drawer) paint(w *Window) bool {
 // lines and the frame the lost ones held; false where none starts
 func (d *drawer) restore(w *Window) bool {
 	d.detach()
-	if d.attach(w.win) != nil || d.build() != nil {
+	if d.attach(w) != nil || d.build() != nil {
 		return false
 	}
 	d.cell(w)
