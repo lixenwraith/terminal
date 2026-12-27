@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -1992,6 +1993,183 @@ func TestAResizeAndALostContextLeaveTheCellsWhole(t *testing.T) {
 	show(1, cols, cfg.Rows-2)
 }
 
+// TestASwapWaitsForTheRefreshAsTheConfigAsks: a window's swaps wait for one refresh, and with
+// Config.NoRefreshWait for none, whether GL draws its cells or a picture of them, and in a
+// context made again for one that was lost too
+func TestASwapWaitsForTheRefreshAsTheConfigAsks(t *testing.T) {
+	screen(t)
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	set := eglSwapInterval
+	defer func() { eglSwapInterval = set }()
+	var asked []int32
+	eglSwapInterval = func(dpy uintptr, interval int32) uint32 {
+		asked = append(asked, interval)
+		return set(dpy, interval)
+	}
+	for _, with := range []string{"cells", "gl"} {
+		for _, none := range []bool{false, true} {
+			if !none && noRefreshWait {
+				continue
+			}
+			asked = nil
+			cfg := Config{Title: "test", Font: atlas.Hack(), Cols: 8, Rows: 2, NoRefreshWait: none}
+			w, err := openWith(cfg, with)
+			if err != nil {
+				t.Skip(err)
+			}
+			want := []int32{1}
+			if none {
+				want[0] = 0
+			}
+			if with == "cells" {
+				g := context(w.presenter)
+				eglMakeCurrent(g.display, 0, 0, 0)
+				eglDestroyContext(g.display, g.context)
+				w.Flush(newPlayer(cfg).cells, cfg.Cols, cfg.Rows)
+				w.present()
+				want = append(want, want[0])
+			}
+			if w.release(); !slices.Equal(asked, want) {
+				t.Errorf("%s, NoRefreshWait %v: swaps told to wait for %v refreshes, want %v", with, none, asked, want)
+			}
+		}
+	}
+}
+
+// TestFramesThatWaitForNoRefreshKeepApart: by a clock of the test's, a window whose swaps wait
+// for no refresh shows a frame after a rest at once and one more behind it, and those of a
+// program that flushes without end 250 a second, each the newest there is and none flushed
+// more than 4 ms before, however often it was drawn again meanwhile. One whose swaps wait,
+// and the server's copy, hold back none.
+func TestFramesThatWaitForNoRefreshKeepApart(t *testing.T) {
+	screen(t)
+	runtime.LockOSThread() // for the window drawn here, not on a thread of its own
+	defer runtime.UnlockOSThread()
+	was, wait, libs := now, after, glLibs
+	defer func() { now, after, glLibs, loaded.done = was, wait, libs, false }() // the next test binds again
+	var clock atomic.Int64
+	shown, held, turn := make(chan uint8), make(chan time.Duration), make(chan time.Time)
+	now = func() time.Time { return time.Unix(0, clock.Load()) }
+	after = func(d time.Duration) <-chan time.Time { held <- d; return turn }
+	if w, err := openWith(Config{Title: "test", Font: atlas.Hack(), Cols: 4, Rows: 1, NoRefreshWait: true}, "cells"); err != nil {
+		t.Logf("not run: %v", err)
+	} else {
+		for range 50 { // as an edge dragged has it
+			w.draw()
+		}
+		if back := w.turn.Sub(now()); back != frameGap {
+			t.Errorf("a window drawn 50 times over holds its next frame back %v, want %v", back, frameGap)
+		}
+		w.release()
+	}
+	for name, c := range map[string]struct {
+		none  bool // Config.NoRefreshWait
+		libs  []glLib
+		apart time.Duration
+	}{
+		"swaps that wait":   {false, libs, 0},
+		"swaps that do not": {true, libs, frameGap},
+		"the server's copy": {true, nil, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			glLibs, loaded.done = c.libs, false
+			load()
+			if c.libs != nil && loaded.gl == nil {
+				t.Skip(loaded.noGL)
+			}
+			renderer, swap, put, last := glGetString, eglSwapBuffers, xPutImage, uint8(0)
+			glGetString = func(name uint32) string { renderer(name); return "a GPU" } // which Open draws with
+			eglSwapBuffers = func(dpy, surface uintptr) uint32 {
+				windows.Range(func(_, w any) bool { // a frame's number is its first cell's red
+					if d := w.(*Window).presenter.(*drawer); d.cols > 0 && d.planes[texFore][2] != last {
+						last = d.planes[texFore][2]
+						shown <- last
+					}
+					return true
+				})
+				return swap(dpy, surface)
+			}
+			xPutImage = func(dpy, win, gc uintptr, img *xImage, sx, sy, dx, dy int32, width, height uint32) int32 {
+				last++
+				shown <- last
+				return put(dpy, win, gc, img, sx, sy, dx, dy, width, height)
+			}
+			cfg := Config{Title: "test", Font: atlas.Hack(), Cols: 4, Rows: 1, NoRefreshWait: c.none}
+			w, err := Open(cfg)
+			if err != nil {
+				t.Skip(err)
+			}
+			defer func() {
+				closed := make(chan struct{})
+				go func() { w.Close(); close(closed) }()
+				for {
+					select {
+					case <-shown: // whatever its thread is still to tell
+					case <-held:
+					case <-closed:
+						return
+					}
+				}
+			}()
+			cells, frame := make([]terminal.Cell, cfg.Cols), uint8(0)
+			flush := func() {
+				frame++
+				cells[0].Fg.R = frame
+				w.Flush(cells, cfg.Cols, cfg.Rows)
+			}
+			// next is what comes of the frames flushed: 0 as the newest is shown, or how long it is held back
+			next := func() (back time.Duration) {
+				t.Helper()
+				select {
+				case got := <-shown:
+					if got != frame {
+						t.Errorf("frame %d is shown where %d is the newest", got, frame)
+					}
+				case back = <-held:
+				case <-time.After(10 * time.Second):
+					t.Fatalf("frame %d is neither shown nor held back", frame)
+				}
+				return back
+			}
+			clock.Add(int64(time.Second))
+			for i, want := range []time.Duration{0, 0, c.apart} {
+				flush()
+				if back := next(); back != want {
+					t.Fatalf("frame %d after a rest is held back %v, want %v", i+1, back, want)
+				}
+			}
+			if c.apart == 0 {
+				return
+			}
+			// The last held back comes at its turn, and a frame each 100 us of a second behind it
+			const step = 100 * time.Microsecond
+			count, due, waited, longest := 0, c.apart, time.Duration(0), time.Duration(0)
+			for at := step; at <= time.Second; at += step {
+				clock.Add(int64(step))
+				if waited += step; due > 0 && at >= due {
+					longest = max(longest, waited)
+					turn <- time.Time{}
+					next()
+					count, due = count+1, 0
+				}
+				if flush(); due > 0 {
+					continue // shown in the place of the one held back
+				}
+				waited = 0
+				if back := next(); back > 0 {
+					due = at + back
+				} else {
+					count++
+				}
+			}
+			if count < 249 || count > 250 || longest != c.apart {
+				t.Errorf("%d frames shown in a second and one %v after its flush, want 250 and %v at most", count, longest, c.apart)
+			}
+		})
+	}
+}
+
 // TestWhereNoCellIsTheWindowIsItsBackdrop: whatever shows its frames, a window is the color
 // Config.Backdrop names from its map to its first frame, and past its whole cells in one, at
 // a size that is no number of them. It is read back after every call of Xlib's and every
@@ -2294,12 +2472,17 @@ var presenters = []string{"cells", "gl", "ximage"}
 // windows on: a desktop's, whose GL is a GPU's and whose manager places each
 const realDisplay = "WINDOW_TEST_DISPLAY"
 
+// noRefreshWait has the tests that show frames by a presenter they name run with
+// Config.NoRefreshWait, which the run asks for by WINDOW_TEST_NO_REFRESH_WAIT
+var noRefreshWait = os.Getenv("WINDOW_TEST_NO_REFRESH_WAIT") != ""
+
 // managed reports whether the display is the one the run named
 func managed() bool { return os.Getenv("DISPLAY") == os.Getenv(realDisplay) }
 
 // openWith opens a window that shows its frames by the presenter named, whatever
 // GL's renderer, and waits for a manager to place it on a display the run named
 func openWith(cfg Config, with string) (*Window, error) {
+	cfg.NoRefreshWait = cfg.NoRefreshWait || noRefreshWait
 	w := newWindow(cfg)
 	if err := w.create(cfg); err != nil {
 		return nil, err

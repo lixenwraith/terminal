@@ -32,6 +32,9 @@ type native struct {
 	lost       bool       // the server went: no call on dpy follows, as one more may fault in Xlib
 	waits      bool       // in calls Xlib may wait in for an input method's server (waited)
 
+	gap  time.Duration // how far apart swaps that wait for no refresh are kept, 0 where they wait
+	turn time.Time     // when the frame behind the last such swap may be shown
+
 	// The input method keys are read through and the window's context there, 0 with
 	// none, whether it knows the keys are the window's, and the last press it took
 	// and has not handed back
@@ -157,12 +160,22 @@ func (w *Window) run(cfg Config, opened chan<- error) {
 	defer end()
 	opened <- nil
 
+	var due <-chan time.Time // the turn of a frame that came ahead of it
 	for w.pump() {
+		ready := w.ready
+		if due != nil { // the newest frame is the one shown then, whatever comes meanwhile
+			ready = nil
+		}
 		select {
 		case <-w.stop:
 			return
 		case <-wake:
-		case <-w.ready:
+		case <-ready:
+			if due = w.early(); due == nil {
+				w.present()
+			}
+		case <-due:
+			due = nil
 			w.present()
 		case a := <-w.asks:
 			w.keys.Ask(a.report, a.allow, w.detectable)
@@ -194,6 +207,37 @@ func (w *Window) open(cfg Config) error {
 	return nil
 }
 
+// frameGap keeps frames apart where no swap waits for a refresh and a program flushes without
+// end: a window draws 250 a second and no more, and a frame behind another waits less than a
+// refresh of a 240 Hz screen. doc/window.md has what other gaps cost.
+const frameGap = 4 * time.Millisecond
+
+// The clock frames are kept apart by, which a test sets
+var now, after = time.Now, time.After
+
+// early is what a frame that came ahead of its turn waits on, nil for one shown at once
+func (w *Window) early() <-chan time.Time {
+	if left := w.turn.Sub(now()); left > 0 {
+		return after(left)
+	}
+	return nil
+}
+
+// took gives the frame behind the one a swap shows its turn, a gap from now at the latest,
+// however often a dragged edge drew that one again. A rest saves a turn up: a frame drawn for
+// the cursor alone, set ahead of its own, does not hold that back.
+func (w *Window) took() {
+	if w.gap == 0 {
+		return
+	}
+	at := now()
+	if w.turn = w.turn.Add(w.gap); w.turn.Before(at) {
+		w.turn = at
+	} else if last := at.Add(w.gap); w.turn.After(last) {
+		w.turn = last
+	}
+}
+
 // created counts the windows this process made, and idsAhead bounds the ids one skips
 var created atomic.Int32
 
@@ -211,6 +255,9 @@ func (w *Window) create(cfg Config) error {
 	screen := xDefaultScreen(w.dpy)
 	cw, ch := w.cell()
 	w.winW, w.winH = cfg.Cols*cw, cfg.Rows*ch
+	if cfg.NoRefreshWait {
+		w.gap = frameGap
+	}
 	root := xRootWindow(w.dpy, screen)
 	// A connection's first id is the one the last connection's window had, and a manager not
 	// yet done with that one does to this one what was its due: the window's id comes after

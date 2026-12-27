@@ -56,6 +56,45 @@ How the window shows a frame, and what that was measured to save.
   one that names any is the system's and is drawn whole; `ScrollDC` moves rows and
   names what it left to draw.
 
+## The screen's refresh
+
+A swap of GL's waits for the screen's refresh, unless `Config.NoRefreshWait` is set. The X
+server's copy and Windows' wait for none, and the field changes nothing there.
+
+- With the wait each frame is shown whole, and none is drawn that the screen has no refresh
+  for. A frame waits up to a whole one, 16.7 ms at 60 Hz, a key's among them.
+- Without it a frame after a rest is shown at once. Where no compositor is, one that comes as
+  the screen is being drawn is shown torn, the old above and the new below, until the next
+  refresh; under a compositor, which takes whole frames, it is not.
+- A driver may wait all the same: NVIDIA's under GNOME's XWayland does, two swaps a refresh. Its
+  user's word comes before the program's, both ways: Mesa's `vblank_mode`, NVIDIA's
+  `__GL_SYNC_TO_VBLANK`. A window whose swaps wait so is bounded by them and loses nothing else.
+- What then bounds a program that flushes without end is the window's clock: its swaps are 4 ms
+  apart, 250 a second, each of the newest frame there is. A rest saves up one turn, so two
+  frames may go at once: the first half of an echo written in two holds back no second, nor
+  does a cursor set ahead of its frame and, at times, drawn alone.
+
+The gap is chosen by what it costs either way. A program flushes 20x5 cells each 0.3 ms on Xvfb,
+which llvmpipe draws in 0.8 ms, near the 1.1 of a GPU's frame at 1920x1080 ([below](#measured)):
+the CPU of the window with its GL, and the time from a frame's flush to its swap's end, the
+medians of three runs.
+
+```
+the gap, ms             none      2      4      8   16.7
+frames a second        1,337    500    250    125     60
+CPU, % of a core          94     41     23     13      7
+flushed to shown, ms
+  the median             1.1    1.8    2.8    4.5    8.4
+  90 % within            1.4    2.6    4.4    8.0     16
+```
+
+- A frame past the screen's refresh is work nobody sees, or sees torn, and a ms of the gap is one
+  a key's frame may wait behind another. At 4 a frame waits less than a refresh of a screen of
+  240 Hz, and the window works a quarter of what it does with no gap.
+- With the field unset a frame costs what it did: `BenchmarkPresent` on Xvfb, in turn with v0.41.0
+  and a second copy of it. The rows that change cells moved by -6.1 to +0.9 % at 1080p, nine
+  rounds, the copy's by -6.0 to +1.3; at 4K, five, by -7.0 to +3.8 and -8.5 to +10.4.
+
 ## The cell and the window manager
 
 An X window manager resizes a window by the step its size hints give it, from a base

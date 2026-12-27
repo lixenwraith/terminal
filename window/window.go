@@ -51,6 +51,11 @@ type Config struct {
 	// Backdrop is the color of the window where it has no cell: the pixels past its whole
 	// cells, and all of them from its opening to its first frame; black where none is named
 	Backdrop color.RGB
+	// NoRefreshWait has GL show a frame with no wait for the screen's refresh, up to a whole
+	// one: a frame after a rest is shown at once, and those of a program that flushes without
+	// end 4 ms apart. With no compositor one may be shown torn, and a driver may wait all the
+	// same. Windows' copy and an X server's wait for no refresh, whatever is asked here.
+	NoRefreshWait bool
 }
 
 // Window is a terminal.Host over a window of the platform's. Frames, Sync and the
