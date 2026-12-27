@@ -42,7 +42,7 @@ first is twice the count of contours, or twice the count of parts and 1:
 - A part is another glyph's outline of contours, moved: how many bytes back that starts, and
   how far right and how far up it goes, signed. A letter and its accent are two.
 
-A glyph whose outline is off this, or has over 16,384 points, is drawn as nothing.
+A glyph whose outline is off this, or has over 16,384 points or contours, is drawn as nothing.
 
 A bold, an italic and a bold italic are each a file of its own, which a program
 sets as the regular's `Font.Bold`, `Italic` and `BoldItalic`. It holds the runes it draws
