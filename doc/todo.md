@@ -372,6 +372,15 @@ where that one has no server or its server goes: one started later, or started
 again, is read by the next window alone. Closes with the one named tried again as
 focus comes in.
 
+## `NoRefreshWait` is not measured on a GPU
+
+- Priority: P1
+- Affected files: `doc/window.md`, `window/window_x11.go` (`frameGap`)
+
+The 4 ms its frames are kept apart were chosen on Mesa's software GL. Closes with a key at its
+median and its 90th, a long file shown, the CPU over it and the frames drawn, on a GPU with the
+field set and unset, in `doc/window.md`.
+
 ## No face reads a font file, nor draws a glyph in colors
 
 - Priority: P2, after lixenwraith/font has an engine
