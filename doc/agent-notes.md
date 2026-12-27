@@ -218,34 +218,26 @@ techniques, a bullet each. Delete a note the code has since made impossible.
 
 ## The font bake
 
-- Pillow has no switch for hinting, and Hack's hinting puts a horizontal line a
-  row off from one glyph to the next: `┌─┐` jogs at 8x16 and 6x12 at any size and
-  threshold. So the tool draws U+2500 to U+259F from a copy without instructions;
-  drawing them as the rest breaks every box.
-- A bake under another Pillow (FreeType) or Python (`unicodedata`) can flip a
-  pixel or let through a rune `OneColumn` refuses. `atlas`'s test catches the
-  rune and six lines; diff `dump` for the rest. The thinnest margin is 6x12's
-  lines: thresholds 120 to 132 hold, 128 is used.
-- Pillow rounds a fractional text position to a whole pixel and cuts a size to
-  64ths of one: a line is moved in the font's units (a strike's `shift`), and the
-  sizes are exact binary fractions.
-- A styled face's threshold is read from counts over Latin, Greek and Cyrillic: the
-  glyphs with as many parts and holes as at 48x96, and the pixels set against the
-  regular's. Under a sixth more of them a bold reads as regular; at the regular's
-  own threshold 6x12's fills its counters.
+- `atlas/` is baked byte for byte by Python 3.13 (Unicode 15.1) with the README's fontTools and
+  brotli, installed by pip in a venv; `test_font_atlas.py` says so in 4 s. Another Python's
+  `unicodedata` can let through a rune `OneColumn` refuses, which `atlas`'s test catches.
+- Every face here has its ink right of the way a contour goes, by which `glyph` tells where a
+  stroke begins: a face added is checked for it (the signed area of each glyph below 0), or its
+  strokes are found in its counters. A glyph of the tool's own is given clockwise.
+- An edge's place is its longest piece's, not the mean of its points': a U's right stem has a
+  curve's point 6 units off it, which put it a sixteenth of a pixel off at 15 to 17 wide.
+- What a change of the fitting does is seen on a sheet of every rune at 6x12, 8x16 and 9x18 (an
+  overlay test that writes a raster's `Pix`, tiled by Pillow twice over), and by `glyph`'s test
+  of the points past the cell, which found each case of two strokes with no room for both.
+- FreeType's own drawings to set beside it come from `freetype-py`: `FT_LOAD_TARGET_LIGHT` is
+  Alacritty's on most desktops, and its full autohinter (`FT_LOAD_FORCE_AUTOHINT`) what the
+  fitting is nearest to.
 - A package variable initialized with a call (`sync.OnceValue` over an embedded
   file) keeps the file in every binary that links the package, named or not: each
   face is parsed by the call that names it. `grep -c -a "Hack Bold"` of a binary
   tells, a font file starting with its face's name.
-- A glyph's cut at the cell shows by drawing it on a canvas with room about it: at 8x16 a
-  fifth of DejaVu Sans Mono's runes that Hack lacks pass the cell, a Greek capital's
-  accent or a side of an APL box. A sign of hairlines falls apart at the threshold letters
-  keep: its parts and holes, counted against those it has drawn at 48x96, tell.
-- Runes added to the atlas slow each cell drawn if its glyph is searched for: 1,669 more
-  cost 12 % a lookup by binary search, and nothing by `Font.blocks`.
-- Python 3.13 (Unicode 15.1) with the README's Pillow, fontTools and brotli,
-  installed by pip in a venv, bakes `atlas/` byte for byte: bake the tool as it
-  is first, and any difference after a change is the change's.
+- A test font is an art of `.` and `#` packed as boxes on whole pixels of its own size, where the
+  fitting leaves every edge as it is; at any other size it is fitted as a face is.
 
 ## The window
 
@@ -279,8 +271,7 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   and lock behind.
 - A program in the window is driven under `Xvfb` with `LIBGL_ALWAYS_SOFTWARE=1`:
   `xdotool key ctrl+minus` steps the zoom, `import -window root` takes the
-  screen. A screenshot shows a cell's pixels and whether they are filtered, not
-  which strike was stretched: the unit test reads that from the raster's `Bounds`.
+  screen.
 - The Windows host runs under Wine: `GOOS=windows go test -c -o w.exe .` and
   `wine w.exe -test.v` under an Xvfb, with openbox for a managed window; a
   program is driven with xdotool as on X11. Ubuntu's Wine aborts with `free():
@@ -326,6 +317,9 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   it. A test puts a paint of the system's with `InvalidateRect` on a part. Unlike
   `InvalidateRect`'s it comes to a minimized window too (`IsIconic`), whose frame
   must wait: vif stops drawing on `Blocked`.
+- Where a loop over a cell's pixels in the raster is put by the linker moves 8x16 by 5 %: a change
+  there is read over a few `-ldflags=-randlayout=N`, at 6x12 and 8x16, where a cell's overhead
+  shows, with real letters each in colors of its own (`BenchmarkRasterFlush` draws one glyph).
 - What a loop adds to `Raster.Flush` shows first on a frame that changed nothing,
   1.1 µs at 120x40: walking the marks a word a call cost 5 %. What its search for a
   scroll costs is timed on `scroll` alone, since a build without it moves other
@@ -337,8 +331,8 @@ techniques, a bullet each. Delete a note the code has since made impossible.
 - `BenchmarkRasterFlush` swings by 15 % from run to run on a shared machine:
   compare two builds in turn, pinned (`taskset -c 2`, `-cpu 1`), fifteen runs
   each, and read the minimum.
-- It draws glyphs already scaled. What a first draw costs, which a zoom pays for each
-  glyph in sight, is timed on `cover` alone.
+- It draws glyphs already drawn. What a first draw costs, which a size's first frame pays for
+  each glyph in it, is `BenchmarkZoom`'s, in `window/`.
 - A frame of it is counted to the instruction by callgrind over the test binary at two
   lengths (`-test.benchtime 8x`, then `40x`), the self cost of `glyph`'s and the root's
   functions summed (`callgrind_annotate --auto=no --threshold=100`), one taken from the
@@ -401,9 +395,6 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   no number; `gl_FragCoord` is mediump; NVIDIA 580 defines no
   `GL_FRAGMENT_PRECISION_HIGH` and has highp. The cell shader failed for each
   under one driver and passed under the other.
-- Drawn as the raster's picture stretched (`openWith` "gl"), a cell at twice the
-  strike has its lines stretched too, on other pixels than the raster has them at that
-  cell: a test with an underline zooms by the other two presenters.
 - A binding is a variable: a test counts or fails a GL call by wrapping it
   (`glTexSubImage2D`, `eglSwapBuffers`) and putting it back. A lost context is
   played by `eglMakeCurrent` to none and `eglDestroyContext`: the next swap fails.
@@ -774,13 +765,11 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   every form where a forward along the row always wins cost `sparse` 7 %. termbench
   has no profile flag: an overlay of its `main.go` that starts
   `pprof.StartCPUProfile` around `runEncode` profiles one scene.
-- `android.DefaultCell` is 12 dp, so at density 1 a view draws with the 6x12
-  strike: a test that wants 12x24 cells runs at density 2.
+- `android.DefaultCell` is 12 dp, so at density 1 a view draws at 6x12: a test that wants
+  12x24 cells runs at density 2.
 - `Frames.Take` of 160x45 cells all changed took 75 µs, and each thing added to a
   record showed: an append a word where two words go in one, or a look at both
   neighbors a cell where a run's ends do, 20 to 25 % each.
-- At a strike's own size a glyph's pixels are all or nothing, so a cell needs two
-  mixed colors and not 65: a third of a cell's cost where each has colors of its own.
 - A `tui` refactor is checked against HEAD's: copy HEAD's `tui` and the working
   one into a scratch module (`git show HEAD:tui/x.go`), draw each widget from
   both on random inputs into two identical buffers and compare them cell by

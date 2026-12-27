@@ -58,21 +58,20 @@ type View struct {
 		x, y int
 	}
 
-	mu           sync.Mutex
-	cols, rows   int          // the grid the view's pixels hold
-	drawn        [2]int       // the grid of the newest frame the program flushed
-	w, h         int          // those pixels, 0 until the first Resize
-	cell         float64      // the zoom: a cell's height in dp, 0 for DefaultCell
-	cellW, cellH int          // the pixels a cell takes at least, sized by the density and the zoom
-	strike       *glyph.Atlas // the strike that draws such a cell
+	mu         sync.Mutex
+	cols, rows int          // the grid the view's pixels hold
+	drawn      [2]int       // the grid of the newest frame the program flushed
+	w, h       int          // those pixels, 0 until the first Resize
+	cell       float64      // the zoom: a cell's height in dp, 0 for DefaultCell
+	size       *glyph.Atlas // the font at the pixels a cell takes at least, by the density and the zoom
 
 	// Held as the drawer's thread takes a frame, which calls the texture's Frame and Made, and
 	// as the program's names a cluster, which calls its SetCluster: a frame knows each name
 	// whose cells it draws again. No call that sizes the view waits for it.
-	drawing  sync.Mutex
-	tex      *glyph.Texture                        // what frames are encoded for, which AtlasChanged brings to strike
-	draws    interface{ SetCluster(rune, string) } // what encodes them: tex, or its strike's raster
-	clusters map[rune]string                       // every name given, which the texture a zoom makes is told
+	drawing sync.Mutex
+	sizes   *glyph.Textures
+	tex     *glyph.Texture                        // what frames are encoded for, which AtlasChanged brings to size
+	draws   interface{ SetCluster(rune, string) } // what encodes them: tex, or its raster
 }
 
 var _ terminal.Host = (*View)(nil)
@@ -81,34 +80,29 @@ var _ terminal.Host = (*View)(nil)
 // before its program reads Size or a finger lands
 func NewView(c Config) *View {
 	v := &View{font: c.Font, raster: c.Raster, density: float64(c.Density), keeps: c.Zoom, barRows: c.BarRows,
-		events: make(chan terminal.Event, eventQueue), cell: c.Cell}
+		events: make(chan terminal.Event, eventQueue), cell: c.Cell, sizes: glyph.NewTextures(c.Font)}
 	v.keys.Post = v.Post
 	v.setCell()
-	v.Frames = terminal.NewFrames(v.encoder(v.strike))
+	v.Frames = terminal.NewFrames(v.encoder(v.size))
 	return v
 }
 
-// setCell sizes a cell by the density and the zoom, which names its strike; mu held
-func (v *View) setCell() {
-	v.strike, v.cellW, v.cellH = v.font.Cell(v.density, cmp.Or(v.cell, DefaultCell))
-}
+// setCell sizes a cell by the density and the zoom; mu held
+func (v *View) setCell() { v.size = v.font.Cell(v.density, cmp.Or(v.cell, DefaultCell)) }
 
-// encoder makes a strike's texture and writes frames as the drawer holding it reads them:
-// cells naming its slots, or the pixels of its strike's raster, which has the cursor in
-// them. Either is told every cluster named; drawing held.
-func (v *View) encoder(strike *glyph.Atlas) (encode terminal.FrameEncoder) {
-	v.tex = glyph.NewTexture(strike)
+// encoder takes the texture of a size and writes frames as the drawer holding it reads them:
+// cells naming its slots, or the pixels of its raster, which has the cursor in them; drawing
+// held.
+func (v *View) encoder(size *glyph.Atlas) (encode terminal.FrameEncoder) {
+	v.tex = v.sizes.At(size)
 	if v.draws, encode = v.tex, v.tex.Frame; v.raster {
-		r := glyph.NewRaster(strike)
+		r := v.tex.Raster()
 		v.draws, encode = r, func(dst []byte, cells []terminal.Cell, cols, rows int, changed []uint64) []byte {
 			if c := v.cursor.Load(); c != nil {
 				r.SetCursor(*c)
 			}
 			return r.Frame(dst, cells, cols, rows, changed)
 		}
-	}
-	for n, runes := range v.clusters {
-		v.draws.SetCluster(n, runes)
 	}
 	return encode
 }
@@ -118,12 +112,6 @@ func (v *View) encoder(strike *glyph.Atlas) (encode terminal.FrameEncoder) {
 func (v *View) SetCluster(n rune, runes string) {
 	v.drawing.Lock()
 	defer v.drawing.Unlock()
-	if v.clusters == nil {
-		v.clusters = map[rune]string{}
-	}
-	if v.clusters[n] = runes; runes == "" {
-		delete(v.clusters, n)
-	}
 	v.draws.SetCluster(n, runes)
 	v.Frames.SetCluster(n, runes)
 }
@@ -134,7 +122,7 @@ func (v *View) SetCursor(c terminal.Cursor) {
 	v.Frames.SetCursor(c)
 }
 
-// Atlas is the texture of the strike frames are encoded for, with the slots made by now, as
+// Atlas is the texture of the size frames are encoded for, with the slots made by now, as
 // glyph.Texture.Bytes lays it out; a drawer of the raster's pixels reads the cell's size from
 // it
 func (v *View) Atlas() []byte {
@@ -150,6 +138,9 @@ func (v *View) Take() []byte {
 	v.drawing.Lock()
 	defer v.drawing.Unlock()
 	frame := v.Frames.Take()
+	if v.raster { // whose drawer holds no slot
+		return frame
+	}
 	if made := v.tex.Made(); made != nil {
 		frame = append(append(frame, 0xff, 0xff, 0xff, 0xff), made...)
 	}
@@ -169,26 +160,26 @@ func (v *View) FlushExtras(cells []terminal.Cell, extras [][]terminal.Extra, wid
 	v.mu.Unlock()
 }
 
-// AtlasChanged is Atlas once after a zoom crossed to another strike and the program
+// AtlasChanged is Atlas once after a zoom came to another size of cell and the program
 // drew the zoomed grid, nil otherwise. The drawer's thread calls it before each Take
-// and paints from what it returns: the frames switch to that strike in the same
+// and paints from what it returns: the frames switch to that size in the same
 // call, the next one every cell, so none is encoded for a texture the drawer does
-// not hold, and the drawer never repaints the grid the zoom left in the new strike.
+// not hold, and the drawer never repaints the grid the zoom left at the new size.
 func (v *View) AtlasChanged() []byte {
 	v.drawing.Lock()
 	defer v.drawing.Unlock()
 	v.mu.Lock()
-	strike, zoomed := v.strike, v.drawn == [2]int{v.cols, v.rows}
+	size, zoomed := v.size, v.drawn == [2]int{v.cols, v.rows}
 	v.mu.Unlock()
-	if strike == v.tex.Atlas() || !zoomed {
+	if *size == *v.tex.Atlas() || !zoomed {
 		return nil
 	}
-	v.SetEncoder(v.encoder(strike))
+	v.SetEncoder(v.encoder(size))
 	return v.tex.Bytes()
 }
 
 // Zoom scales the cell by a pinch's scale, a step of the range and never under the
-// font's smallest strike, and refits the grid to the view's pixels
+// font's smallest cell, and refits the grid to the view's pixels
 func (v *View) Zoom(scale float64) {
 	v.mu.Lock()
 	v.cell = v.keeps.Scale(v.font, v.density, cmp.Or(v.cell, DefaultCell), scale)
@@ -208,11 +199,11 @@ func (v *View) Cell() float64 {
 	return v.cell
 }
 
-// Aspect is the width over the height of the cells the view shows: the face's,
-// whichever strike draws them
+// Aspect is the width over the height of the cells the view shows, at any size
 func (v *View) Aspect() float64 {
-	strikes := v.font.Strikes()
-	return strikes[len(strikes)-1].Aspect()
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.size.Aspect()
 }
 
 // Resize follows the view's pixels: the grid is the whole cells they hold, at
@@ -220,7 +211,7 @@ func (v *View) Aspect() float64 {
 // a resize unless the grid is the view's first, the one its program opens on.
 func (v *View) Resize(width, height int) bool {
 	v.mu.Lock()
-	cols, rows := max(1, width/v.cellW), max(1, height/v.cellH)
+	cols, rows := max(1, width/v.size.Width), max(1, height/v.size.Height)
 	changed, first := cols != v.cols || rows != v.rows, v.w == 0
 	v.cols, v.rows, v.w, v.h = cols, rows, max(1, width), max(1, height)
 	v.mu.Unlock()

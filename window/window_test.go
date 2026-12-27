@@ -32,7 +32,7 @@ var _ interface {
 } = (*Window)(nil)
 
 // TestAPixelMapsToTheCellDrawnUnderIt: at scale 2 a cell covers twice the pixels of
-// the font's largest strike each way, Hack's 12 by 24, the frame drawn centered,
+// the font's own cell each way, Hack's 12 by 24, the frame drawn centered,
 // and a pixel in the margin takes the nearest edge cell
 func TestAPixelMapsToTheCellDrawnUnderIt(t *testing.T) {
 	w := newWindow(Config{Font: atlas.Hack(), Cols: 10, Rows: 5, Scale: 2})
@@ -78,9 +78,8 @@ func TestTheCursorIsDrawnInTheNextFrame(t *testing.T) {
 }
 
 // TestAZoomStepScalesTheWindowsCell: a zoom step scales the cell within the range
-// and never under the font's smallest strike, the grid the window's pixels hold
-// following and the largest strike the cell holds drawing it; a step of 0 puts the
-// font's own cell back
+// and never under the font's smallest, the grid the window's pixels hold following and
+// the raster drawing it; a step of 0 puts the font's own cell back
 func TestAZoomStepScalesTheWindowsCell(t *testing.T) {
 	const in, out = zoomStep, 1 / zoomStep
 	w := newWindow(Config{Font: atlas.Hack(), Cols: 40, Rows: 20, Scale: 2, Zoom: glyph.Zoom{Least: 4, Most: 40, Step: 0.5}})
@@ -90,33 +89,32 @@ func TestAZoomStepScalesTheWindowsCell(t *testing.T) {
 		moved      bool
 		dp         float64
 		cw, ch     int
-		strike     int // the height of the strike whose raster draws the cell
 		cols, rows int
 	}{
-		{in, true, 26.5, 27, 54, 24, 35, 17}, // from the font's own, 24 dp
-		{100, true, 40, 40, 80, 24, 24, 12},  // to the most
-		{in, false, 40, 40, 80, 24, 24, 12},  // and no further
-		{0.25, true, 10, 10, 20, 16, 96, 48}, // under the largest strike's pixels, in the next
-		{0.01, true, 6, 6, 12, 12, 160, 80},  // to the smallest strike's pixels, the least
-		{out, false, 6, 6, 12, 12, 160, 80},  // and never under them
-		{0, true, 0, 24, 48, 24, 40, 20},     // back to the font's own
-		{0, false, 0, 24, 48, 24, 40, 20},    // where it already is
-		{out, true, 22, 22, 44, 24, 43, 21},  // a step out, pixels the largest strike still fits
+		{in, true, 26.5, 27, 54, 35, 17}, // from the font's own, 24 dp
+		{100, true, 40, 40, 80, 24, 12},  // to the most
+		{in, false, 40, 40, 80, 24, 12},  // and no further
+		{0.25, true, 10, 10, 20, 96, 48}, // under the font's own
+		{0.01, true, 6, 6, 12, 160, 80},  // to the smallest cell's pixels, the least
+		{out, false, 6, 6, 12, 160, 80},  // and never under them
+		{0, true, 0, 24, 48, 40, 20},     // back to the font's own
+		{0, false, 0, 24, 48, 40, 20},    // where it already is
+		{out, true, 22, 22, 44, 43, 21},  // a step out
 	} {
 		moved := w.rescale(c.by)
 		w.regrid()
 		cols, rows := w.Size()
 		w.raster.Flush(make([]terminal.Cell, 1), 1, 1)
-		_, strike := w.raster.Bounds()
-		if moved != c.moved || w.Cell() != c.dp || w.cw != c.cw || w.ch != c.ch || strike != c.strike || cols != c.cols || rows != c.rows {
-			t.Fatalf("a step of %v: moved %v to %v dp, a %dx%d cell of the strike %d high, a %dx%d grid; want %v, %v dp, %dx%d of %d, %dx%d",
-				c.by, moved, w.Cell(), w.cw, w.ch, strike, cols, rows, c.moved, c.dp, c.cw, c.ch, c.strike, c.cols, c.rows)
+		pw, ph := w.raster.Bounds()
+		if moved != c.moved || w.Cell() != c.dp || w.cw != c.cw || w.ch != c.ch || pw != c.cw || ph != c.ch || cols != c.cols || rows != c.rows {
+			t.Fatalf("a step of %v: moved %v to %v dp, a %dx%d cell drawn %dx%d, a %dx%d grid; want %v, %v dp, %dx%d, %dx%d",
+				c.by, moved, w.Cell(), w.cw, w.ch, pw, ph, cols, rows, c.moved, c.dp, c.cw, c.ch, c.cols, c.rows)
 		}
 	}
 }
 
 // TestSetCellKeepsToTheFontsRange: a cell a program names holds from the font's
-// smallest strike to four times its largest, with no range of the player's, and Cell
+// smallest to four times its own, with no range of the player's, and Cell
 // reads it at once, the last of several; the grid follows and has one cell at least
 func TestSetCellKeepsToTheFontsRange(t *testing.T) {
 	w := newWindow(Config{Font: atlas.Hack(), Cols: 40, Rows: 20, Scale: 2})
@@ -125,19 +123,18 @@ func TestSetCellKeepsToTheFontsRange(t *testing.T) {
 		winW, winH int
 		dp         float64
 		cw, ch     int
-		strike     int // the height of the strike whose raster draws the cell
 		cols, rows int
 	}{
-		{30, 960, 960, 30, 30, 60, 24, 32, 16},
-		{9, 960, 960, 9, 9, 18, 16, 106, 53},
-		{1, 960, 960, 6, 6, 12, 12, 160, 80}, // under the smallest strike's pixels
-		{math.Inf(-1), 960, 960, 6, 6, 12, 12, 160, 80},
-		{97, 960, 960, 96, 96, 192, 24, 10, 5}, // past four of the largest
-		{math.Inf(1), 960, 960, 96, 96, 192, 24, 10, 5},
-		{96, 95, 400, 96, 96, 192, 24, 1, 2}, // wider than the window
-		{96, 60, 60, 96, 96, 192, 24, 1, 1},
-		{0, 960, 960, 0, 24, 48, 24, 40, 20}, // the font's own
-		{math.NaN(), 960, 960, 0, 24, 48, 24, 40, 20},
+		{30, 960, 960, 30, 30, 60, 32, 16},
+		{9, 960, 960, 9, 9, 18, 106, 53},
+		{1, 960, 960, 6, 6, 12, 160, 80}, // under the smallest cell's pixels
+		{math.Inf(-1), 960, 960, 6, 6, 12, 160, 80},
+		{97, 960, 960, 96, 96, 192, 10, 5}, // past four of the font's own
+		{math.Inf(1), 960, 960, 96, 96, 192, 10, 5},
+		{96, 95, 400, 96, 96, 192, 1, 2}, // wider than the window
+		{96, 60, 60, 96, 96, 192, 1, 1},
+		{0, 960, 960, 0, 24, 48, 40, 20}, // the font's own
+		{math.NaN(), 960, 960, 0, 24, 48, 40, 20},
 	} {
 		w.winW, w.winH = c.winW, c.winH
 		w.SetCell(12)
@@ -151,24 +148,30 @@ func TestSetCellKeepsToTheFontsRange(t *testing.T) {
 		w.sized = false
 		w.setCell(w.Cell())
 		w.regrid()
-		if cols, rows := w.Size(); w.cw != c.cw || w.ch != c.ch || w.atlas.Height != c.strike || cols != c.cols || rows != c.rows {
-			t.Errorf("%v dp in %dx%d: a %dx%d cell of the strike %d high, a %dx%d grid; want %dx%d of %d, %dx%d",
-				c.ask, c.winW, c.winH, w.cw, w.ch, w.atlas.Height, cols, rows, c.cw, c.ch, c.strike, c.cols, c.rows)
+		if cols, rows := w.Size(); w.cw != c.cw || w.ch != c.ch || cols != c.cols || rows != c.rows {
+			t.Errorf("%v dp in %dx%d: a %dx%d cell, a %dx%d grid; want %dx%d, %dx%d",
+				c.ask, c.winW, c.winH, w.cw, w.ch, cols, rows, c.cw, c.ch, c.cols, c.rows)
 		}
 	}
 }
 
-// TestACellOfTheDisplaysPixelsIsAsManyHigh: a cell n pixels over Density high is n high and
-// drawn whole where the font draws n whole, at every scale a display has
+// TestACellOfTheDisplaysPixelsIsAsManyHigh: a cell n pixels over Density high is n high, at
+// every scale a display has, and twice its width; with OddLines an odd n is too, as wide as one
+// a pixel less
 func TestACellOfTheDisplaysPixelsIsAsManyHigh(t *testing.T) {
 	for _, density := range []float64{1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 3, 3.5} {
-		w := newWindow(Config{Font: atlas.Hack(), Cols: 40, Rows: 20})
-		w.density = density // as a display's scale leaves it
-		for _, n := range []int{12, 16, 24, 48, 72, 96} {
-			w.SetCell(float64(n) / w.Density())
-			w.setCell(w.Cell())
-			if w.ch != n || w.cw != n/2 || w.ch%w.atlas.Height != 0 {
-				t.Errorf("%d pixels at %v to a dp: a %dx%d cell of the strike %d high", n, density, w.cw, w.ch, w.atlas.Height)
+		for _, odd := range []bool{false, true} {
+			w := newWindow(Config{Font: atlas.Hack(), Cols: 40, Rows: 20, OddLines: odd})
+			w.density = density // as a display's scale leaves it
+			for n := 12; n <= 96; n++ {
+				if n%2 > 0 && !odd {
+					continue
+				}
+				w.SetCell(float64(n) / w.Density())
+				w.setCell(w.Cell())
+				if w.ch != n || w.cw != n/2 {
+					t.Errorf("%d pixels at %v to a dp, odd lines %v: a %dx%d cell", n, density, odd, w.cw, w.ch)
+				}
 			}
 		}
 	}
@@ -236,8 +239,8 @@ func (marked) Cover(mask []byte, runes []rune, _, _, _ int) bool {
 // BenchmarkPresent times a frame through the window: copy, raster or records and the host's
 // present, by each presenter it has, finished before the next frame, which changes none of its
 // cells, a seventh, every one, or moves them a row, or is all wide runes, each drawn before or
-// none. Its shapes are a window's pixels and its cell, the strike's own 12x24 or that stretched
-// by 2 or by 1.5. swap-ns/op is the part GL's swaps took.
+// none. Its shapes are a window's pixels and its cell, the font's own 12x24, twice that or
+// half as large again. swap-ns/op is the part GL's swaps took.
 func BenchmarkPresent(b *testing.B) {
 	for _, shape := range []struct {
 		name string
@@ -288,6 +291,52 @@ func BenchmarkPresent(b *testing.B) {
 						b.ReportMetric(float64(swapWait)/float64(b.N), "swap-ns/op")
 					}
 				})
+			}
+		}
+	}
+}
+
+// BenchmarkZoom times the first frame of 240x66 cells at a size: one not drawn before, whose
+// glyphs are drawn for it, and one come back to, by each presenter. The frame is of 90 letters,
+// or of every glyph of Hack's four faces, the most a zoom can ask for.
+func BenchmarkZoom(b *testing.B) {
+	const cols, rows = 240, 66
+	font := atlas.HackFamily()
+	every := gameFrames(cols*rows, 0)[0]
+	i := 0
+	for style, f := range []*glyph.Font{font, font.Bold, font.Italic, font.BoldItalic} {
+		for _, r := range f.Runes() {
+			every[i].Rune, every[i].Attrs = r, terminal.Attr(style&1)*terminal.AttrBold|terminal.Attr(style>>1)*terminal.AttrItalic
+			i++
+		}
+	}
+	for _, height := range []float64{12, 18, 24} {
+		for _, load := range []struct {
+			name  string
+			frame []terminal.Cell
+		}{{"letters", gameFrames(cols*rows, 0)[0]}, {"every", every}} {
+			for _, again := range []bool{false, true} {
+				for _, with := range presenters {
+					b.Run(fmt.Sprintf("line=%v/%s/again=%v/presenter=%s", height, load.name, again, with), func(b *testing.B) {
+						runtime.LockOSThread()
+						defer runtime.UnlockOSThread()
+						w, finish := benchWindow(b, Config{Title: "bench", Font: font, Cols: cols, Rows: rows, Cell: height}, with)
+						defer w.release()
+						w.Flush(load.frame, cols, rows)
+						w.present()
+						for b.Loop() {
+							b.StopTimer()
+							if w.setCell(96); !again {
+								w.sizes = glyph.NewTextures(font)
+							}
+							b.StartTimer()
+							w.setCell(height)
+							w.recell()
+							w.present()
+							finish()
+						}
+					})
+				}
 			}
 		}
 	}

@@ -23,27 +23,26 @@ Each host that draws was run without its real hardware:
   it, on Windows (where it opens at the release) and macOS (with Cmd+C).
 - The window on X11: Xvfb with Mesa's software GL, through GLES 2 and through
   desktop OpenGL (glvnd's `libOpenGL.so.0`, a Steam Linux Runtime 4 tree), under
-  openbox: `Maximized`, `Fullscreen`, `Scale` 2 and a zoom across the strikes;
+  openbox: `Maximized`, `Fullscreen`, `Scale` 2 and a zoom;
   the server's copy under openbox and over `ssh -X` on one machine; its tests, by
   GL too, on FreeBSD 15.1 in qemu; and on a desktop, a GeForce GTX 1060 by
   NVIDIA's driver under GNOME's XWayland at 1920x1080, through its GLES 2 and
-  its desktop OpenGL: the tests that draw, vif zoomed across the strikes, and
-  alterm's styles and cursors. Not run: a GPU Mesa drives, an X server with no
+  its desktop OpenGL: the tests that draw, vif zoomed, and alterm's styles and
+  cursors, before the font was outlines. Not run: a GPU Mesa drives, an X server with no
   compositor, a 4K display, FreeBSD on a desktop, `ssh -X` over a real link, a
   server of the other byte order, a visual with red in the low byte; `SetCell` and a
   server that goes away on a GPU, and `SetFullscreen` under a manager but openbox.
-- The Android view: its tests, and a Go drawer over its texture. A strike swap
-  under a drawer's own thread, and the styles and a `Take`'s slots as a Java one paints
-  them, need an app on a device.
+- The Android view: its tests, and a Go drawer over its texture. A pinch, each step
+  of which is a size of its own, under a drawer's own thread, what it costs there, and the
+  styles and a `Take`'s slots as a Java one paints them, need an app on a device.
 - The page run by its own script (`program`, `web/frame.js`): under Node against a
   canvas that records its calls, and in headless Chromium by WebGL and in 2D. Not run:
   another browser.
 
 Closes with one run of `cmd/example-tui`'s page in Safari and on a phone, its
 `extra.js` menu and copy tried on Windows and macOS, and of a program in the
-window on a desktop whose GPU Mesa drives and on FreeBSD, zoomed across the
-strikes, and over `ssh -X` from a machine with no GPU; what a run finds becomes
-its own item.
+window on a desktop whose GPU Mesa drives and on FreeBSD, zoomed, and over `ssh -X`
+from a machine with no GPU; what a run finds becomes its own item.
 
 ## liblxt has no key names, and Rust's paste is lossy
 
@@ -127,8 +126,7 @@ loop. Not run: Windows 10, arm64, a DPI change between monitors, an input
 method, dead keys and left Ctrl+Alt as Windows delivers them, a touch screen, a
 high-refresh display, `SetCell`, `SetFullscreen` and a `Backdrop` as the window
 opens but under Wine. Closes with `go test -v ./...` in `window\` and a program
-zoomed across the strikes on Windows 10 and 11, amd64 and arm64; what a run finds
-becomes its own item.
+zoomed on Windows 10 and 11, amd64 and arm64; what a run finds becomes its own item.
 
 ## The Windows window's copy is not measured on Windows
 
@@ -270,17 +268,15 @@ keeps such a link full at no cost in latency.
 - Priority: P2
 - Affected files: `atlas/`, `tool/font-atlas/font-atlas.py`, `glyph/atlas.go`
 
-`hack.bin` holds 3,468 runes, 271 KB. Of Unicode 17's that a cell draws 26,651 of one
-column are missing, which come to 2.0 MB at the three strikes, and 126,725 of two, 16.0
-MB, 13.0 of it Han. GNU Unifont, under the SIL OFL 1.1, has 23,150 and 44,870 of them,
-1.8 and 5.6 MB. Each shows ▯, but where a face of `Font.Fallback` has it.
+`hack.bin` holds 3,468 runes, 266 KB, some 78 bytes each. Of Unicode 17's that a cell draws
+26,651 of one column are missing and 126,725 of two, most of them Han, whose outlines take
+several times that. Each shows ▯, but where a face of `Font.Fallback` has it.
 
 Closes with a file and a function of its own for each chunk, the scripts of one column,
-kana and Hangul, Han and emoji, so that a binary carries those it calls and a program may
-call all; a wide chunk's strikes twice as wide as Hack's, 24x24 the largest, which a font
-file takes; and a chunk as a `Face`, whose `Cover` is the strike of the size asked for, a
-set bit 255. In a `Fallback` it then takes a texture's slots as frames bring its runes, where
-45,000 pairs whole are 26 MB at the largest strike.
+kana and Hangul, Han and emoji, from a face whose license lets it be embedded, so that a
+binary carries those it calls and a program may call all; and a chunk as a `Face`, whose
+`Cover` draws its outlines two columns wide. In a `Fallback` it then takes a texture's slots as
+frames bring its runes.
 
 ## Nerd Fonts icon sets
 
@@ -288,11 +284,21 @@ set bit 255. In a `Fallback` it then takes a texture's slots as frames bring its
 - Affected files: `tool/font-atlas/font-atlas.py`, `atlas/`
 
 The face is Hack's own glyphs, its seven Powerline ones among them; no Nerd Fonts
-icon set is baked. Two things stand in the way: each set comes under a license
-of its own, which the owner has not reviewed; and the icons read poorly as one-bit
-glyphs in a 12x24 cell, and worse below. Its thousands of glyphs do not: a chunk that
-is a `Face` (above) takes slots as frames bring them. Closes with the review, then one
-set baked as a font file of its own and judged from `dump`.
+icon set is baked. Each set comes under a license of its own, which the owner has not
+reviewed. Closes with the review, then one set baked as a font file of its own and judged by
+eye at the sizes a zoom comes to.
+
+## A program's own face from a font file
+
+- Priority: P3
+- Affected files: `glyph/atlas.go`, `glyph/outline.go`, `tool/font-atlas/font-atlas.py`
+
+`Font` is what the tool baked: a font file a program names can only be a `Face` of its
+`Fallback`, which hands over masks, each its own drawing. As the window's first face its strokes
+would lie between pixels and its box lines not meet. Closes with a `Font` made at run time from
+outlines the program hands over: a rune's contours, its bold and italics, and the heights and
+box lines the tool measures, the tool's own glyphs drawn by Hack's where the file has none; and
+with cubic curves made quadratic, for a file that holds those.
 
 ## No guard on macOS
 
@@ -508,7 +514,7 @@ pixels Mesa hands the window as 16-bit ones. Closes with the config whose
 - Priority: P3
 - Affected files: `window/gl.go` (`drawer.show`)
 
-`SetCell` from the font's smallest strike to its largest cell has the last frame
+`SetCell` from the font's smallest cell to its largest has the last frame
 drawn eight times as wide until the program draws the new grid: 30,720 pixels in a
 4K window, past the 16,384 many a GPU's viewport ends at, so a quarter of the window
 shows no cell for that frame. The raster is handed no cells that lie outside the window

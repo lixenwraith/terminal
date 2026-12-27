@@ -172,7 +172,7 @@ func TestTheKeyboardHidesTheRowsUnderItAndTheStrip(t *testing.T) {
 // TestAPinchZoomsTheCellWithinBounds: a pinch scales the cell in the range's
 // steps, and the grid the same pixels hold follows, posted as a resize where the
 // view's first grid was not; it stops at Most, and short of Least at the font's
-// smallest strike, which a 420 dpi phone reaches at 5 dp.
+// smallest cell, which a 420 dpi phone reaches at 5 dp.
 func TestAPinchZoomsTheCellWithinBounds(t *testing.T) {
 	v := testView(false, 2.625)
 	v.Resize(1008, 2244)
@@ -189,59 +189,72 @@ func TestAPinchZoomsTheCellWithinBounds(t *testing.T) {
 		t.Fatalf("zoomed in past the bound to %g dp", v.Cell())
 	}
 	v.Zoom(0.01)
-	small := atlas.Hack().Strikes()[0]
-	if v.Cell() != 5 || v.strike != small || v.cellW < small.Width || v.cellH < small.Height {
-		t.Fatalf("zoomed out to %g dp, a %dx%d cell, where the smallest strike is %dx%d",
-			v.Cell(), v.cellW, v.cellH, small.Width, small.Height)
+	if v.Cell() != 5 || v.size.Width != 7 || v.size.Height != 14 || v.Aspect() != 0.5 {
+		t.Fatalf("zoomed out to %g dp, a %dx%d cell, want 5 and 7x14, the smallest being 6x12", v.Cell(), v.size.Width, v.size.Height)
 	}
 }
 
-// TestAZoomAcrossAStrikeHandsTheDrawerItsTextureWithTheZoomedGrid: frames stay
-// encoded for the texture the drawer holds until the program drew the zoomed grid;
-// AtlasChanged then hands the new strike's over, once, and the next take is that
-// grid's every cell as its drawer reads them, the raster's pixels too, so the grid
-// is repainted once. A zoom within a strike hands nothing.
-func TestAZoomAcrossAStrikeHandsTheDrawerItsTextureWithTheZoomedGrid(t *testing.T) {
-	strikes := atlas.Hack().Strikes()
-	small, face := strikes[0], strikes[len(strikes)-1]
+// TestAZoomHandsTheDrawerItsTextureWithTheZoomedGrid: frames stay encoded for the texture
+// the drawer holds until the program drew the zoomed grid; AtlasChanged then hands the new
+// size's over, once, and the next take is that grid's every cell as its drawer reads them,
+// the raster's pixels too, so the grid is repainted once. A zoom that leaves the cell as many
+// pixels hands nothing, and one back to a size drawn before has no glyph to bring.
+func TestAZoomHandsTheDrawerItsTextureWithTheZoomedGrid(t *testing.T) {
+	const small, large = 12, 24
 	cells := make([]terminal.Cell, 4*2)
 	for i := range cells {
-		cells[i].Rune = rune('▖' + i) // quadrants: a glyph before them is blank in one strike alone
-	}
-	if a, b := glyph.NewTexture(small), glyph.NewTexture(face); a.Slot('▖', 0) == b.Slot('▖', 0) {
-		t.Fatal("the strikes name the cells' glyphs by the same slots, which tells no frame of one from the other's")
+		cells[i] = terminal.Cell{Rune: rune('a' + i), Fg: color.RGB{R: 0xff}}
 	}
 	for _, raster := range []bool{false, true} {
-		v := testView(raster, 1) // 12 dp is the smallest strike's 12 pixels
-		v.Resize(4*small.Width, 2*small.Height)
-		// whole is every cell of a grid as the drawer holding a's texture reads them
-		whole := func(a *glyph.Atlas, cols, rows int) []byte {
+		v, d := testView(raster, 1), &phone{t: t} // 12 dp is the smallest cell's 12 pixels
+		v.Resize(4*small/2, 2*small)
+		d.hold(v.Atlas())
+		// taken is how many slots a take brings, whose cells are to be the grid's at a height
+		taken := func(what string, height, cols, rows int) (slots int) {
+			t.Helper()
+			frame, got := v.Take(), []byte(nil)
 			if raster {
-				return glyph.NewRaster(a).Frame(nil, cells[:cols*rows], cols, rows, nil)
+				got = frame[8:]
+			} else {
+				_, slots = d.take(frame)
+				got = d.pixels()
 			}
-			return glyph.NewTexture(a).Frame(nil, cells[:cols*rows], cols, rows, nil)
+			want := glyph.NewRaster(atlas.Hack().Strike(height))
+			if want.Flush(cells[:cols*rows], cols, rows); d.h != height || !bytes.Equal(got, want.Pix()) || v.Take() != nil {
+				t.Fatalf("raster %v: %s, a take is not the grid's every cell %d pixels high, once, but of %d", raster, what, height, d.h)
+			}
+			return slots
 		}
-		holds := func(a *glyph.Atlas) bool { return bytes.Equal(v.Atlas(), glyph.NewTexture(a).Bytes()) }
-
 		v.Flush(cells, 4, 2)
-		if got := v.Take(); !bytes.Equal(got, whole(small, 4, 2)) || !holds(small) || v.AtlasChanged() != nil {
-			t.Fatalf("raster %v: a view of %d px cells does not open on that strike", raster, small.Height)
+		if v.AtlasChanged() != nil || taken("opened", small, 4, 2) != 8 && !raster {
+			t.Fatalf("raster %v: a view of %d px cells does not open on that size, its glyphs brought", raster, small)
 		}
-		v.Zoom(2) // the pixels now hold 2x1 cells of the face's strike
-		v.Sync()
-		v.Flush(cells, 4, 2)
-		if v.AtlasChanged() != nil || !bytes.Equal(v.Take(), whole(small, 4, 2)) || !holds(small) {
-			t.Fatalf("raster %v: the new strike was handed over before the program drew the zoomed grid", raster)
-		}
-		v.Flush(cells, 2, 1)
-		if got := v.AtlasChanged(); !holds(face) || !bytes.Equal(got, v.Atlas()) || v.AtlasChanged() != nil {
-			t.Fatalf("raster %v: a zoom to %d px cells did not hand over that strike once", raster, face.Height)
-		}
-		if got := v.Take(); !bytes.Equal(got, whole(face, 2, 1)) || v.Take() != nil {
-			t.Fatalf("raster %v: the take after the hand-over is not the zoomed grid's every cell in the new strike, once", raster)
-		}
-		if v.Zoom(1.25); v.AtlasChanged() != nil || v.Take() != nil {
-			t.Fatalf("raster %v: a zoom within the %d px strike changed the drawer's texture", raster, face.Height)
+		for _, again := range []bool{false, true} {
+			v.Zoom(2) // the pixels now hold 2x1 cells twice as large
+			v.Sync()
+			v.Flush(cells, 4, 2)
+			if v.AtlasChanged() != nil {
+				t.Fatalf("raster %v: the new size was handed over before the program drew the zoomed grid", raster)
+			}
+			taken("the grid a zoom left", small, 4, 2)
+			v.Flush(cells, 2, 1)
+			got := v.AtlasChanged()
+			if got == nil || !bytes.Equal(got, v.Atlas()) || v.AtlasChanged() != nil {
+				t.Fatalf("raster %v: a zoom to %d px cells did not hand over that size once", raster, large)
+			}
+			d.hold(got)
+			if n := taken("zoomed", large, 2, 1); !raster && n != map[bool]int{false: 2, true: 0}[again] {
+				t.Fatalf("a zoom to %d px cells, there before %v, brings %d slots", large, again, n)
+			}
+			if v.Zoom(1.01); v.AtlasChanged() != nil || v.Take() != nil {
+				t.Fatalf("raster %v: a zoom that left %d px cells changed the drawer's texture", raster, large)
+			}
+			v.Zoom(0.5)
+			v.Flush(cells, 4, 2)
+			d.hold(v.AtlasChanged())
+			if n := taken("zoomed back", small, 4, 2); n != 0 {
+				t.Fatalf("a zoom back brings %d slots", n)
+			}
 		}
 	}
 }
@@ -253,7 +266,7 @@ func TestAViewShowsTheCursorAsItsDrawerReadsFrames(t *testing.T) {
 	cells := slices.Repeat([]terminal.Cell{{Rune: 'x', Fg: color.RGB{R: 0xff}}}, 4*2)
 	for _, raster := range []bool{false, true} {
 		v := testView(raster, 1)
-		r := glyph.NewRaster(atlas.Hack().Strikes()[0])
+		r := glyph.NewRaster(atlas.Hack().Strike(12))
 		v.Resize(4*6, 2*12)
 		v.Flush(cells, 4, 2)
 		v.Take()
@@ -453,7 +466,7 @@ func (p *player) step() {
 	p.v.FlushExtras(p.cells, p.plane, p.cols, p.rows)
 }
 
-// picture is the frame flushed last as the raster of a strike draws it
+// picture is the frame flushed last as a raster draws it
 func (p *player) picture(a *glyph.Atlas) []byte {
 	r := glyph.NewRaster(a)
 	for n, runes := range p.names {
@@ -490,10 +503,6 @@ func (turned) Cover(mask []byte, runes []rune, width, height, baseline int) bool
 // raster's pixels, as a view of those hands them: wide runes, clusters in a column and in a
 // pair, in each style. One that made no slot ends with its records and the underlines' colors.
 func TestATakeBringsTheSlotsItsCellsName(t *testing.T) {
-	strikes := map[int]*glyph.Atlas{}
-	for _, a := range atlas.HackFamily().Strikes() {
-		strikes[a.Height] = a
-	}
 	for _, raster := range []bool{false, true} {
 		v, d, p := inkedView(t, raster)
 		taken, bare, crossed := 0, 0, 0
@@ -530,14 +539,14 @@ func TestATakeBringsTheSlotsItsCellsName(t *testing.T) {
 				if slots == 0 {
 					bare++
 				}
-				if !bytes.Equal(got, p.picture(strikes[d.h])) {
-					t.Fatalf("raster %v, step %d: a frame of %dx%d cells of the strike %d high, %d slots brought, is not the raster's",
+				if !bytes.Equal(got, p.picture(atlas.HackFamily().Strike(d.h))) {
+					t.Fatalf("raster %v, step %d: a frame of %dx%d cells %d pixels high, %d slots brought, is not the raster's",
 						raster, step, p.cols, p.rows, d.h, slots)
 				}
 			}
 		}
 		if taken < 200 || bare < 20 || crossed < 20 {
-			t.Errorf("%d frames taken, %d with no slot, over %d strikes: too few to have tried it", taken, bare, crossed)
+			t.Errorf("%d frames taken, %d with no slot, over %d sizes: too few to have tried it", taken, bare, crossed)
 		}
 	}
 }
@@ -582,10 +591,8 @@ func TestThreadsOfItsOwnLeaveADrawerTheLastFrame(t *testing.T) {
 		p.step() // the grid the player left
 		for draw() {
 		}
-		for _, a := range atlas.HackFamily().Strikes() {
-			if a.Height == d.h && !bytes.Equal(d.pixels(), p.picture(a)) {
-				t.Fatalf("round %d: the drawer's %dx%d cells of the strike %d high are not the last frame", round, d.cols, d.rows, d.h)
-			}
+		if !bytes.Equal(d.pixels(), p.picture(atlas.HackFamily().Strike(d.h))) {
+			t.Fatalf("round %d: the drawer's %dx%d cells %d pixels high are not the last frame", round, d.cols, d.rows, d.h)
 		}
 	}
 }
@@ -606,7 +613,7 @@ func TestPastItsMostAViewsDrawerShowsEachCellsOwnGlyph(t *testing.T) {
 		}
 		_, slots := d.take(v.Take())
 		if brought += slots; step%3 == 0 && (d.h != face.Height || !bytes.Equal(d.pixels(), p.picture(face))) {
-			t.Fatalf("step %d: a frame of the strike %d high that brought %d slots is not the raster's", step, d.h, slots)
+			t.Fatalf("step %d: a frame of cells %d pixels high that brought %d slots is not the raster's", step, d.h, slots)
 		}
 		for range 2 * len(p.cells) {
 			p.change(p.rng.IntN(len(p.cells)))

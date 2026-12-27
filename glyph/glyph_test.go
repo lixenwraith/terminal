@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"math/rand/v2"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -14,97 +15,113 @@ import (
 	"github.com/lixenwraith/terminal"
 )
 
-// strike is a cell size and its glyphs, each as rows of . and #
-type strike struct {
+// art is glyphs as rows of . and #, each a pixel of a cell w by h
+type art struct {
 	w, h   int
 	glyphs map[rune][]string
 }
 
-// pack writes a font file of strikes, smallest first, that hold the same runes
-func pack(name string, strikes ...strike) []byte {
+// unit is a pixel of an art's in the units of the font it is packed as
+const unit = 100
+
+// pack writes a font file of an art, whose own size that is: each row's runs of # are a box each,
+// so a cell of the size has the art's pixels and no other
+func pack(name string, a art) []byte {
 	le := binary.LittleEndian
-	runes := slices.Sorted(maps.Keys(strikes[0].glyphs))
-	b := le.AppendUint16(le.AppendUint16([]byte(magic), uint16(len(strikes))), uint16(len(name)))
-	b = append(le.AppendUint32(b, uint32(len(runes))), name...)
-	b = append(b, 0, 0, 0)[:(len(b)+3)&^3]
+	words := func(b []byte, words ...int) []byte {
+		for _, w := range words {
+			b = le.AppendUint16(b, uint16(w))
+		}
+		return b
+	}
+	on := baseline(a.h)
+	b := words([]byte(magic), len(name), a.h, a.h, a.w*unit, (on-a.h)*unit, (on-a.h)*unit, unit, on*unit, on*unit, on*unit)
+	b = le.AppendUint32(words(b, make([]int, 12)...), uint32(len(a.glyphs)))
+	b = append(append(b, name...), 0, 0, 0)[:header+(len(name)+3)&^3]
+	runes := slices.Sorted(maps.Keys(a.glyphs))
 	for _, r := range runes {
 		b = le.AppendUint32(b, uint32(r))
 	}
-	for _, s := range strikes {
-		b = le.AppendUint16(le.AppendUint16(b, uint16(s.w)), uint16(s.h))
-		for _, r := range runes {
-			for _, row := range s.glyphs[r] {
-				for at := 0; at < s.w; at += 8 {
-					var bits byte
-					for x, c := range row[at:min(at+8, s.w)] {
-						bits |= byte(c&1) << (7 - x) // '#' is odd and '.' even
-					}
-					b = append(b, bits)
+	var outlines []byte
+	for _, r := range runes {
+		b = le.AppendUint32(b, uint32(len(outlines)))
+		var contours [][]point
+		for y, row := range a.glyphs[r] {
+			top := int32(on-y) * unit
+			for x := 0; x < len(row); x++ {
+				from := x
+				for x < len(row) && row[x] == '#' {
+					x++
+				}
+				if left, right := int32(from)*unit, int32(x)*unit; left < right {
+					contours = append(contours, []point{{left, top, true}, {right, top, true}, {right, top - unit, true}, {left, top - unit, true}})
 				}
 			}
+		}
+		outlines = append(outlines, outline(contours...)...)
+	}
+	return append(b, outlines...)
+}
+
+// outline is contours as a font file has them
+func outline(contours ...[]point) []byte {
+	b, x, y := binary.AppendUvarint(nil, uint64(2*len(contours))), int32(0), int32(0)
+	signed := func(n int32) uint64 { return uint64(uint32(n<<1 ^ n>>31)) }
+	for _, c := range contours {
+		b = binary.AppendUvarint(b, uint64(len(c)))
+		for _, p := range c {
+			on := uint64(0)
+			if p.on {
+				on = 1
+			}
+			b = binary.AppendUvarint(binary.AppendUvarint(b, signed(p.x-x)<<1|on), signed(p.y-y))
+			x, y = p.x, p.y
 		}
 	}
 	return b
 }
 
-// unpack reads a font back as pack takes it
-func unpack(f *Font) []strike {
-	strikes := make([]strike, len(f.Strikes()))
-	for i, a := range f.Strikes() {
-		strikes[i] = strike{a.Width, a.Height, map[rune][]string{}}
-		for g, r := range f.Runes() {
-			rows := make([]string, a.Height)
-			for y := range rows {
-				row := fmt.Sprintf("%032b", a.bits(a.glyph(g), y))[:a.Width]
-				rows[y] = strings.NewReplacer("0", ".", "1", "#").Replace(row)
-			}
-			strikes[i].glyphs[r] = rows
-		}
+// levels is how much of each pixel of a cell w by h a font's own glyph of r covers, in shades
+func levels(f *Font, r rune, w, h int) []byte {
+	mask, i := make([]byte, w*h), 0
+	if at, ok := f.index(r); ok {
+		i = at
 	}
-	return strikes
+	new(pen).draw(mask, f.at(w, h), i, w)
+	return mask
 }
 
-// twoFile is a face of two strikes, the wider one's rows two bytes each; its dot is
-// blank in the smaller
-var twoFile = pack("two",
-	strike{4, 2, map[rune][]string{
-		'x': {"#..#", ".##."},
-		'"': {"##..", "...."},
-		'.': {"....", "...."},
-	}},
-	strike{9, 3, map[rune][]string{
-		'x': {"##......#", "....#....", "#.......#"},
-		'"': {"###...#..", "###......", "........."},
-		'.': {".........", ".........", "...#....."},
-	}})
+// two is a face whose dot is blank, in a cell of 4 by 2
+var two = art{4, 2, map[rune][]string{
+	'x': {"#..#", ".##."},
+	'"': {"##..", "...."},
+	'.': {"....", "...."},
+}}
 
-// family is a face of two strikes, U+FFFD among its runes, with a bold and an italic
-// that hold some of them, the italic in the larger strike alone; its glyphs are
-// noise, no two alike and none that a mirrored one would pass for
-func family(t testing.TB) *Font {
+// family is a face in a cell of 6 by 12, U+FFFD among its runes, with a bold and an italic
+// that hold some of them; its glyphs are noise, no two alike and none that a mirrored one would
+// pass for. It is the same less those of lacks.
+func family(t testing.TB, lacks ...rune) *Font {
 	rng := rand.New(rand.NewPCG(5, 6))
-	face := func(runes string, sizes ...[2]int) *Font {
-		var strikes []strike
-		for _, size := range sizes {
-			s := strike{size[0], size[1], map[rune][]string{}}
-			for _, r := range runes {
-				for range s.h {
-					row := []byte(strings.Repeat(".", s.w))
-					for x := range row {
-						if r != '.' && rng.IntN(3) == 0 {
-							row[x] = '#'
-						}
+	face := func(runes string) *Font {
+		a := art{6, 12, map[rune][]string{}}
+		for _, r := range runes {
+			for range a.h {
+				row := []byte(strings.Repeat(".", a.w))
+				for x := range row {
+					if r != '.' && rng.IntN(3) == 0 {
+						row[x] = '#'
 					}
-					s.glyphs[r] = append(s.glyphs[r], string(row))
+				}
+				if !slices.Contains(lacks, r) {
+					a.glyphs[r] = append(a.glyphs[r], string(row))
 				}
 			}
-			strikes = append(strikes, s)
 		}
-		return parse(t, pack("noise", strikes...))
+		return parse(t, pack("noise", a))
 	}
-	small, large := [2]int{6, 12}, [2]int{9, 18}
-	f := face("x\".y\ufffd", small, large)
-	f.Bold, f.Italic = face("xy", small, large), face("x\"", [2]int{7, 12}, large)
+	f := face("x\".y\ufffd")
+	f.Bold, f.Italic = face("xy"), face("x\"")
 	return f
 }
 
@@ -164,16 +181,15 @@ func parse(t testing.TB, file []byte) *Font {
 	return f
 }
 
-// TestARasterDrawsTheAtlasInTheCellsColors: a glyph's set bits take the cell's
-// foreground and the rest its background, a row wider than a byte running on into
-// the next; reverse swaps them and a palette index resolves to xterm's color; a
+// TestARasterDrawsTheAtlasInTheCellsColors: what a glyph covers takes the cell's
+// foreground and the rest its background; reverse swaps them and a palette index resolves to xterm's color; a
 // cell unchanged since the last frame is not drawn again, until a frame of another
 // shape, a Sync or a raster frame of every cell draws them all.
 func TestARasterDrawsTheAtlasInTheCellsColors(t *testing.T) {
-	f := parse(t, twoFile)
-	a := f.Strike(2)
-	if f.Len() != 3 || a.Width != 4 || a.Height != 2 || a.Aspect() != 2 || !a.Has('.') || a.Has('y') {
-		t.Fatalf("strike %dx%d of a font of %d glyphs", a.Width, a.Height, f.Len())
+	f := parse(t, pack("two", two))
+	a := f.at(4, 2)
+	if f.Len() != 3 || a.Width != 4 || a.Height != 2 || a.Aspect() != 2 || !f.Has('.') || f.Has('y') {
+		t.Fatalf("a %dx%d cell of a font of %d glyphs", a.Width, a.Height, f.Len())
 	}
 	r := NewRaster(a)
 	fg, bg := color.RGB{R: 255}, color.RGB{B: 255}
@@ -227,7 +243,7 @@ func TestARasterDrawsTheAtlasInTheCellsColors(t *testing.T) {
 		t.Fatalf("a raster frame of every cell starts % x and drew %v", out[:9], at(0, 0))
 	}
 
-	r = NewRaster(f.Strike(3))
+	r = NewRaster(parse(t, pack("", art{9, 3, map[rune][]string{'x': {"##......#", "....#....", "#.......#"}}})).at(9, 3))
 	r.Flush(frame, 1, 1)
 	if at(1, 0) != fg || at(7, 0) != bg || at(8, 0) != fg || at(4, 1) != fg || at(8, 1) != bg {
 		t.Fatalf("the 9 wide x drew %v %v %v / %v %v", at(1, 0), at(7, 0), at(8, 0), at(4, 1), at(8, 1))
@@ -237,7 +253,7 @@ func TestARasterDrawsTheAtlasInTheCellsColors(t *testing.T) {
 // TestABGRARasterLaysAPixelOutBlueFirst: once SetBGRA asked, a pixel's bytes are
 // its color's blue, green, red and alpha, the frame after it drawn whole
 func TestABGRARasterLaysAPixelOutBlueFirst(t *testing.T) {
-	r := NewRaster(parse(t, twoFile).Strike(2)) // x's top row is #..#
+	r := NewRaster(parse(t, pack("", two)).at(4, 2)) // x's top row is #..#
 	frame := []terminal.Cell{{Rune: 'x', Fg: color.RGB{R: 1, G: 2, B: 3}, Bg: color.RGB{R: 4, G: 5, B: 6}}}
 	r.Flush(frame, 1, 1)
 	r.SetBGRA(true)
@@ -247,95 +263,24 @@ func TestABGRARasterLaysAPixelOutBlueFirst(t *testing.T) {
 	}
 }
 
-// scaledFrame is a frame of the fixture's every glyph, one reversed, a blank and a
-// rune the font lacks, in colors no two channels of which blend alike
-func scaledFrame() ([]terminal.Cell, int, int) {
-	fg, bg := color.RGB{R: 200, G: 100}, color.RGB{G: 100, B: 200}
-	return []terminal.Cell{
-		{Rune: 'x', Fg: fg, Bg: bg}, {Rune: '"', Fg: fg, Bg: bg, Attrs: terminal.AttrReverse},
-		{Rune: '.', Fg: fg, Bg: bg}, {Rune: 'y', Fg: fg, Bg: bg},
-		{Rune: '"', Fg: fg, Bg: bg}, {Rune: 'x', Fg: color.RGB{R: 196}, Attrs: terminal.AttrFg256 | terminal.AttrBg256},
-	}, 3, 2
-}
-
-// TestAWholeMultipleOfTheStrikeIsItsPixelsAsBlocks: a cell a whole number of the
-// strike's each way is the strike's frame with each pixel a block of that many, as
-// nearest scaling gives it, whatever size the raster drew at before
-func TestAWholeMultipleOfTheStrikeIsItsPixelsAsBlocks(t *testing.T) {
-	cells, cols, rows := scaledFrame()
-	for _, a := range parse(t, twoFile).Strikes() {
-		own, scaled := NewRaster(a), NewRaster(a)
-		own.Flush(cells, cols, rows)
-		scaled.SetCell(a.Width+1, a.Height+2) // glyphs scaled for a size that is left
-		scaled.Flush(cells, cols, rows)
-		const kx, ky = 2, 3
-		scaled.SetCell(kx*a.Width, ky*a.Height)
-		if w, h := scaled.Bounds(); w != 0 || h != 0 {
-			t.Fatalf("a raster told another cell still holds a frame of %dx%d pixels", w, h)
-		}
-		scaled.Flush(cells, cols, rows)
-		w, h := own.Bounds()
-		if sw, sh := scaled.Bounds(); sw != kx*w || sh != ky*h {
-			t.Fatalf("the frame of %dx%d cells is %dx%d pixels, want %dx%d", kx*a.Width, ky*a.Height, sw, sh, kx*w, ky*h)
-		}
-		for y := range ky * h {
-			for x := range kx * w {
-				if got, want := scaled.pix[(y*kx*w+x)*4:][:4], own.pix[(y/ky*w+x/kx)*4:][:4]; !bytes.Equal(got, want) {
-					t.Fatalf("the %dx%d strike: pixel %d,%d is % x, want the strike's %d,%d, % x", a.Width, a.Height, x, y, got, x/kx, y/ky, want)
+// TestAMixIsTheTwoColorsByTheShare: each level mixed is the two colors by that share of the
+// shades, a half rounded up, in every channel, whichever is the larger and however many levels
+// are left out
+func TestAMixIsTheTwoColorsByTheShare(t *testing.T) {
+	r, rng := &Raster{}, rand.New(rand.NewPCG(21, 22))
+	for range 2000 {
+		channel := func() uint8 { return [...]uint8{0, 255, uint8(rng.Uint32()), uint8(rng.Uint32())}[rng.IntN(4)] }
+		r.fg, r.bg = color.RGB{R: channel(), G: channel(), B: channel()}, color.RGB{R: channel(), G: channel(), B: channel()}
+		for _, step := range []int{coarse, 1} {
+			r.blend(step)
+			for level := step; level < shades; level += step {
+				part := func(fg, bg uint8) uint8 {
+					return uint8((int(fg)*level + int(bg)*(shades-level) + shades/2) / shades)
+				}
+				if want := pixel(color.RGB{R: part(r.fg.R, r.bg.R), G: part(r.fg.G, r.bg.G), B: part(r.fg.B, r.bg.B)}); r.mix[level] != want {
+					t.Fatalf("%v over %v at %d of %d is %08x, want %08x", r.fg, r.bg, level, shades, r.mix[level], want)
 				}
 			}
-		}
-	}
-}
-
-// TestAScaledPixelTakesTheShareOfItTheGlyphCovers: at a cell half as large again
-// a pixel lies over one of the strike's or half over each of two, each way, and
-// mixes the cell's colors by the share of it the glyph's set pixels cover
-func TestAScaledPixelTakesTheShareOfItTheGlyphCovers(t *testing.T) {
-	r := NewRaster(parse(t, twoFile).Strike(2)) // x is #..# over .##.
-	r.SetCell(6, 3)
-	if w, h := r.Cell(); w != 6 || h != 3 {
-		t.Fatalf("a raster told a 6x3 cell draws one %dx%d", w, h)
-	}
-	white := color.RGB{R: 255, G: 255, B: 255}
-	r.Flush([]terminal.Cell{{Rune: 'x', Fg: white}}, 1, 1)
-	var got [18]byte
-	for i := range got {
-		got[i] = r.pix[4*i]
-	}
-	if want := [18]byte{255, 128, 0, 0, 128, 255, 128, 128, 128, 128, 128, 128, 0, 128, 255, 255, 128, 0}; got != want {
-		t.Errorf("x covers the 6x3 cell by %v, want %v", got, want)
-	}
-	r.Flush([]terminal.Cell{{Rune: 'x', Fg: color.RGB{R: 200, G: 100}, Bg: color.RGB{G: 100, B: 200}}}, 1, 1)
-	if got, want := r.pix[4:8], []byte{100, 100, 100, 255}; !bytes.Equal(got, want) {
-		t.Errorf("a pixel half covered is % x, want the colors half and half, % x", got, want)
-	}
-}
-
-// TestAScaledFrameDrawsTheCellsThatChangedAlone: after one cell changed, a raster
-// that scales paints that cell's pixels as a whole frame would and no other
-func TestAScaledFrameDrawsTheCellsThatChangedAlone(t *testing.T) {
-	cells, cols, rows := scaledFrame()
-	a := parse(t, twoFile).Strike(2)
-	r, whole := NewRaster(a), NewRaster(a)
-	r.SetCell(6, 3)
-	whole.SetCell(6, 3)
-	r.Flush(cells, cols, rows)
-	for i := range r.pix {
-		r.pix[i] ^= 0x55 // every pixel marked: only a cell drawn again loses the mark
-	}
-	const changed = 4 // the cell at column 1 of row 1
-	cells[changed].Rune = 'x'
-	r.Flush(cells, cols, rows)
-	whole.Flush(cells, cols, rows)
-	for i, b := range r.pix {
-		x, y := i/4%(cols*6), i/4/(cols*6)
-		want := whole.pix[i] ^ 0x55
-		if x/6 == changed%cols && y/3 == changed/cols {
-			want = whole.pix[i]
-		}
-		if b != want {
-			t.Fatalf("pixel %d,%d holds %#x in byte %d, want %#x", x, y, b, i%4, want)
 		}
 	}
 }
@@ -359,7 +304,7 @@ func TestACopyThatFollowsChangedIsThePicture(t *testing.T) {
 		}
 		return c
 	}
-	scrolls, r := 0, NewRaster(a)
+	scrolls := 0
 	for round := range 300 {
 		cols, rows, kinds := 1+rng.IntN(9), 1+rng.IntN(24), 1+rng.IntN(20)
 		row := func(cells []terminal.Cell) { // blank half the time where kinds are few, so that rows come alike
@@ -374,15 +319,13 @@ func TestACopyThatFollowsChangedIsThePicture(t *testing.T) {
 		for y := range rows {
 			row(cells[y*cols:][:cols])
 		}
-		r.SetCursor(terminal.Cursor{})
 		var cursor terminal.Cursor
 		var under [3]int // the cells it was drawn over, and as which of the three shapes
-		ref := NewRaster(a)
-		if r.SetCell(1+rng.IntN(5), 1+rng.IntN(5)); rng.IntN(3) == 0 {
-			r.SetCell(a.Width, a.Height) // no pixel mixed
+		size := f.at(1+rng.IntN(5), 1+rng.IntN(5))
+		if rng.IntN(3) == 0 {
+			size = a
 		}
-		ref.SetCell(r.Cell())
-		r.Sync()
+		r, ref := NewRaster(size), NewRaster(size)
 		r.Flush(cells, cols, rows)
 		picture := bytes.Clone(r.Pix())
 		if moved, drawn := r.Changed(); moved.By != 0 || !slices.Equal(drawn, []Rows{{0, rows}}) {
@@ -485,24 +428,24 @@ func TestACopyThatFollowsChangedIsThePicture(t *testing.T) {
 	for i := 0; i < len(apart); i += 2 * cols { // every other row changed, the most runs a frame has
 		apart[i].Fg.G++
 	}
-	r = NewRaster(a)
-	if r.Flush(first, cols, rows); cap(r.drawn) < rows/2 {
-		t.Errorf("a first frame leaves room for %d runs of the %d a later one may have", cap(r.drawn), rows/2)
+	r := NewRaster(a)
+	if r.Flush(first, cols, rows); cap(r.runs) < rows/2 {
+		t.Errorf("a first frame leaves room for %d runs of the %d a later one may have", cap(r.runs), rows/2)
 	}
 	cycle := func() {
 		for _, cells := range [][]terminal.Cell{apart, first, up} {
 			r.Flush(cells, cols, rows)
 		}
 	}
-	if cycle(); r.moved != (Scroll{Rows{0, rows - 1}, 1}) || !slices.Equal(r.drawn, []Rows{{rows - 1, rows}}) {
-		t.Errorf("a frame a row up moved %v and drew %v", r.moved, r.drawn)
+	if cycle(); r.moved != (Scroll{Rows{0, rows - 1}, 1}) || !slices.Equal(r.runs, []Rows{{rows - 1, rows}}) {
+		t.Errorf("a frame a row up moved %v and drew %v", r.moved, r.runs)
 	}
 	if n := testing.AllocsPerRun(20, cycle); n != 0 {
 		t.Errorf("frames of a shape drawn before allocate %v times", n)
 	}
 }
 
-// boxes is a font of one 12x24 strike of 300 glyphs, a box each: strokes, as a face's
+// boxes is a font of 300 glyphs in a cell of 12 by 24, a box each: strokes, as a face's
 // glyphs are, and no two alike
 func boxes(t testing.TB) *Font {
 	glyphs := map[rune][]string{}
@@ -516,14 +459,14 @@ func boxes(t testing.TB) *Font {
 		rows[foot] = rows[top]
 		glyphs[' '+r] = rows
 	}
-	return parse(t, pack("bench", strike{12, 24, glyphs}))
+	return parse(t, pack("bench", art{12, 24, glyphs}))
 }
 
-// BenchmarkRasterFlush draws a 120x40 frame of a 12x24 strike of 300 glyphs, at
-// the strike's own size and scaled to a cell half as large again, after one that
+// BenchmarkRasterFlush draws a 120x40 frame of a font of 300 glyphs, at its own size,
+// 12x24, whose pixels are covered whole, and at a cell half as large again, after one that
 // differs in none of its cells, in a seventh of them, in all, or by a row
 func BenchmarkRasterFlush(b *testing.B) {
-	a := boxes(b).Strike(24)
+	f := boxes(b)
 	const w, h = 120, 40
 	long := make([]terminal.Cell, w*(h+1)) // a row more than a frame
 	for i := range long {
@@ -543,10 +486,9 @@ func BenchmarkRasterFlush(b *testing.B) {
 		}{{"changed=0%", long[:w*h]}, {"changed=14%", other(7)}, {"changed=100%", other(1)}, {"scrolled=1", long[w:]}} {
 			b.Run(fmt.Sprintf("cell=%dx%d/%s", cell[0], cell[1], load.name), func(b *testing.B) {
 				frames := [2][]terminal.Cell{long[:w*h], load.next}
-				r := NewRaster(a)
-				r.SetCell(cell[0], cell[1])
+				r := NewRaster(f.at(cell[0], cell[1]))
 				r.Flush(frames[0], w, h)
-				r.Flush(frames[1], w, h) // both frames' glyphs are scaled before the clock runs
+				r.Flush(frames[1], w, h) // both frames' glyphs are drawn before the clock runs
 				b.ReportAllocs()
 				b.ResetTimer()
 				for i := range b.N {
@@ -617,11 +559,11 @@ func BenchmarkTexture(b *testing.B) {
 	}
 }
 
-// TestACellFramePaintedFromTheTextureIsTheRastersPixels: painting each record's
-// background, its slot in its foreground and the lines it asks for gives the raster's
-// pixels for the probe and for a live frame, the cursor over it in every shape, with faces
-// for what no strike holds and with none. A new texture holds the lines, a slot for each glyph
-// a face of the strike's size sets a bit of, and two for ▯ across a pair
+// TestACellFramePaintedFromTheTextureIsTheRastersPixels: each record's background, its slot in
+// its foreground and the lines it asks for give the raster's pixels for the probe and for a live
+// frame, the cursor over it in every shape, with faces and with none, at the art's size and at
+// others. A new texture holds the lines, ▯ and it across a pair, and one for each glyph that
+// shows once a frame brought them
 func TestACellFramePaintedFromTheTextureIsTheRastersPixels(t *testing.T) {
 	f, alone, faces := family(t), family(t), family(t)
 	alone.Bold, alone.Italic = nil, nil
@@ -629,14 +571,17 @@ func TestACellFramePaintedFromTheTextureIsTheRastersPixels(t *testing.T) {
 	faces.Fallback, faces.Bold.Fallback = []Face{shaded, &noise{has: whole}}, []Face{&noise{has: whole}}
 	for _, c := range []struct {
 		a     *Atlas
-		slots int
-	}{{alone.Strike(12), 7 + 4 + 2}, {f.Strike(12), 7 + 4 + 2 + 2}, {f.Strike(18), 7 + 4 + 2 + 2 + 2},
-		{faces.Strike(12), 7 + 4 + 2 + 2}, {faces.Strike(18), 7 + 4 + 2 + 2 + 2}} {
+		slots int // those the probe's glyphs take
+	}{{alone.Strike(12), 3}, {f.Strike(12), 3 + 2 + 2}, {f.Strike(17), 3 + 2 + 2}, {f.Strike(18), 3 + 2 + 2},
+		{faces.Strike(12), 3 + 2 + 2 + 2*2}, {faces.Strike(18), 3 + 2 + 2 + 2*2}} {
 		tex, size := NewTexture(c.a), c.a.Width*c.a.Height
-		if b := tex.Bytes(); int(word(b, 2)) != c.slots || len(b) != 12+c.slots*size {
-			t.Errorf("a texture of %d bytes holds %d slots of %d, want %d", len(b), word(b, 2), size, c.slots)
+		if b := tex.Bytes(); word(b, 2) != 7+3 || len(b) != 12+10*size || tex.Made() == nil {
+			t.Errorf("a new texture of %d bytes holds %d slots of %d, want 10", len(b), word(b, 2), size)
 		}
 		p := NewProbe(tex, 7)
+		if n := int(word(tex.Bytes(), 2)); n != 10+c.slots {
+			t.Errorf("%dx%d: a probe leaves %d slots, want %d", c.a.Width, c.a.Height, n, 10+c.slots)
+		}
 		d := newDrawer(t, tex)
 		if d.take(nil, p.Frame()); !bytes.Equal(d.pixels(), p.Pixels()) {
 			t.Fatalf("%dx%d: the probe painted from the texture differs from the raster", c.a.Width, c.a.Height)
@@ -685,44 +630,35 @@ func TestACellFramePaintedFromTheTextureIsTheRastersPixels(t *testing.T) {
 	}
 }
 
-// TestAFrameOfNoPairIsWhatItsStrikesSlotsMakeIt: with no pair in it and no face to ask, a
-// texture's frame is byte for byte a terminal.CellFrame whose ids are the slots a drawer that
-// knows no other counts: each glyph with a set bit in rune order, the regular's and then each
-// other face's, past the seven lines
-func TestAFrameOfNoPairIsWhatItsStrikesSlotsMakeIt(t *testing.T) {
+// TestAFrameNamesASlotForEachGlyphItBrings: a texture's frame is byte for byte a
+// terminal.CellFrame whose ids are the slots a drawer that knows no other counts: one for each
+// glyph with ink as the frames first name it, in the cells' order, behind the fixed ones; Made
+// has those a frame brought and no other
+func TestAFrameNamesASlotForEachGlyphItBrings(t *testing.T) {
 	rng := rand.New(rand.NewPCG(11, 12))
 	f := family(t)
 	for _, height := range []int{12, 18} {
-		slots, n := [4]map[rune]uint32{}, uint32(lineKinds)
-		for style, face := range []*Font{f, f.Bold, f.Italic, nil} {
-			if slots[style] = map[rune]uint32{}; face == nil {
-				continue
-			}
-			for _, s := range unpack(face) {
-				if s.h != height || s.w != f.Strike(height).Width {
-					continue
-				}
-				for _, r := range face.Runes() {
-					if slots[style][r] = 0xffffffff; strings.Contains(strings.Join(s.glyphs[r], ""), "#") {
-						slots[style][r] = n
-						n++
-					}
-				}
-			}
-		}
+		tex, slots := NewTexture(f.Strike(height)), map[string]uint32{"0\ufffd": lineKinds}
+		tex.Made()
+		n := uint32(lineKinds + 3)
 		id := func(r rune, attrs terminal.Attr) uint32 {
-			if slot, ok := slots[attrs&terminal.AttrBold|attrs&terminal.AttrItalic>>1][r]; ok {
-				return slot
+			style := attrs&terminal.AttrBold | attrs&terminal.AttrItalic>>1
+			if face := []*Font{f, f.Bold, f.Italic, nil}[style]; face == nil || !face.Has(r) {
+				style = 0
 			}
-			if slot, ok := slots[0][r]; ok {
-				return slot
-			}
-			if r == ' ' || r == '\u00a0' || r == '\u2800' {
+			switch {
+			case r == ' ' || r == '\u00a0' || r == '\u2800' || r == '.':
 				return 0xffffffff
+			case !f.Has(r):
+				r = '\ufffd' // the font has no ▯
 			}
-			return slots[0]['\ufffd'] // the font has no ▯
+			key := fmt.Sprint(style) + string(r)
+			if _, ok := slots[key]; !ok {
+				slots[key] = n
+				n++
+			}
+			return slots[key]
 		}
-		tex := NewTexture(f.Strike(height))
 		for step := range 500 {
 			cols, rows := 1+rng.IntN(12), 1+rng.IntN(6)
 			cells, was := make([]terminal.Cell, cols*rows), make([]terminal.Cell, cols*rows)
@@ -738,9 +674,13 @@ func TestAFrameOfNoPairIsWhatItsStrikesSlotsMakeIt(t *testing.T) {
 			if step%5 == 0 {
 				changed = nil
 			}
+			before := n
 			got, want := tex.Frame([]byte("ahead"), cells, cols, rows, changed), terminal.CellFrame([]byte("ahead"), cells, cols, rows, changed, id)
-			if !bytes.Equal(got, want) || tex.Made() != nil {
+			if !bytes.Equal(got, want) {
 				t.Fatalf("%d high, step %d: a frame of %dx%d cells is\n%x, want\n%x", height, step, cols, rows, got, want)
+			}
+			if made := tex.Made(); (made == nil) != (n == before) || made != nil && (word(made, 0) != n || word(made, 1) != before || word(made, 2) != n-before) {
+				t.Fatalf("%d high, step %d: a frame that brought slots %d to %d made % x", height, step, before, n, made[:min(len(made), 12)])
 			}
 		}
 	}
@@ -748,8 +688,8 @@ func TestAFrameOfNoPairIsWhatItsStrikesSlotsMakeIt(t *testing.T) {
 
 // TestAFaceIsAskedForAGlyphOnce: over a screen drawn a hundred times, whole and each time with
 // two clusters' names swapped, a raster and a texture ask a face once for a rune or a cluster, a
-// size and the faces of a style, one no face has once each; a zoom within the strike asks for
-// nothing, and one to another strike for each again. What a screen keeps is not asked for again
+// size and the faces of a style, one no face has once each; a size a zoom comes back to asks for
+// nothing, and another for each again. What a screen keeps is not asked for again
 // as so many others come and go that they are given up.
 func TestAFaceIsAskedForAGlyphOnce(t *testing.T) {
 	any := func(of ...string) *noise { return &noise{has: func(s string) bool { return slices.Contains(of, s) }} }
@@ -767,8 +707,9 @@ func TestAFaceIsAskedForAGlyphOnce(t *testing.T) {
 			cells = append(cells, terminal.Cell{Rune: r, Fg: color.RGB{G: 200}, Attrs: style})
 		}
 	}
-	for _, a := range f.Strikes() {
-		r, tex := NewRaster(a), NewTexture(a)
+	for _, a := range []*Atlas{f.Strike(12), f.Strike(18)} {
+		sizes := NewTextures(f)
+		r, tex := sizes.At(a).Raster(), NewTexture(a)
 		for what, draws := range map[string]interface{ SetCluster(rune, string) }{"raster": r, "texture": tex} {
 			for _, face := range []*noise{first, second, bold} {
 				clear(face.asked)
@@ -779,13 +720,15 @@ func TestAFaceIsAskedForAGlyphOnce(t *testing.T) {
 						runes = names[(n+i/2)%2]
 					}
 					draws.SetCluster(terminal.ClusterFirst+rune(n), runes)
+					sizes.SetCluster(terminal.ClusterFirst+rune(n), runes)
 				}
 				if what == "texture" {
 					tex.Frame(nil, cells, len(cells), 1, nil)
 					continue
 				}
-				if i%10 == 5 {
-					r.SetCell(a.Width+i%7, a.Height+i%3)
+				if i%10 == 5 { // away, and back
+					sizes.At(f.Strike(20+i%3)).Raster().Flush(cells, len(cells), 1)
+					r = sizes.At(a).Raster()
 				}
 				r.Sync()
 				r.Flush(cells, len(cells), 1)
@@ -799,6 +742,7 @@ func TestAFaceIsAskedForAGlyphOnce(t *testing.T) {
 				second: {"z" + one: 2, "q" + one: 2, "x\u0302" + one: 2},
 			}
 			for i, face := range []*noise{first, second, bold} {
+				maps.DeleteFunc(face.asked, func(s string, _ int) bool { return !strings.HasSuffix(s, one) && !strings.HasSuffix(s, two) })
 				if !maps.Equal(face.asked, want[face]) {
 					t.Errorf("%dx%d: a %s asked face %d for %v, want %v", a.Width, a.Height, what, i, face.asked, want[face])
 				}
@@ -832,7 +776,7 @@ func TestAFaceIsAskedForAGlyphOnce(t *testing.T) {
 // TestPastItsMostATextureGivesUpWhatNoCellHolds: over random frames that bring more glyphs than
 // its slots hold, changed, moved and their clusters named anew, each cell a texture's drawer
 // shows is the raster's, but ▯ where the frame that brought it asked for more by itself. A
-// raster held to as many draws every one, at any cell. Neither holds more than its most.
+// raster held to as many draws every one, at any size. Neither holds more than its most.
 func TestPastItsMostATextureGivesUpWhatNoCellHolds(t *testing.T) {
 	rng := rand.New(rand.NewPCG(14, 14))
 	f := family(t)
@@ -860,10 +804,12 @@ func TestPastItsMostATextureGivesUpWhatNoCellHolds(t *testing.T) {
 	short, boxes, full := 0, 0, 0
 	for round := range 60 {
 		cols, rows, most := 2+rng.IntN(12), 1+rng.IntN(7), 2+rng.IntN(60)
-		r, tex := NewRaster(a), NewTexture(a)
-		if r.most, tex.most = most, most; round%2 == 0 {
-			r.SetCell(1+rng.IntN(15), 1+rng.IntN(25))
+		size := a
+		if round%2 == 0 {
+			size = f.at(1+rng.IntN(15), 1+rng.IntN(25))
 		}
+		r, tex := NewRaster(size), NewTexture(a)
+		r.most, tex.most = most, most
 		cells, takes, d := make([]terminal.Cell, cols*rows), terminal.NewFrames(tex.Frame), newDrawer(t, tex)
 		over := make([]bool, cols*rows) // by cell, whether the frame that brought it asked for too many
 		for i := range cells {
@@ -902,7 +848,7 @@ func TestPastItsMostATextureGivesUpWhatNoCellHolds(t *testing.T) {
 			}
 			ample.Frame(nil, cells, cols, rows, nil)
 			for i, c := range cells {
-				if c.Rune == 'x' || c.Rune == 0 {
+				if c.Rune == 0 {
 					continue
 				}
 				box[0][i].Rune, box[1][i].Rune = 'q', 'q'
@@ -913,7 +859,7 @@ func TestPastItsMostATextureGivesUpWhatNoCellHolds(t *testing.T) {
 			takes.Flush(cells, cols, rows)
 			frame := takes.Take()
 			for _, i := range d.take(tex.Made(), frame) {
-				if over[i] = ample.held.len() > most; over[i] {
+				if over[i] = ample.held.len()+ample.drawn > most; over[i] {
 					short++
 				}
 			}
@@ -921,7 +867,7 @@ func TestPastItsMostATextureGivesUpWhatNoCellHolds(t *testing.T) {
 			fresh.Flush(cells, cols, rows)
 			bare[0].Flush(box[0], cols, rows)
 			bare[1].Flush(box[1], cols, rows)
-			where := fmt.Sprintf("round %d, step %d: %dx%d cells of %d glyphs, %d at most", round, step, cols, rows, ample.held.len(), most)
+			where := fmt.Sprintf("round %d, step %d: %dx%d cells of %d glyphs, %d at most", round, step, cols, rows, ample.held.len()+ample.drawn, most)
 			got, line := d.pixels(), 4*cols*a.Width
 			for i := range cells {
 				same := func(pix []byte) bool {
@@ -937,18 +883,21 @@ func TestPastItsMostATextureGivesUpWhatNoCellHolds(t *testing.T) {
 					continue
 				}
 				if boxes++; !over[i] || !same(bare[0].Pix()) && !same(bare[1].Pix()) {
-					t.Fatalf("%s: cell %d, %+v, is neither its glyph nor ▯ for want of room", where, i, cells[i])
+					t.Fatalf("%s: cell %d, %+v, is neither its glyph nor ▯ for want of room, %v: %+v %q", where, i, cells[i], over[i], cells[i-1], names)
 				}
 			}
-			for what, g := range map[string]*glyphs{"texture": &tex.glyphs, "raster": &r.glyphs} {
-				if n := g.held.len(); n > most || len(g.kept) > most*g.size() {
+			for what, g := range map[string]*glyphs{"texture": &tex.glyphs, "raster": r.glyphs} {
+				if n := g.held.len() + g.drawn; n > most || len(g.kept) > (g.fixed+most)*g.size() {
 					t.Fatalf("%s: the %s holds %d in %d bytes", where, what, n, len(g.kept))
 				} else if n == most {
 					full++
 				}
 			}
-			cw, ch := r.Cell()
-			if fresh.SetCell(cw, ch); cw != a.Width || ch != a.Height {
+			if size != a {
+				fresh = NewRaster(size)
+				for n, runes := range names {
+					fresh.SetCluster(n, runes)
+				}
 				fresh.Flush(cells, cols, rows)
 			}
 			if !bytes.Equal(r.Pix(), fresh.Pix()) {
@@ -961,47 +910,86 @@ func TestPastItsMostATextureGivesUpWhatNoCellHolds(t *testing.T) {
 	}
 }
 
-// TestWhatFacesDrewTakesMemoryAsItIsKept: a new raster and a new texture hold no byte of it,
-// then twice what their glyphs take at most, and 8 MiB however many frames bring others, a
-// raster as much again at a cell not its strike's size, where it draws as one new to the frame
-func TestWhatFacesDrewTakesMemoryAsItIsKept(t *testing.T) {
+// TestGlyphsTakeMemoryAsTheyAreKept: a new raster and a new texture hold the fixed slots alone,
+// then twice what their glyphs take at most, and 8 MiB however many frames bring others, where
+// a raster draws as one new to the frame
+func TestGlyphsTakeMemoryAsTheyAreKept(t *testing.T) {
 	f := boxes(t)
 	a := f.Strike(24)
-	if tex := NewTexture(a); tex.Most() != int(word(tex.Bytes(), 2)) {
-		t.Errorf("a texture with no face to ask has %d slots and is to have %d", word(tex.Bytes(), 2), tex.Most())
+	if n := a.Most(); n != 7+3+300 {
+		t.Errorf("a texture with no face to ask is to have %d slots, want one for each glyph and 10", n)
 	}
 	f.Fallback = []Face{&noise{has: func(string) bool { return true }}}
-	const cols, rows, frames = 25, 20, 75
+	const cols, rows, frames, size = 25, 20, 75, 12 * 24
 	r, tex, cells := NewRaster(a), NewTexture(a), make([]terminal.Cell, cols*rows)
-	r.SetCell(24, 48)
-	own, longest := int(word(tex.Bytes(), 2)), [3]int{}
+	longest := [2]int{}
 	for k := range frames {
 		for i := range cells {
 			cells[i] = terminal.Cell{Rune: 0xf0000 + rune(k*len(cells)+i), Fg: color.RGB{R: 200, G: uint8(i)}}
 		}
-		kept := [][]byte{r.kept, tex.kept, r.scaled}
-		if k == 0 && slices.ContainsFunc(kept, func(b []byte) bool { return cap(b) > 0 }) {
-			t.Error("a new raster or a new texture has room for a face's glyph")
+		if k == 0 && (cap(r.kept) > 64*size || cap(tex.kept) > 64*size) {
+			t.Error("a new raster or a new texture has room for more than 64 slots")
 		}
 		tex.Frame(nil, cells, cols, rows, nil)
 		r.Flush(cells, cols, rows)
-		for i, b := range [][]byte{r.kept, tex.kept, r.scaled} {
-			if longest[i] = max(longest[i], len(b)); cap(b) > min(2*longest[i], 8<<20) {
+		for i, b := range [][]byte{r.kept, tex.kept} {
+			if longest[i] = max(longest[i], len(b)); cap(b) > min(2*longest[i], 8<<20+10*size) {
 				t.Fatalf("frame %d: glyphs of %d bytes at most, of %d, have room for %d", k, longest[i], i, cap(b))
 			}
 		}
-		if slots := int(word(tex.Bytes(), 2)); slots > tex.Most() || slots < min(own+(k+1)*len(cells), tex.Most()) {
-			t.Fatalf("frame %d: a texture of %d slots, %d of them its strike's, is to have %d", k, slots, own, tex.Most())
+		if slots := int(word(tex.Bytes(), 2)); slots > a.Most() || slots < min(tex.fixed+(k+1)*len(cells), a.Most()-3) {
+			t.Fatalf("frame %d: a texture has %d slots and is to have %d", k, slots, a.Most())
 		}
-		fresh := NewRaster(a)
-		if fresh.SetCell(24, 48); k%10 == 9 || k == frames-1 {
+		if k%10 == 9 || k == frames-1 {
+			fresh := NewRaster(a)
 			if fresh.Flush(cells, cols, rows); !bytes.Equal(r.Pix(), fresh.Pix()) {
 				t.Fatalf("frame %d: a raster that kept glyphs of others draws another picture", k)
 			}
 		}
 	}
-	if most := 8 << 20 / (12 * 24); tex.Most() != own+most || len(tex.kept) != most*12*24 || len(r.kept) != most*12*24 {
-		t.Errorf("full, a texture of %d slots past its own %d keeps %d bytes and a raster %d, want %d slots", tex.Most(), own, len(tex.kept), len(r.kept), most)
+	if most := 8 << 20 / size; a.Most() != 10+most || len(tex.kept) != (tex.fixed+most)*size || len(r.kept) != len(tex.kept) {
+		t.Errorf("full, a texture that is to have %d slots keeps %d bytes and a raster %d, want %d glyphs", a.Most(), len(tex.kept), len(r.kept), most)
+	}
+}
+
+// TestASizeComeBackToHasItsGlyphs: the textures of a font are one for each size, made once, that
+// hold what was drawn at it and know every cluster named, whatever size was drawn at then; those
+// left take 8 MiB at most, the ones longest ago given up first
+func TestASizeComeBackToHasItsGlyphs(t *testing.T) {
+	f := family(t)
+	f.Fallback = []Face{&noise{has: func(string) bool { return true }}}
+	sizes, cells := NewTextures(f), []terminal.Cell{{Rune: 'x'}, {Rune: terminal.ClusterFirst}}
+	small := sizes.At(f.Strike(12))
+	sizes.SetCluster(terminal.ClusterFirst, "z\u0301")
+	small.Frame(nil, cells, 2, 1, nil)
+	drawn := len(small.inks)
+	large := sizes.At(f.Strike(24))
+	if large == small || large.Atlas().Height != 24 || large.names[terminal.ClusterFirst].two != "z\u0301" {
+		t.Error("another size has the texture of the one before, or knows no name")
+	}
+	if sizes.At(f.Strike(12)) != small || small.Made() != nil {
+		t.Error("a size come back to has a texture of its own, or slots its bytes have as made")
+	}
+	if small.Frame(nil, cells, 2, 1, nil); len(small.inks) != drawn || small.Made() != nil {
+		t.Error("a size come back to draws its glyphs again")
+	}
+	for h := range 60 { // each fills a megabyte or so
+		tex := sizes.At(f.Strike(30 + h))
+		screen := make([]terminal.Cell, 1<<20/tex.size())
+		for i := range screen {
+			screen[i].Rune = 0xf0000 + rune(i)
+		}
+		tex.Frame(nil, screen, len(screen), 1, nil)
+		others := 0
+		for _, t := range sizes.kept[1:] {
+			others += len(t.kept)
+		}
+		if others > keptMost || sizes.kept[0] != tex || h > 0 && sizes.kept[1].atlas.Height != 29+h {
+			t.Fatalf("after %d sizes, %d textures besides the last hold %d bytes", h, len(sizes.kept)-1, others)
+		}
+	}
+	if len(sizes.kept) < 6 || sizes.At(f.Strike(12)) == small {
+		t.Errorf("%d textures are kept, the one drawn first among them", len(sizes.kept))
 	}
 }
 
@@ -1023,12 +1011,11 @@ func TestAnUnderlineTakesItsOwnColor(t *testing.T) {
 		row[i] = terminal.Extra{Under: color.RGB{B: 255, R: 7}, Kind: terminal.UnderRGB}
 	}
 	row[2] = terminal.Extra{Under: color.RGB{R: 45, G: 99}, Kind: terminal.UnderIndex}
-	a := family(t).Strike(12)
-	for _, cell := range [][3]int{{a.Width, a.Height, 0}, {a.Width, a.Height, 1}, {2*a.Width + 1, 3*a.Height - 2, 0}} {
+	f := family(t)
+	for _, cell := range [][3]int{{6, 12, 0}, {6, 12, 1}, {13, 34, 0}} {
 		cw, ch := cell[0], cell[1]
 		pixels := func(cells []terminal.Cell, extras [][]terminal.Extra) *Raster {
-			r := NewRaster(a)
-			r.SetCell(cw, ch)
+			r := NewRaster(f.at(cw, ch))
 			r.SetBGRA(cell[2] == 1)
 			r.SetCursor(terminal.Cursor{X: n - 1, Visible: true, Shape: terminal.CursorUnderline})
 			r.FlushExtras(cells, extras, n, 1)
@@ -1101,7 +1088,6 @@ func TestAClusterIsDrawnWholeWhereAFaceHasItElseItsBase(t *testing.T) {
 		cells[0].Attrs, cells[1].Attrs = 0, 0
 		return cells
 	}
-	r, want := NewRaster(f.Strike(12)), NewRaster(f.Strike(12))
 	for _, c := range []struct {
 		runes      string
 		cells, was []terminal.Cell // what holds the cluster, and what it is drawn as
@@ -1111,10 +1097,9 @@ func TestAClusterIsDrawnWholeWhereAFaceHasItElseItsBase(t *testing.T) {
 		{"一\u0301", two(n), two('一')}, {"一\u0302", two(n), two('一')}, {"國\u0301", two(n), two('國')}, {"", two(n), alone('\ufffd')},
 		{"x\ufe0f", two(n), two('一')}, {"x\u0301", two(n), two('一')}, {"x\u0302", two(n), alone('x')},
 	} {
-		r.SetCluster(n, c.runes)
 		for _, size := range [][2]int{{6, 12}, {13, 25}} {
-			r.SetCell(size[0], size[1])
-			want.SetCell(size[0], size[1])
+			r, want := NewRaster(f.at(size[0], size[1])), NewRaster(f.at(size[0], size[1]))
+			r.SetCluster(n, c.runes)
 			r.Flush(c.cells, 2, 1)
 			if want.Flush(c.was, 2, 1); !bytes.Equal(r.Pix(), want.Pix()) {
 				t.Errorf("%q in %d columns at %v is not drawn as %+v", c.runes, 1+int(c.cells[0].Attrs/terminal.AttrWide), size, c.was)
@@ -1152,8 +1137,8 @@ func TestAPictureFollowsItsPlaneAndItsNames(t *testing.T) {
 		for i := range cells {
 			cells[i] = cell()
 		}
-		r := NewRaster(f.Strike(12))
-		r.SetCell(1+rng.IntN(9), 1+rng.IntN(9))
+		size := f.at(1+rng.IntN(9), 1+rng.IntN(9))
+		r := NewRaster(size)
 		var picture []byte
 		for step := range 25 {
 			if by := 1 + rng.IntN(rows-1); rng.IntN(3) == 0 { // the plane goes with its rows
@@ -1178,8 +1163,7 @@ func TestAPictureFollowsItsPlaneAndItsNames(t *testing.T) {
 			if rng.IntN(6) == 0 {
 				extras = nil
 			}
-			fresh := NewRaster(f.Strike(12))
-			fresh.SetCell(r.Cell())
+			fresh := NewRaster(size)
 			for n, runes := range names {
 				if fresh.SetCluster(n, runes); step == 0 {
 					r.SetCluster(n, runes)
@@ -1317,88 +1301,77 @@ func (d *drawer) pixels() []byte {
 }
 
 // TestAStyledCellIsDrawnInItsFace: a bold cell takes the bold's glyph and an italic
-// one the italic's, a rune that face lacks or a size it has not being drawn regular,
-// as both styles are where the font has no face of the two; dim and blink draw none
+// one the italic's, a rune that face lacks being drawn regular, as both styles are where the
+// font has no face of the two; dim and blink draw none
 func TestAStyledCellIsDrawnInItsFace(t *testing.T) {
 	f := family(t)
 	const bold, italic = terminal.AttrBold, terminal.AttrItalic
 	for _, c := range []struct {
-		height int
-		r      rune
-		attrs  terminal.Attr
-		face   *Font
+		r     rune
+		attrs terminal.Attr
+		face  *Font
 	}{
-		{12, 'x', 0, f}, {12, 'x', bold, f.Bold}, {12, '"', bold, f}, {12, 'x', italic, f}, {12, 'x', bold | italic, f},
-		{18, 'x', italic, f.Italic}, {18, 'y', italic, f}, {18, 'x', bold | terminal.AttrBlink, f.Bold},
+		{'x', 0, f}, {'x', bold, f.Bold}, {'"', bold, f}, {'x', italic, f.Italic}, {'x', bold | italic, f},
+		{'y', italic, f}, {'x', bold | terminal.AttrBlink, f.Bold},
 	} {
-		pixels := func(a *Atlas, attrs terminal.Attr) []byte {
-			r := NewRaster(a)
-			r.Flush([]terminal.Cell{{Rune: c.r, Fg: color.RGB{R: 255}, Attrs: attrs}}, 1, 1)
-			return r.Pix()
-		}
-		if !bytes.Equal(pixels(f.Strike(c.height), c.attrs), pixels(c.face.Strike(c.height), 0)) {
-			t.Errorf("%q under %#x at %d pixels is not drawn as it is in the face it asks for, or in the regular", c.r, c.attrs, c.height)
+		for _, height := range []int{12, 18} {
+			pixels := func(f *Font, attrs terminal.Attr) []byte {
+				r := NewRaster(f.Strike(height))
+				r.Flush([]terminal.Cell{{Rune: c.r, Fg: color.RGB{R: 255}, Attrs: attrs}}, 1, 1)
+				return r.Pix()
+			}
+			if !bytes.Equal(pixels(f, c.attrs), pixels(c.face, 0)) {
+				t.Errorf("%q under %#x at %d pixels is not drawn as it is in the face it asks for, or in the regular", c.r, c.attrs, height)
+			}
 		}
 	}
 }
 
-// TestAFaceDrawsARuneNoStrikeHoldsAsAStrikeWould: a font with y taken out of it and a
-// face that sets y's own pixels, a bold cell's from the bold, is the picture of the font
-// that holds it, at the strike's size and scaled, whatever the style, the cursor and the
-// byte order. No face is asked for a rune a strike holds.
-func TestAFaceDrawsARuneNoStrikeHoldsAsAStrikeWould(t *testing.T) {
-	whole, less := family(t), family(t)
-	lacks := func(f, held *Font) *Font { // f without y, and with a face that draws it as held does
-		strikes := unpack(f)
-		for _, s := range strikes {
-			delete(s.glyphs, 'y')
-		}
-		f = parse(t, pack(f.Name, strikes...))
+// TestAFaceDrawsARuneTheFontLacksAsTheFontWould: a font with y taken out of it and a
+// face that covers what y does, a bold cell's from the bold, is the picture of the font
+// that holds it, at any size, whatever the style, the cursor and the byte order. No face is
+// asked for a rune the font holds.
+func TestAFaceDrawsARuneTheFontLacksAsTheFontWould(t *testing.T) {
+	whole, less := family(t), family(t, 'y')
+	draws := func(f, held *Font) { // gives f a face that draws y as held does
 		f.Fallback = []Face{shaded, faceFunc(func(mask []byte, runes []rune, width, height, _ int) bool {
 			if !slices.Equal(runes, []rune{'y'}) {
 				if strings.ContainsRune("x\".\ufffd", runes[0]) {
-					t.Errorf("a face is asked for %q, which a strike holds", runes)
+					t.Errorf("a face is asked for %q, which the font holds", runes)
 				}
 				return false
 			}
-			glyphs := unpack(held)
-			i := slices.IndexFunc(glyphs, func(s strike) bool { return s.w == width && s.h == height })
-			for at, c := range strings.Join(glyphs[i].glyphs['y'], "") {
-				mask[at] = 0xff * byte(c&1)
+			for i, level := range levels(held, 'y', width, height) {
+				mask[i] = shares[level]
 			}
 			return true
 		})}
-		return f
 	}
-	bold, italic := lacks(less.Bold, whole.Bold), less.Italic
-	less = lacks(less, whole)
-	less.Bold, less.Italic = bold, italic
+	draws(less, whole)
+	draws(less.Bold, whole.Bold)
 	var cells []terminal.Cell
 	for i, r := range `xyy"y.yxy y` {
 		for _, style := range []terminal.Attr{0, terminal.AttrBold, terminal.AttrItalic, terminal.AttrBold | terminal.AttrItalic} {
 			cells = append(cells, terminal.Cell{Rune: r, Fg: color.RGB{R: uint8(i * 20)}, Bg: color.RGB{G: 90, B: 200}, Attrs: style})
 		}
 	}
-	for i, a := range whole.Strikes() {
-		held, asked := NewRaster(a), NewRaster(less.Strikes()[i])
-		for _, cell := range [][2]int{{a.Width, a.Height}, {3 * a.Width, 2 * a.Height}, {a.Width + 1, a.Height + 5}, {a.Width - 1, a.Height - 3}} {
-			for _, r := range []*Raster{held, asked} {
-				r.SetCell(cell[0], cell[1])
-				r.SetBGRA(cell[0] > a.Width)
-				r.SetCursor(terminal.Cursor{X: 5, Y: 1, Visible: true}) // over a y
-				r.Flush(cells, 11, 4)
-			}
-			if !bytes.Equal(asked.Pix(), held.Pix()) {
-				t.Errorf("the %dx%d strike at %dx%d: a face's y is not the picture a strike's is", a.Width, a.Height, cell[0], cell[1])
-			}
+	for _, size := range [][2]int{{6, 12}, {18, 24}, {7, 17}, {5, 9}} {
+		held, asked := NewRaster(whole.at(size[0], size[1])), NewRaster(less.at(size[0], size[1]))
+		for _, r := range []*Raster{held, asked} {
+			r.SetBGRA(size[0] > 6)
+			r.SetCursor(terminal.Cursor{X: 5, Y: 1, Visible: true}) // over a y
+			r.Flush(cells, 11, 4)
+		}
+		if !bytes.Equal(asked.Pix(), held.Pix()) {
+			t.Errorf("at %v a face's y is not the picture the font's is", size)
 		}
 	}
 }
 
 // TestAFacesPixelMixesTheColorsByItsShare: a pixel a face covers in part is the cell's two
-// colors by that part, next to a strike's glyph in the same two, and each half of a pair
-// has its own columns, at the strike's size and scaled. A rune no face draws is as with none,
-// and the next frame mixes no color it needs not.
+// colors by that part, next to the font's own glyph in the same two, and each half of a pair
+// has its own columns. A rune no face draws is as with none, and a glyph of whole pixels
+// mixes no color.
 func TestAFacesPixelMixesTheColorsByItsShare(t *testing.T) {
 	f := family(t)
 	bare := NewRaster(f.Strike(12))
@@ -1447,31 +1420,9 @@ func TestAFacesPixelMixesTheColorsByItsShare(t *testing.T) {
 			}
 		}
 	}
-	if r.exact {
-		t.Error("levels mixed for a face are not known to be")
-	}
-	if r.Flush(row("xx  xx    "), len(cells), 1); !r.exact {
-		t.Error("a frame of strikes' glyphs alone at their own size mixes every level")
-	}
-
-	// Scaled, a pixel is the mean of the shades it lies over: cut into w by h squares, each
-	// in a pixel of the glyph's cut into cw by ch
-	const cw, ch = 7, 17
-	r.SetCell(cw, ch)
-	r.Flush(row("z一"), 3, 1)
-	for i := range 3 * cw * ch {
-		x, y, left, wide := i%(3*cw), i/(3*cw), 0, w // the glyph's left cell and its columns
-		if x >= cw {
-			left, wide = cw, 2*w
-		}
-		sum := 0
-		for sq := range w * h {
-			gx, gy := ((x-left)*w+sq%w)/cw, (y*h+sq/w)/ch
-			sum += shade(gy*wide + gx)
-		}
-		if got, want := [3]byte(r.Pix()[4*i:]), mixed((sum+w*h/2)/(w*h)); got != want {
-			t.Fatalf("scaled, pixel %d,%d is %v, want %v", x, y, got, want)
-		}
+	fg.B = 3
+	if r.Flush(row("xx  xx    "), len(cells), 1); r.mixed != 0 {
+		t.Error("a frame of glyphs of whole pixels mixes the levels between")
 	}
 }
 
@@ -1483,7 +1434,6 @@ func TestAFacesGlyphOnceKeptIsDrawnWithNoAllocation(t *testing.T) {
 	f.Fallback = []Face{shaded}
 	frames := [2][]terminal.Cell{{{Rune: 'z'}, {Rune: 'z'}, {Rune: 'z'}}, {{Rune: 'z', Attrs: terminal.AttrBold}, {Rune: '一', Attrs: terminal.AttrWide}, {Attrs: terminal.AttrSpacer}}}
 	r, tex, plane, frame := NewRaster(f.Strike(12)), NewTexture(f.Strike(12)), [][]terminal.Extra{{{Kind: terminal.UnderRGB}}}, []byte(nil)
-	r.SetCell(8, 15)
 	r.SetCluster(terminal.ClusterFirst, "z\u0301")
 	tex.SetCluster(terminal.ClusterFirst, "z\u0301")
 	frames[0][1].Rune, frames[0][0].Attrs = terminal.ClusterFirst, terminal.AttrUnderline
@@ -1502,7 +1452,7 @@ func TestAFacesGlyphOnceKeptIsDrawnWithNoAllocation(t *testing.T) {
 }
 
 // TestARuneNoFaceHasIsARectangle: alone or first in a cluster, a rune no face has is the
-// strike's ▯, a wide one across both its cells, and U+FFFD in a font with no ▯; a space,
+// font's ▯, a wide one across both its cells, and U+FFFD in a font with no ▯; a space,
 // or braille of no dot, that the font lacks is blank, as all are in a font with neither. A
 // drawer of the texture's paints the same.
 func TestARuneNoFaceHasIsARectangle(t *testing.T) {
@@ -1517,7 +1467,7 @@ func TestARuneNoFaceHasIsARectangle(t *testing.T) {
 		"with U+FFFD alone": {map[rune][]string{'x': other, '\ufffd': box}, one, two},
 		"with neither":      {map[rune][]string{'x': other}, blank, blank},
 	} {
-		tex := NewTexture(parse(t, pack("", strike{4, 3, c.glyphs})).Strike(3))
+		tex := NewTexture(parse(t, pack("", art{4, 3, c.glyphs})).at(4, 3))
 		r, cells, paints := NewRaster(tex.Atlas()), terminal.NewFrames(tex.Frame), newDrawer(t, tex)
 		for _, d := range []struct {
 			what    string
@@ -1555,37 +1505,31 @@ func TestARuneNoFaceHasIsARectangle(t *testing.T) {
 			if got.String() != d.want {
 				t.Errorf("%s, %s: drawn %s, want %s", name, d.what, got.String(), d.want)
 			}
-			if paints.take(nil, cells.Take()); !bytes.Equal(paints.pixels(), r.Pix()) {
+			frame := cells.Take()
+			if paints.take(tex.Made(), frame); !bytes.Equal(paints.pixels(), r.Pix()) {
 				t.Errorf("%s, %s: painted from the texture it is another picture", name, d.what)
 			}
 		}
 	}
 }
 
-// TestAFaceIsToldTheLineTheStrikesLettersStandOn: the rows down to the foot of the
-// strike's H, or four fifths of the strike where it has none, and the strike's size,
-// whatever the raster's cell
-func TestAFaceIsToldTheLineTheStrikesLettersStandOn(t *testing.T) {
-	h := func(foot, height int) []string {
-		return append(slices.Repeat([]string{"#.#"}, foot), slices.Repeat([]string{"..."}, height-foot)...)
-	}
-	for _, c := range []struct {
-		letter         rune
-		foot, height   int
-		runes          string
-		width, on, all int // what the face is told
-	}{{'H', 7, 9, "z", 3, 7, 9}, {'H', 9, 9, "一", 6, 9, 9}, {'x', 7, 24, "z", 3, 19, 24}, {'x', 1, 16, "z", 3, 13, 16}, {'x', 1, 12, "z", 3, 10, 12}} {
-		f := parse(t, pack("", strike{3, c.height, map[rune][]string{c.letter: h(c.foot, c.height)}}))
+// TestAFaceIsToldTheLineTheFontsLettersStandOn: four fifths of the cell and a half down, and
+// the size of what it is to cover, a cell or a pair's two
+func TestAFaceIsToldTheLineTheFontsLettersStandOn(t *testing.T) {
+	f := family(t)
+	for _, c := range [][3]int{{1, 12, 10}, {2, 12, 10}, {1, 16, 13}, {2, 17, 14}, {1, 24, 19}} { // columns, a height and its line
 		var told []int
-		f.Fallback = []Face{faceFunc(func(mask []byte, runes []rune, width, height, baseline int) bool {
+		f.Fallback = []Face{faceFunc(func(mask []byte, _ []rune, width, height, baseline int) bool {
 			told = []int{len(mask), width, height, baseline}
-			return string(runes) == c.runes
+			return true
 		})}
-		cells := []terminal.Cell{{Rune: []rune(c.runes)[0], Attrs: terminal.AttrWide}, {Attrs: terminal.AttrSpacer}}
-		r := NewRaster(f.Strike(c.height))
-		r.SetCell(5, 40) // asked at the strike's size all the same
-		if r.Flush(cells[:c.width/3], c.width/3, 1); !slices.Equal(told, []int{c.width * c.all, c.width, c.all, c.on}) {
-			t.Errorf("%q in a strike %d high whose %c stands on %d: told %v", c.runes, c.height, c.letter, c.foot, told)
+		cells := []terminal.Cell{{Rune: '一', Attrs: terminal.AttrWide}, {Attrs: terminal.AttrSpacer}}
+		if c[0] == 1 {
+			cells = []terminal.Cell{{Rune: 'z'}}
+		}
+		width := c[0] * (c[1] / 2)
+		if NewRaster(f.Strike(c[1])).Flush(cells, c[0], 1); !slices.Equal(told, []int{width * c[1], width, c[1], c[2]}) {
+			t.Errorf("in %d columns %d high a face is told %v", c[0], c[1], told)
 		}
 	}
 }
@@ -1630,38 +1574,39 @@ func TestALineLiesInItsCellAndJoinsTheNext(t *testing.T) {
 	}
 }
 
-// broken is twoFile off its layout in each way Parse refuses
+// broken is a font file off its layout in each way Parse refuses
 func broken() map[string][]byte {
-	edit := func(file []byte, at int, b byte) []byte {
-		file = bytes.Clone(file)
-		file[at] = b
+	good := pack("two", two)
+	edit := func(at int, b ...byte) []byte {
+		file := bytes.Clone(good)
+		copy(file[at:], b)
 		return file
 	}
 	return map[string][]byte{
-		"another magic":                          edit(twoFile, 3, '2'),
-		"no strike":                              edit(twoFile[:28], 4, 0),
-		"its runes cut short":                    twoFile[:20],
-		"a strike fewer than it counts":          edit(twoFile, 4, 3),
-		"a byte short":                           twoFile[:len(twoFile)-1],
-		"a byte over":                            append(bytes.Clone(twoFile), 0),
-		"a name that is not UTF-8":               edit(twoFile, 12, 0xff),
-		"a set byte after the name":              edit(twoFile, 15, 1),
-		"a rune twice":                           edit(twoFile, 20, '"'),
-		"a rune past the last code point":        edit(twoFile, 26, 0x11),
-		"a strike no pixel wide":                 pack("", strike{0, 1, nil}),
-		"a strike 33 pixels wide":                pack("", strike{33, 1, nil}),
-		"a strike no pixel high":                 pack("", strike{1, 0, nil}),
-		"a strike no taller than the one before": pack("", strike{4, 2, nil}, strike{5, 2, nil}),
-		"a bit set past a row's width":           edit(twoFile, 32, 0xc1),
-		"a bit set past a two byte row's width":  edit(twoFile, 43, 0x40),
+		"another magic":                       edit(3, '1'),
+		"no header":                           good[:header-1],
+		"its runes cut short":                 good[:header+4+12+11],
+		"more glyphs than it holds":           edit(48, 0xff, 0xff, 0xff, 0xff),
+		"a name that is not UTF-8":            edit(header, 0xff),
+		"a set byte after the name":           edit(header+3, 1),
+		"a rune twice":                        edit(header+8, '"'),
+		"a rune past the last code point":     edit(header+14, 0x11),
+		"an outline past its end":             edit(header+4+12+8, 0xff, 0xff),
+		"no outline":                          good[:header+4+24],
+		"a smallest cell a pixel high":        edit(6, 1, 0),
+		"a size of its own under the least":   edit(8, 1, 0),
+		"a column no unit wide":               edit(10, 0, 0),
+		"a column too wide":                   edit(10, 0xff, 0xff),
+		"small letters of no height":          edit(16, 0, 0),
+		"capitals under small letters":        edit(18, 1, 0),
+		"a line of box drawing before itself": edit(24, 1, 0),
 	}
 }
 
-// TestAFileOffTheLayoutIsRefused: Parse takes a font file and nothing that
-// differs from one in its magic, its sizes, its name, the order of its runes, a
-// strike's size or order, or a bit past a row's width.
+// TestAFileOffTheLayoutIsRefused: Parse takes a font file and nothing that differs from one in
+// its magic, its measures, its name, the order of its runes or where its outlines lie
 func TestAFileOffTheLayoutIsRefused(t *testing.T) {
-	parse(t, twoFile)
+	parse(t, pack("two", two))
 	for what, file := range broken() {
 		if _, err := Parse(file); err == nil {
 			t.Errorf("a file with %s was taken", what)
@@ -1669,67 +1614,59 @@ func TestAFileOffTheLayoutIsRefused(t *testing.T) {
 	}
 }
 
-// FuzzParse: Parse returns whatever the bytes, and a file it takes is one pack
-// writes, read back without leaving it, each rune found at its place and none beside it
+// FuzzParse: Parse returns whatever the bytes, and of a file it takes each rune is found at its
+// place and none beside it, and each glyph is drawn in its cell or as nothing, however its
+// outline is broken
 func FuzzParse(f *testing.F) {
-	f.Add(twoFile)
+	f.Add(pack("two", two))
 	for _, file := range broken() {
 		f.Add(file)
+	}
+	for _, parts := range [][]byte{{5, 5, 0, 0, 5, 200, 3, 7}, {3, 1, 0, 0}, {0x81, 0x80, 0x80, 0x80, 0x7f}, {0xfe, 0xff, 0xff, 0xff, 0x07}, {2, 3, 1, 2, 0, 9, 4, 4}} {
+		file := pack("", art{4, 2, map[rune][]string{'x': two.glyphs['x'], 'y': nil}})
+		f.Add(append(file[:len(file)-1], parts...)) // y's outline
 	}
 	f.Fuzz(func(t *testing.T, file []byte) {
 		font, err := Parse(file)
 		if err != nil {
 			return
 		}
-		if again := pack(font.Name, unpack(font)...); !bytes.Equal(again, file) {
-			t.Fatalf("a file was taken that packs again as another:\n%x\n%x", file, again)
-		}
-		runes := font.Runes()
+		runes, pen := font.Runes(), pen{}
 		for i, r := range runes {
 			at, held := font.index(r)
 			if _, next := font.index(r + 1); !held || at != i || next != (i+1 < len(runes) && runes[i+1] == r+1) {
 				t.Fatalf("%U is glyph %d and found at %d, held %v, the one past it held %v", r, i, at, held, next)
 			}
+			for _, size := range [][2]int{{1, 1}, {6, 12}, {9, 19}} {
+				mask := make([]byte, size[0]*size[1])
+				inked := pen.draw(mask, font.at(size[0], size[1]), i, size[0])
+				if slices.Max(mask) > shades || inked != (slices.Max(mask) > 0) {
+					t.Fatalf("%U at %v covers up to %d, inked %v", r, size, slices.Max(mask), inked)
+				}
+			}
 		}
 	})
 }
 
-// TestACellIsDrawnByTheLargestStrikeItHolds: a strike is picked by height, the
-// smallest under them all; a cell is whole pixels at the face's aspect and holds
-// the smallest strike, one off that aspect too; a zoom stops at that strike's
-// height, fewer dp on a denser screen.
-func TestACellIsDrawnByTheLargestStrikeItHolds(t *testing.T) {
-	sizes := func(wh ...int) *Font {
-		var strikes []strike
-		for i := 0; i < len(wh); i += 2 {
-			strikes = append(strikes, strike{w: wh[i], h: wh[i+1]})
-		}
-		return parse(t, pack("", strikes...))
+// TestACellIsAsLargeAsIsAsked: a font's cell is as tall as asked, none under its smallest, and
+// half as wide, and one by a screen's density twice as high as wide; a zoom stops at the
+// smallest's height, fewer dp on a denser screen
+func TestACellIsAsLargeAsIsAsked(t *testing.T) {
+	f := family(t)
+	if least, own := f.Sizes(); least != 12 || own != 12 {
+		t.Errorf("the font is from %d pixels a line, %d its own", least, own)
 	}
-	f := sizes(6, 12, 8, 16, 12, 24)
-	for height, want := range map[int]int{0: 12, 12: 12, 15: 12, 16: 16, 23: 16, 24: 24, 99: 24} {
-		if got := f.Strike(height).Height; got != want {
-			t.Errorf("%d pixels are drawn by the strike %d high, want %d", height, got, want)
+	for height, want := range map[int][2]int{0: {6, 12}, 12: {6, 12}, 13: {6, 13}, 17: {8, 17}, 24: {12, 24}, 99: {49, 99}} {
+		if a := f.Strike(height); a.Width != want[0] || a.Height != want[1] {
+			t.Errorf("%d pixels are a cell of %dx%d, want %v", height, a.Width, a.Height, want)
 		}
 	}
 	for _, c := range []struct {
-		f           *Font
 		density, dp float64
-		strike      int
-		w, h        int
-	}{
-		{f, 1, 24, 24, 12, 24},
-		{f, 1, 20, 16, 10, 20},
-		{f, 1, 13, 12, 7, 14},
-		{f, 1, 4, 12, 6, 12},
-		{f, 2.5, 7, 16, 9, 18},
-		{f, 3, 12, 24, 18, 36},
-		{sizes(12, 24), 1, 4, 24, 12, 24},
-		{sizes(5, 12, 12, 20), 1, 4, 12, 8, 13},
-	} {
-		if a, w, h := c.f.Cell(c.density, c.dp); a.Height != c.strike || w != c.w || h != c.h {
-			t.Errorf("%g dp at density %g: a %dx%d cell of the strike %d high, want %dx%d of %d",
-				c.dp, c.density, w, h, a.Height, c.w, c.h, c.strike)
+		h           int
+	}{{1, 24, 24}, {1, 20, 20}, {1, 13, 14}, {1, 4, 12}, {2.5, 7, 18}, {3, 12, 36}, {1.5, 96, 144}} {
+		if a := f.Cell(c.density, c.dp); a.Height != c.h || a.Width != c.h/2 {
+			t.Errorf("%g dp at density %g: a %dx%d cell, want it %d high", c.dp, c.density, a.Width, a.Height, c.h)
 		}
 	}
 	z := Zoom{Least: 4, Most: 40, Step: 0.5}
@@ -1747,5 +1684,127 @@ func TestACellIsDrawnByTheLargestStrikeItHolds(t *testing.T) {
 	}
 	if got := (Zoom{}).Scale(f, 1, 17, 3); got != 17 {
 		t.Errorf("a range of no step scaled 17 dp to %g", got)
+	}
+}
+
+// TestAPixelIsCoveredByItsShare: of random triangles, some of them past the box, the fill gives
+// each pixel the share of it they lie over to the nearest shade it keeps, as counted at points
+func TestAPixelIsCoveredByItsShare(t *testing.T) {
+	const w, h, fine = 5, 6, 32
+	rng := rand.New(rand.NewPCG(23, 24))
+	for range 400 {
+		var c [3]point
+		for i := range c {
+			c[i] = point{rng.Int32N((w+4)*one) - 2*one, rng.Int32N((h+4)*one) - 2*one, true}
+		}
+		p := pen{points: c[:], ends: []int{3}}
+		mask := make([]byte, w*h)
+		p.fill(mask, w, h)
+		for i, level := range mask {
+			n := 0
+			for k := range fine * fine {
+				x, y := (int32(i%w*fine+k%fine)*2+1)*one/(2*fine), (int32(i/w*fine+k/fine)*2+1)*one/(2*fine)
+				side := 0
+				for j, a := range c {
+					b := c[(j+1)%3]
+					if (int64(b.x-a.x)*int64(y-a.y))-(int64(b.y-a.y)*int64(x-a.x)) > 0 {
+						side++
+					}
+				}
+				if side == 0 || side == 3 {
+					n++
+				}
+			}
+			// Half a step kept, and what so many points can tell
+			if share := float64(n) / (fine * fine) * shades; max(share-float64(level), float64(level)-share) > coarse/2+0.75 {
+				t.Fatalf("%v cover %.2f of pixel %d,%d in %d shades, filled as %d", c, share, i%w, i/w, shades, level)
+			}
+		}
+	}
+}
+
+// hack is a face of package atlas, which a test here cannot import
+func hack(t *testing.T, file string) *Font {
+	data, err := os.ReadFile("../atlas/" + file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return parse(t, data)
+}
+
+// TestEveryGlyphLiesInItsCellAtEverySize: at any size a glyph of Hack's faces has ink where it
+// has any in a large cell, and no point of its outline is past the cell, but for what joins the
+// next cell's, which reaches it there
+func TestEveryGlyphLiesInItsCellAtEverySize(t *testing.T) {
+	for _, file := range []string{"hack.bin", "hack-bold.bin", "hack-italic.bin", "hack-bolditalic.bin"} {
+		t.Run(file, func(t *testing.T) {
+			t.Parallel()
+			f, p, inked := hack(t, file), pen{}, map[int]bool{}
+			for _, h := range []int{96, 48, 37, 30, 26, 24, 22, 20, 19, 18, 17, 16, 15, 14, 13, 12} {
+				a := f.Strike(h)
+				mask := make([]byte, a.Width*h)
+				for i := range f.Len() {
+					r := f.rune(i)
+					p.points = p.points[:0]
+					if ink := p.draw(mask, a, i, a.Width); h == 96 {
+						inked[i] = ink
+					} else if ink != inked[i] {
+						t.Errorf("%dx%d: %U has ink %v", a.Width, h, r, ink)
+					}
+					if r >= 0x2500 && r < 0x25a0 || r >= 0xe0b0 && r < 0xe0b4 {
+						continue
+					}
+					for _, q := range p.points {
+						if q.x < 0 || q.x > int32(a.Width)*one || q.y < 0 || q.y > int32(h)*one {
+							t.Errorf("%dx%d: %U has a point at %d,%d of 256ths", a.Width, h, r, q.x, q.y)
+							break
+						}
+					}
+				}
+			}
+			if n := len(slices.Collect(maps.Keys(inked))); n != f.Len() || !inked[f.Len()-1] {
+				t.Errorf("%d of %d glyphs were tried", n, f.Len())
+			}
+		})
+	}
+}
+
+// TestAStrokeStartsOnAWholePixel: at every size a letter's upright strokes and level ones cover
+// a whole column or row, with no more than one beside it in part, which keeps the weight
+func TestAStrokeStartsOnAWholePixel(t *testing.T) {
+	for _, file := range []string{"hack.bin", "hack-bold.bin"} {
+		f := hack(t, file)
+		for h := 12; h <= 96; h++ {
+			w := h / 2
+			across := baseline(h) - int(f.Strike(h).lay[1].scale.of(1000)/one) // a row where none of these bends
+			for _, c := range []struct {
+				runes string
+				down  bool // down the middle of level strokes, not across upright ones
+			}{{"UlI[]|", false}, {"EF=-_", true}} {
+				for _, r := range c.runes {
+					mask, line := levels(f, r, w, h), []byte(nil)
+					if c.down {
+						for y := range h {
+							line = append(line, mask[y*w+w/2])
+						}
+					} else {
+						line = mask[across*w:][:w]
+					}
+					for x := 0; x < len(line); x++ {
+						full, part := 0, 0
+						for ; x < len(line) && line[x] > 0; x++ {
+							if line[x] == shades {
+								full++
+							} else {
+								part++
+							}
+						}
+						if part > 1 || part > 0 && full == 0 {
+							t.Errorf("%s, %dx%d: a stroke of %c covers %d whole and %d in part: %v", file, w, h, r, full, part, line)
+						}
+					}
+				}
+			}
+		}
 	}
 }
