@@ -82,7 +82,9 @@ void main() {
         if (slot >= u_slots.x * u_slots.y) slot = 0.0;
         m = mask(slot, fract(pos));
     }
-    vec3 rgb = mix(bg.rgb, fg.rgb, m);
+    // In 64ths and whole levels, as glyph's raster mixes, so a glyph the program drew is its pixels
+    m = floor(m * 64.0 + 0.5);
+    vec3 rgb = floor(((64.0 - m) * floor(bg.rgb * 255.0 + 0.5) + m * floor(fg.rgb * 255.0 + 0.5) + 32.5) / 64.0) / 255.0;
     float lines = floor(texture2D(u_lines, cuv).a * 255.0 + 0.5);
     if (mod(lines, 8.0) > 0.0) {
         vec3 under = fg.rgb;
@@ -120,7 +122,8 @@ void main() {
         canvas: document.createElement('canvas'),
         cols: 1, rows: 0,                // the mask's slots a row, and its rows
         drawn: 0,                        // the slots it holds
-        stale: new Set(),                // those of them whose cluster was named again since
+        stale: new Set(),                // those of them whose cluster or mask was given again since
+        given: new Map(),                // by key, the masks the program drew at this cell
         limit: MASK_MOST,                // px a side: a GPU's texture limit, where lower
     };
 
@@ -160,6 +163,19 @@ void main() {
         }
     }
 
+    // takeGlyphs takes the glyphs a program drew for its frame's cells (README.md, The
+    // bridge), but for those of a cell the page has left since, which it is sent anew
+    function takeGlyphs(data, cw, ch) {
+        const size = cw * ch, head = new Uint32Array(data.slice(0, 8).buffer);
+        if (head[0] !== cw || head[1] !== ch) return;
+        const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+        for (let at = 8; at < data.length; at += 4 + size) {
+            const key = view.getUint32(at, true), slot = glyphs.slots.get(key);
+            glyphs.given.set(key, data.subarray(at + 4, at + 4 + size));
+            if (slot !== undefined) glyphs.stale.add(slot);
+        }
+    }
+
     /* rasterizeMask draws the glyphs the mask lacks or holds stale, white on
        transparent, at the cell's device size, and every one again once it grew a row or
        `all` says the cell or the font changed; it reports whether it drew. A row holds
@@ -192,7 +208,8 @@ void main() {
        font sized so its advance is the cell's width, then stretched to its height, so
        box-drawing glyphs meet their neighbors, and each glyph centered in its cell, or its
        two, and clipped to the slot's. The browser makes a bold or italic the font lacks. A
-       cluster is one string, in one cell less U+FE0F, which asks for an emoji's two. */
+       cluster is one string, in one cell less U+FE0F, which asks for an emoji's two. A glyph
+       the program gave a mask of is that. */
     function drawGlyphs(ctx, cw, ch, slots) {
         const slotCols = glyphs.cols;
         ctx.font = ch + 'px ' + font;
@@ -211,6 +228,14 @@ void main() {
             ctx.clearRect(x, y, cw, ch);
             if (i > 0 && i <= LINES) {
                 for (const [bx, by, w, h] of lineBars(i - 1, cw, ch)) ctx.fillRect(x + bx, y + by, w, h);
+                continue;
+            }
+            const given = glyphs.given.get(glyphs.keys[i]);
+            if (given) {
+                const image = ctx.createImageData(cw, ch);
+                image.data.fill(255);
+                for (let p = 0; p < given.length; p++) image.data[4 * p + 3] = given[p];
+                ctx.putImageData(image, x, y);
                 continue;
             }
             const style = Math.floor(glyphs.keys[i] / STYLE), whole = named(glyphs.keys[i] % STYLE);
@@ -586,15 +611,17 @@ void main() {
 
     // === Fitting ===
     // cell sizes the drawer's cell to the device pixels cellBase covers, whole ones
-    // and one wide to two tall, rasterizing the glyphs again when that changed
+    // and one wide to two tall, rasterizing the glyphs again when that changed, which it
+    // reports
     function cell() {
         const dpr = window.devicePixelRatio || 1;
         const cw = Math.max(1, Math.round(cellBase * dpr / 2)), ch = 2 * cw;
-        if (cw !== drawer.cw || ch !== drawer.ch) {
-            drawer.cw = cw;
-            drawer.ch = ch;
-            drawer.rasterize(true);
-        }
+        if (cw === drawer.cw && ch === drawer.ch) return false;
+        drawer.cw = cw;
+        drawer.ch = ch;
+        glyphs.given.clear();
+        drawer.rasterize(true);
+        return true;
     }
 
     // size backs the canvas with the container's device pixels
@@ -608,10 +635,11 @@ void main() {
     }
 
     // fit sizes the grid to the cells the container holds at cellBase and reports it
-    // to Go when it changed; a keyboard covering the page leaves the grid as it is
+    // to Go when it changed, and then a cell of other pixels; a keyboard covering the page
+    // leaves the grid as it is
     function fit() {
         size();
-        cell();
+        const resized = cell();
         const c = Math.max(1, Math.floor(canvas.width / drawer.cw));
         const r = Math.max(1, Math.floor(canvas.height / drawer.ch));
         if (c !== cols || r !== rows) {
@@ -619,6 +647,7 @@ void main() {
             rows = r;
             send({ type: 'resize', cols: cols, rows: rows });
         }
+        if (resized) send({ type: 'cell', width: drawer.cw, height: drawer.ch });
         drawer.draw();
         fitted();
         if (touch) layoutKeyboard();
@@ -712,7 +741,8 @@ void main() {
         program.onmessage = onProgram;
         // Resolved here: the worker would resolve a relative name against its own URL.
         program.postMessage({ type: 'start', exec: new URL(options.exec || 'wasm_exec.js', document.baseURI).href,
-            bytes: bytes.buffer, argv: options.argv || ['js'], cols: cols, rows: rows, kept: kept,
+            bytes: bytes.buffer, argv: options.argv || ['js'], cols: cols, rows: rows,
+            cell: { width: drawer.cw, height: drawer.ch }, kept: kept,
             features: options.features || [], hold: !!options.hold }, [bytes.buffer]);
         wire();
     }
@@ -744,6 +774,7 @@ void main() {
             // Every frame is reported drawn, or Go holds the next until it is.
             try {
                 on.frame(first);
+                if (msg.glyphs) takeGlyphs(msg.glyphs, drawer.cw, drawer.ch);
                 drawer.apply(msg.data);
                 drawer.draw();
                 if (ext) ext.frame();
@@ -1344,7 +1375,10 @@ void main() {
         }
         // The page's own script is the program: it learns the grid once open has returned
         local = options.program;
-        Promise.resolve().then(function() { send({ type: 'resize', cols: cols, rows: rows }); });
+        Promise.resolve().then(function() {
+            send({ type: 'resize', cols: cols, rows: rows });
+            send({ type: 'cell', width: drawer.cw, height: drawer.ch });
+        });
         wire();
         return page;
     }

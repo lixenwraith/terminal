@@ -37,11 +37,12 @@
        program's own to its page's script, and passes as it is. */
     globalThis.terminalPage = {
         grid: { cols: 80, rows: 24 },
+        cell: { width: 0, height: 0 },
         kept: {},
         features: [],
         hidden: false,
-        frame: function(data) {
-            postMessage({ type: 'frame', data: data }, [data.buffer]);
+        frame: function(data, glyphs) {
+            postMessage({ type: 'frame', data: data, glyphs: glyphs }, glyphs ? [data.buffer, glyphs.buffer] : [data.buffer]);
         },
         post: function(kind, fields) {
             const moved = [];
@@ -72,6 +73,7 @@
         }
         const page = globalThis.terminalPage;
         page.grid = { cols: msg.cols, rows: msg.rows };
+        if (msg.cell) page.cell = msg.cell;
         page.kept = msg.kept || {};
         page.features = msg.features || [];
         const go = new Go();
@@ -104,6 +106,8 @@
             if (msg.event.type === 'resize') {
                 page.grid.cols = msg.event.cols;
                 page.grid.rows = msg.event.rows;
+            } else if (msg.event.type === 'cell') {
+                page.cell = { width: msg.event.width, height: msg.event.height };
             }
             if (typeof page.event === 'function') page.event(msg.event);
             break;

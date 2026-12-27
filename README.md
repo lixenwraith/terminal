@@ -973,7 +973,10 @@ script, which draws them, rather than as a module a page calls into.
   opens at and the range a zoom keeps to (`Cell`, `CellLeast`, `CellMost`,
   `CellStep`; each 0 for the page's own: a 16 px cell unless its script names
   another, 4 to 40 in steps of 0.5), and the rows of a bar at the grid's foot
-  that a finger still presses with the pointer off (`BarRows`). The `*Page` is
+  that a finger still presses with the pointer off (`BarRows`). With `Face`,
+  `glyph.NewTextures(atlas.Hack())` for one, the page shows a glyph as a window does,
+  drawn by the program at the pixels the page's cell takes, and with its fonts what that
+  face has not. The `*Page` is
   a `Host`, for `NewWithHost`; it also reports the rows a soft keyboard hides
   (`Covered`) and the zoom the user left (`Cell`).
 - A program's own messages go to its page's script with `PagePost(kind, fields)`
@@ -1000,8 +1003,8 @@ script, which draws them, rather than as a module a page calls into.
   grid with one, and the font at a size as a texture with the frames encoded for it.
   Its README lays out the font file, how a glyph is drawn, the texture, the frames and
   the lines.
-- `atlas` — Hack as such a font, regular alone (`Hack`, for a window's `Config.Font`, or a
-  view's, 270 KB) or with its bold, italic and bold
+- `atlas` — Hack as such a font, regular alone (`Hack`, for a window's `Config.Font`, a
+  view's or a page's `Face`, 270 KB) or with its bold, italic and bold
   italic (`HackFamily`, 360 KB more), and as a web font (`HackWeb`, for
   `PageConfig.Font`). What Hack lacks is DejaVu Sans Mono's: 1,669 signs, dingbats and
   letters of one column, as ❤ ☀ ✔ ➜. The application imports it and hands the face to

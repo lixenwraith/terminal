@@ -5,6 +5,7 @@ package terminal
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"math/rand/v2"
 	"os"
 	"slices"
@@ -155,6 +156,73 @@ func TestATerminalAsksItsPageForATitleACopyAndABell(t *testing.T) {
 	}
 }
 
+// letters is a face of letters alone, each byte of one its rune, and counts what it is asked for
+type letters map[string]int
+
+func (f letters) Cover(r rune, attrs Attr, width, height int) []byte {
+	f[fmt.Sprintf("%c%d %dx%d", r, attrs&(AttrBold|AttrItalic), width, height)]++
+	if r < 'a' {
+		return nil
+	}
+	return bytes.Repeat([]byte{byte(r)}, width*height)
+}
+
+// TestAPageIsHandedTheGlyphsItsFramesBring: with a frame go the glyphs of a face's it is the
+// first to name, by rune and style at the page's own cell, asked for once; none for a rune the
+// face has not, a blank, a wide one or a cluster. A page whose cell changed is handed the frame
+// whole again, with its glyphs at that size.
+func TestAPageIsHandedTheGlyphsItsFramesBring(t *testing.T) {
+	worker, _ := pageWorker(t)
+	worker.Set("cell", map[string]any{"width": 2, "height": 4})
+	var got []string
+	frame := js.FuncOf(func(_ js.Value, args []js.Value) any {
+		said := fmt.Sprint(js.Global().Get("Uint32Array").New(args[0].Get("buffer"), 0, 3).Index(2).Int(), " cells")
+		if len(args) > 1 {
+			b := make([]byte, args[1].Length())
+			js.CopyBytesToGo(b, args[1])
+			word := func(i int) int { return int(binary.LittleEndian.Uint32(b[i:])) }
+			size := word(0) * word(4)
+			said += fmt.Sprintf(" %dx%d", word(0), word(4))
+			for at := 8; at < len(b); at += 4 + size {
+				if r := word(at); bytes.Count(b[at+4:][:size], []byte{byte(r)}) != size {
+					t.Errorf("the glyph of %#x is %x", r, b[at+4:][:size])
+				}
+				said += fmt.Sprintf(" %c%d", word(at)&0x1fffff, word(at)>>21)
+			}
+		}
+		got = append(got, said)
+		return nil
+	})
+	defer frame.Release()
+	worker.Set("frame", frame)
+	face := letters{}
+	p, err := OpenPage(PageConfig{Face: face})
+	if err != nil {
+		t.Fatal(err)
+	}
+	event := func(msg map[string]any) { worker.Get("event").Invoke(msg) }
+	cells := []Cell{{Rune: 'a'}, {Rune: 'b', Attrs: AttrBold}, {Rune: 'a', Attrs: AttrItalic}, {Rune: 'a'}, {Rune: ' '}, {Rune: 'Z'},
+		{Rune: '一', Attrs: AttrWide}, {Attrs: AttrSpacer}, {Rune: ClusterFirst}}
+	p.Flush(cells, len(cells), 1)
+	event(map[string]any{"type": "drawn"})
+	cells[0].Rune, cells[3].Rune = 'b', 'c'
+	p.Flush(cells, len(cells), 1)
+	event(map[string]any{"type": "drawn"})
+	event(map[string]any{"type": "cell", "width": 3, "height": 6})
+	event(map[string]any{"type": "drawn"})
+	cells[0].Rune = 'c'
+	p.Flush(cells, len(cells), 1)
+	want := []string{"9 cells 2x4 a0 b1 a2", "2 cells 2x4 b0 c0", "9 cells 3x6 b0 b1 a2 c0", "1 cells"}
+	if !slices.Equal(got, want) {
+		t.Errorf("the page was handed\n%q, want\n%q", got, want)
+	}
+	for asked, n := range face {
+		if n != 1 {
+			t.Errorf("the face was asked for %s %d times", asked, n)
+		}
+	}
+}
+
 // TestNewsInitOpensThePageAndFailsWhereNoneIs: New's Terminal is the page, which
 // Init opens: under Node, where no worker defines the bridge, Init says so and Fini
 // has nothing to end. Until a page opens it is the page's grid, 80x24 with none, in
@@ -274,7 +342,8 @@ func TestThePagesEncoderEncodesAsGoDoes(t *testing.T) {
 // still. A program of its own script draws through frame.js "Hi" on a background, its i
 // bold and struck through, a wide rune in italic, the H under the cursor's bar and its
 // underline, and a cluster in a pair and in a column, underlined in a color, named again
-// ahead of another frame; it asks for a title and a copy and answers what came of it
+// ahead of another frame. It draws the H and a bold A itself, and asks for a title and a copy
+// and answers what came of it
 const scriptedPage = `(async function() {
 	const noop = function() {}, painted = [], glyphs = [], tinted = [];
 	function context() {
@@ -282,6 +351,8 @@ const scriptedPage = `(async function() {
 			get(t, k) {
 				if (k === 'measureText') return () => ({ width: 8, fontBoundingBoxAscent: 12, fontBoundingBoxDescent: 4 });
 				if (k === 'getImageData') return () => ({ data: [] });
+				if (k === 'createImageData') return (w, h) => ({ data: new Uint8ClampedArray(4 * w * h) });
+				if (k === 'putImageData') return (image, x) => image.data.length && glyphs.push(['given', image.data[3], image.data[7], x].join(' '));
 				if (k === 'fillRect') return (x, y, w, h) => painted.push([t.fillStyle, x, y, w, h].join(' '));
 				if (k === 'drawImage') return (...a) => a.length === 9 && tinted.push(a[1] / 8);
 				if (k === 'fillText') return (text, x) => glyphs.push([text, ...t.font.match(/bold|italic/g) || [], x].join(' '));
@@ -328,6 +399,19 @@ const scriptedPage = `(async function() {
 			page.post({ type: 'frame', data: new Uint8Array(Uint32Array.of(cols, rows, 1, cols + 2, 0x48, line << 24, 0).buffer) });
 			answer.cursor.push(tinted.join(' '));
 		}
+		glyphs.length = 0;
+		for (const width of [9, 8]) { // the H and a bold A drawn by the program, first at a cell the page has not
+			const given = new DataView(new ArrayBuffer(8 + 2 * (4 + width * 16)));
+			given.setUint32(0, width, true);
+			given.setUint32(4, 16, true);
+			for (const [i, key] of [0x48, 0x200041].entries()) {
+				given.setUint32(8 + i * (4 + width * 16), key, true);
+				given.setUint8(8 + i * (4 + width * 16) + 4, 200 + i);
+			}
+			page.post({ type: 'frame', glyphs: new Uint8Array(given.buffer),
+				data: new Uint8Array(Uint32Array.of(cols, rows, 1, cols + 7, 0x41, 1 << 24, 0).buffer) });
+		}
+		answer.given = glyphs.slice();
 		const extras = new DataView(new ArrayBuffer(cols * rows * 8)), n = 0x110000;
 		for (const [i, attrs] of [0x2000, 0x4000, 0x8].entries()) {
 			cells.setUint32(i * 12, i === 1 ? 0 : n, true);
@@ -356,8 +440,9 @@ const scriptedPage = `(async function() {
 // TestAPageDrawsTheFramesItsOwnScriptEncodes: a page opened with a program of its
 // own script and no Go tells it the grid once open has returned, and draws and answers
 // the frame frame.js encoded: a style in its font, a wide rune's halves in two slots,
-// the cursor's lines over the cell a record marks. It takes a title and a copy, a
-// refused one a notice.
+// the cursor's lines over the cell a record marks. A glyph the program drew is that in its
+// slot, had it one or not, and one of another cell is not taken. It takes a title and a copy,
+// a refused one a notice.
 func TestAPageDrawsTheFramesItsOwnScriptEncodes(t *testing.T) {
 	src := scriptedPage
 	for mark, file := range map[string]string{"PAGE;": "web/page.js", "FRAME;": "web/frame.js"} {
@@ -378,11 +463,12 @@ func TestAPageDrawsTheFramesItsOwnScriptEncodes(t *testing.T) {
 	defer settle.Release()
 	js.Global().Call("eval", src).Call("then", settle, settle)
 	// The mask's slots are 8 pixels wide: U+FFFD, the seven lines, then the glyphs as they came
-	want := strings.NewReplacer("+fe0f", "\ufe0f", "+0301", "\u0301").Replace(`{"events":[{"type":"resize","cols":80,"rows":24},{"type":"drawn"}],"running":true,"text":["H","i","一",""],` +
+	want := strings.NewReplacer("+fe0f", "\ufe0f", "+0301", "\u0301").Replace(`{"events":[{"type":"resize","cols":80,"rows":24},{"type":"cell","width":8,"height":16},{"type":"drawn"}],"running":true,"text":["H","i","一",""],` +
 		`"again":null,"painted":["rgb(16,0,0) 16 16 8 16","rgb(16,0,0) 24 16 8 16","rgb(16,0,0) 32 16 8 16","rgb(16,0,0) 40 16 8 16"],` +
 		`"glyphs":["� 0","H 64","i bold 72","一 italic 84","一 italic 84"],"cursor":["8 7","8 6"],` +
-		`"clusters":[{"drawn":["❤+fe0f 100","❤+fe0f 100","❤ 112","A 120"],"text":["❤+fe0f","","❤+fe0f"],"own":["rgb(1,2,3) 0 0 8 16"]},` +
-		`{"drawn":["e+0301 112","e+0301 100","e+0301 100","B 128"],"text":["e+0301","","e+0301"],"own":["rgb(1,2,3) 0 0 8 16"]}],` +
+		`"given":["A bold 96","given 200 0 64","given 201 0 96"],` +
+		`"clusters":[{"drawn":["❤+fe0f 108","❤+fe0f 108","❤ 120","A 128"],"text":["❤+fe0f","","❤+fe0f"],"own":["rgb(1,2,3) 0 0 8 16"]},` +
+		`{"drawn":["e+0301 120","e+0301 108","e+0301 108","B 136"],"text":["e+0301","","e+0301"],"own":["rgb(1,2,3) 0 0 8 16"]}],` +
 		`"title":"notes","copied":["taken","refused"],"notices":["Not copied: Refused."]}`)
 	if got := <-done; got != want {
 		t.Fatalf("the page answered\n%s, want\n%s", got, want)
