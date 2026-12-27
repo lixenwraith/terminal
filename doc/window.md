@@ -287,6 +287,9 @@ line of 24    15.4         58            14.8      55           105           55
 - A window of 80x24 opens and shows its first frame in 47.9 ms by the copy, 48.6 before, and in
   93 by GL's cells, 119 before: the masks of three sizes, 13.6 ms, are made no more.
 - Resident memory at rest is what it was, in alterm 95 MB with Mesa's libraries.
+- A program's binary grows by what the faces do and 30 KB of code: alterm's, with all four styles,
+  by 119 KB to 6.61 MB, vif's by 29 KB to 27.7. A page given a `Face` carries that face too: vif's
+  wasm by 441 KB to 42.6 MB, 210 of them compressed.
 - On an Android view a pinch's step is a size of its own, where every one from 9 dp up at 420
   dpi was the 12x24: 0.55 ms in Go for a phone's screen of letters at a size not drawn before,
   0.12 at one that was, and 0.03 before, and some 100 KB handed over for 24. The drawer paints
