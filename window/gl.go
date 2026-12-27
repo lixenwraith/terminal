@@ -444,7 +444,11 @@ func (g *gpu) attach(w *Window) error {
 	if eglMakeCurrent(g.display, g.surface, g.surface, g.context) == 0 {
 		return eglErr("eglMakeCurrent")
 	}
-	eglSwapInterval(g.display, 1)
+	interval := int32(1) // the refreshes a swap waits for
+	if w.gap > 0 {
+		interval = 0
+	}
+	eglSwapInterval(g.display, interval)
 	glClearColor(float32(w.back.R)/255, float32(w.back.G)/255, float32(w.back.B)/255, 1)
 	return nil
 }
@@ -593,7 +597,13 @@ func (g *gpu) draw(w *Window) {
 		glViewport(int32(x), int32(w.winH-y-fh), int32(fw), int32(fh))
 		glDrawArrays(glTriangleStrip, 0, 4)
 	}
-	eglSwapBuffers(g.display, g.surface)
+	g.swap(w)
+}
+
+// swap shows what was drawn; false where it failed
+func (g *gpu) swap(w *Window) bool {
+	w.took()
+	return eglSwapBuffers(g.display, g.surface) != 0
 }
 
 // detach lets go of the context and the window's surface, and all they held
@@ -966,7 +976,7 @@ func (d *drawer) paint(w *Window) bool {
 		glUniform2f(d.at[uGrid], float32(d.cols), float32(d.rows))
 		glDrawArrays(glTriangleStrip, 0, 4)
 	}
-	return eglSwapBuffers(d.display, d.surface) != 0
+	return d.swap(w)
 }
 
 // restore makes the context and the window's surface again, with the mask, the

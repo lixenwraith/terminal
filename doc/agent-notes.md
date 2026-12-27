@@ -407,6 +407,13 @@ techniques, a bullet each. Delete a note the code has since made impossible.
 - A binding is a variable: a test counts or fails a GL call by wrapping it
   (`glTexSubImage2D`, `eglSwapBuffers`) and putting it back. A lost context is
   played by `eglMakeCurrent` to none and `eglDestroyContext`: the next swap fails.
+- `Open` draws by GL on Xvfb where a test wraps `glGetString` to name a GPU for llvmpipe, so
+  the window's own loop is what it times; `load` binds every entry point again and drops a
+  wrap made before it. The loop's clock is `now` and `after`: `synctest`'s never moves, a
+  thread of the window's being in `poll`. `WINDOW_TEST_NO_REFRESH_WAIT=1` runs the tests that
+  name a presenter with `Config.NoRefreshWait`.
+- No swap waits for a refresh on Xvfb, at interval 1 either: what the wait costs is read on a
+  desktop. A swap left out to time what is around it has llvmpipe draw in the next upload.
 - Under GNOME on Wayland (XWayland, NVIDIA 580) a swap at interval 0 still waits
   on the compositor, two swaps a refresh: 8.3 ms a frame at 60 Hz whatever the
   work. `BenchmarkPresent` reports the swaps' part as `swap-ns/op`; the work is
