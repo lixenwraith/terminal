@@ -91,9 +91,9 @@ flushed to shown, ms
 - A frame past the screen's refresh is work nobody sees, or sees torn, and a ms of the gap is one
   a key's frame may wait behind another. At 4 a frame waits less than a refresh of a screen of
   240 Hz, and the window works a quarter of what it does with no gap.
-- With the field unset a frame costs what it did: `BenchmarkPresent` on Xvfb, nine rounds in turn
-  with a second copy of v0.41.0, 1920x1080 and 1908x1080: the rows that change cells moved by
-  -6.1 to +0.9 %, the copy's by -6.0 to +1.3.
+- With the field unset a frame costs what it did: `BenchmarkPresent` on Xvfb, in turn with v0.41.0
+  and a second copy of it. The rows that change cells moved by -6.1 to +0.9 % at 1080p, nine
+  rounds, the copy's by -6.0 to +1.3; at 4K, five, by -7.0 to +3.8 and -8.5 to +10.4.
 
 ## The cell and the window manager
 
