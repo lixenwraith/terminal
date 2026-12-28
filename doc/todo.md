@@ -378,6 +378,15 @@ where that one has no server or its server goes: one started later, or started
 again, is read by the next window alone. Closes with the one named tried again as
 focus comes in.
 
+## A frame under a cursor leans slower on a GPU
+
+- Priority: P2
+- Affected files: `window/gl.go` (`cellSource`, `paint`), `doc/window.md`
+
+Ahead of the swap `BenchmarkCursor`'s rows took 0.03 to 0.28 ms more by v0.44.0 than by v0.43.0,
+none past chance in 18 runs of 60 frames. Closes with rows of 600 frames, a second copy of v0.43.0
+beside them: the lean gone, or its cause found.
+
 ## Which terminals keep a cursor's color is not known
 
 - Priority: P3

@@ -396,32 +396,36 @@ hollow in a color               21.4              85.3                0.083     
   run, moved by +0.1 to +2.1 %, and by -1.2 to +2.4.
 - A page's draw of 1920x1080 by Chromium's software GL takes 36.3 ms, 36.0 before.
 
-By a GPU's cells on a desktop whose compositor takes a swap in some 8.4 ms, the three in turn 18
-times: milliseconds ahead of the swap, the median frame less its median swap.
+By a GPU's cells on a desktop whose compositor takes a swap in some 8.4 ms, v0.43.0 and v0.44.0 in
+turn 18 times, 60 frames each: milliseconds ahead of the swap, a run's frame less its swap, the
+medians.
 
 ```
-                       1920x1080                   3840x2160
-                       v0.43.0  v0.44.0  a copy    v0.43.0  v0.44.0  a copy
+                       1920x1080           3840x2160
+                       v0.43.0  v0.44.0    v0.43.0  v0.44.0
 the cursor alone changed
-a block, moved         0.91     1.20     1.12      1.09     1.19     1.36
-a bar, moved           1.02     1.29     1.15      1.15     1.17     1.25
-a block, recolored              1.22                        1.27
-a bar, recolored                1.02                        1.37
+a block, moved         0.94     1.12       1.15     1.20
+a bar, moved           0.96     1.20       1.08     1.16
+a block, recolored              1.21                1.25
+a bar, recolored                1.08                1.18
 a cell elsewhere changed
-no cursor              1.05     1.01     1.10      1.16     1.27     1.24
-a block                1.07     1.21     0.93      1.23     1.23     1.22
-an underline           1.08     1.05     0.99      1.25     1.40     1.22
-a bar                  0.96     1.09     0.95      1.16     1.31     1.17
-a bar in a color                1.19                        1.25
-hollow                          1.31                        1.24
-hollow in a color               1.28                        1.24
+no cursor              0.90     1.18       1.20     1.30
+a block                0.95     1.18       1.25     1.28
+an underline           0.93     1.04       1.14     1.25
+a bar                  0.92     1.07       1.15     1.21
+a bar in a color                1.15                1.15
+hollow                          1.23                1.18
+hollow in a color               1.20                1.18
 ```
 
-- With its swap each is one of the compositor's, 8.4 to 8.6 ms by v0.44.0. No row of it or of
-  `BenchmarkPresent` moved past chance; those that change cells, wide runes no frame had brought
-  apart, by -2.5 to +2.9 %, and the copy's by -2.5 to +4.2.
-- What is ahead of the swap moved by -0.4 to +0.4 ms over both, the copy's as far: less than that
-  these rounds do not tell. A recolored cursor's is a moved one's, 1.2 ms.
+- With its swap each is one of the compositor's, 8.4 to 8.6 ms by v0.44.0, and none moved past
+  chance. A recolored cursor's is a moved one's.
+- Ahead of the swap none did either, by a test of each row, yet all twelve lie higher, by 0.12 to
+  0.28 ms at 1080p and 0.03 to 0.11 at 4K, which is not settled. The rows do not lay it to the
+  draw: with a seventh of the cells changed, the same draw and more to upload, a frame took 1.09
+  for 1.13, less than v0.44.0's own of one cell.
+- Nor to the window's thread: with nothing drawn it takes 16.4 us for 15.4 on a VM, a copy of
+  v0.43.0 the same 15.4, and under a cursor that moved 21.7 for 19.4.
 
 ## Measured
 
