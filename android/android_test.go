@@ -392,6 +392,9 @@ func (p *phone) pixels() []byte {
 			over(4, fg)
 		}
 		if line := int(fg >> 30); line != 0 { // the cursor's
+			if line == 3 {
+				line += int(bg >> 29 & 3)
+			}
 			ink, ok := p.under[cursorInk]
 			if !ok {
 				ink = fg
@@ -474,7 +477,7 @@ func (p *player) step() {
 		p.v.SetCluster(n, p.names[n])
 	}
 	if p.rng.IntN(3) == 0 {
-		p.cursor = terminal.Cursor{X: p.rng.IntN(p.cols), Y: p.rng.IntN(p.rows), Visible: true, Shape: terminal.CursorShape(p.rng.IntN(7))}
+		p.cursor = terminal.Cursor{X: p.rng.IntN(p.cols), Y: p.rng.IntN(p.rows), Visible: true, Shape: terminal.CursorShape(p.rng.IntN(9))}
 		p.v.SetCursor(p.cursor)
 	}
 	p.v.FlushExtras(p.cells, p.plane, p.cols, p.rows)

@@ -111,6 +111,7 @@ func TestTheCursorLiesOverTheCellsOfAFrame(t *testing.T) {
 			[][3]uint32{{1, fg, bg}, {5, line | fg, wide | bg}, {6, line | fg, spacer | bg}}},
 		{"from its second half", Cursor{X: 2, Y: 1, Visible: true}, [][3]uint32{{5, bg, wide | fg}, {6, bg, spacer | fg}}},
 		{"a bar on the first", Cursor{X: 2, Y: 1, Visible: true, Shape: CursorBar}, [][3]uint32{{5, bar | fg, wide | bg}, {6, fg, spacer | bg}}},
+		{"around both", Cursor{X: 2, Y: 1, Visible: true, Shape: CursorHollow}, [][3]uint32{{5, line | bar | fg, wide | bg}, {6, line | bar | fg, spacer | bg}}},
 		{"hidden", Cursor{X: 2, Y: 1, Shape: CursorBar}, [][3]uint32{{5, fg, wide | bg}, {6, fg, spacer | bg}}},
 		{"outside the frame", Cursor{X: 4, Visible: true}, nil},
 	} {

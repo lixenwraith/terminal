@@ -351,7 +351,7 @@ func TestACopyThatFollowsChangedIsThePicture(t *testing.T) {
 				cells[rng.IntN(len(cells))] = draw()
 			}
 			if rng.IntN(3) == 0 {
-				cursor = terminal.Cursor{X: rng.IntN(cols), Y: rng.IntN(rows), Visible: rng.IntN(4) > 0, Shape: terminal.CursorShape(rng.IntN(7))}
+				cursor = terminal.Cursor{X: rng.IntN(cols), Y: rng.IntN(rows), Visible: rng.IntN(4) > 0, Shape: terminal.CursorShape(rng.IntN(9))}
 			}
 			r.SetCursor(cursor)
 			ref.SetCursor(cursor)
@@ -605,12 +605,12 @@ func TestACellFramePaintedFromTheTextureIsTheRastersPixels(t *testing.T) {
 	}{{alone.Strike(12), 3}, {f.Strike(12), 3 + 2 + 2}, {f.Strike(17), 3 + 2 + 2}, {f.Strike(18), 3 + 2 + 2},
 		{faces.Strike(12), 3 + 2 + 2 + 2*2}, {faces.Strike(18), 3 + 2 + 2 + 2*2}} {
 		tex, size := NewTexture(c.a), c.a.Width*c.a.Height
-		if b := tex.Bytes(); word(b, 2) != 7+3 || len(b) != 12+10*size || tex.Made() == nil {
-			t.Errorf("a new texture of %d bytes holds %d slots of %d, want 10", len(b), word(b, 2), size)
+		if b := tex.Bytes(); word(b, 2) != lineKinds+3 || len(b) != 12+(lineKinds+3)*size || tex.Made() == nil {
+			t.Errorf("a new texture of %d bytes holds %d slots of %d, want %d", len(b), word(b, 2), size, lineKinds+3)
 		}
 		p := NewProbe(tex, 7)
-		if n := int(word(tex.Bytes(), 2)); n != 10+c.slots {
-			t.Errorf("%dx%d: a probe leaves %d slots, want %d", c.a.Width, c.a.Height, n, 10+c.slots)
+		if n := int(word(tex.Bytes(), 2)); n != lineKinds+3+c.slots {
+			t.Errorf("%dx%d: a probe leaves %d slots, want %d", c.a.Width, c.a.Height, n, lineKinds+3+c.slots)
 		}
 		d := newDrawer(t, tex)
 		if d.take(nil, p.Frame()); !bytes.Equal(d.pixels(), p.Pixels()) {
@@ -618,7 +618,7 @@ func TestACellFramePaintedFromTheTextureIsTheRastersPixels(t *testing.T) {
 		}
 		r := NewRaster(c.a)
 		cell, raster := terminal.NewFrames(tex.Frame), terminal.NewFrames(r.Frame)
-		for shape := range terminal.CursorBar + 1 {
+		for shape := range terminal.CursorHollow + 1 {
 			for x := range 3 { // a pair's halves among them
 				cursor := terminal.Cursor{X: x, Visible: true, Shape: shape}
 				r.SetCursor(cursor)
@@ -679,7 +679,7 @@ func TestACursorInRecordsIsTheRasters(t *testing.T) {
 				cells[i+1] = terminal.Cell{Fg: colors[rng.IntN(6)], Bg: c.Bg, Attrs: terminal.AttrSpacer}
 			}
 		}
-		cursor := terminal.Cursor{X: rng.IntN(cols), Y: rng.IntN(rows), Visible: rng.IntN(5) > 0, Shape: terminal.CursorShape(rng.IntN(7))}
+		cursor := terminal.Cursor{X: rng.IntN(cols), Y: rng.IntN(rows), Visible: rng.IntN(5) > 0, Shape: terminal.CursorShape(rng.IntN(9))}
 		if rng.IntN(3) == 0 {
 			cursor = live.cursor
 		}
@@ -986,8 +986,8 @@ func TestPastItsMostATextureGivesUpWhatNoCellHolds(t *testing.T) {
 func TestGlyphsTakeMemoryAsTheyAreKept(t *testing.T) {
 	f := boxes(t)
 	a := f.Strike(24)
-	if n := a.Most(); n != 7+3+300 {
-		t.Errorf("a texture with no face to ask is to have %d slots, want one for each glyph and 10", n)
+	if n := a.Most(); n != lineKinds+3+300 {
+		t.Errorf("a texture with no face to ask is to have %d slots, want one for each glyph and %d", n, lineKinds+3)
 	}
 	f.Fallback = []Face{&noise{has: func(string) bool { return true }}}
 	const cols, rows, frames, size = 25, 20, 75, 12 * 24
@@ -1003,7 +1003,7 @@ func TestGlyphsTakeMemoryAsTheyAreKept(t *testing.T) {
 		tex.Frame(nil, cells, cols, rows, nil)
 		r.Flush(cells, cols, rows)
 		for i, b := range [][]byte{r.kept, tex.kept} {
-			if longest[i] = max(longest[i], len(b)); cap(b) > min(2*longest[i], 8<<20+10*size) {
+			if longest[i] = max(longest[i], len(b)); cap(b) > min(2*longest[i], 8<<20+(lineKinds+3)*size) {
 				t.Fatalf("frame %d: glyphs of %d bytes at most, of %d, have room for %d", k, longest[i], i, cap(b))
 			}
 		}
@@ -1017,7 +1017,7 @@ func TestGlyphsTakeMemoryAsTheyAreKept(t *testing.T) {
 			}
 		}
 	}
-	if most := 8 << 20 / size; a.Most() != 10+most || len(tex.kept) != (tex.fixed+most)*size || len(r.kept) != len(tex.kept) {
+	if most := 8 << 20 / size; a.Most() != lineKinds+3+most || len(tex.kept) != (tex.fixed+most)*size || len(r.kept) != len(tex.kept) {
 		t.Errorf("full, a texture that is to have %d slots keeps %d bytes and a raster %d, want %d glyphs", a.Most(), len(tex.kept), len(r.kept), most)
 	}
 }
@@ -1317,7 +1317,7 @@ func (d *drawer) take(made, frame []byte) (changed []int) {
 	}
 	for r := range n {
 		i, c := int(word(frame, 3+4*r)), [3]uint32{word(frame, 4+4*r), word(frame, 5+4*r), word(frame, 6+4*r)}
-		if attrs := terminal.Attr(c[1]>>24 | c[2]>>24<<8); attrs&(terminal.AttrWide|terminal.AttrSpacer) != 0 {
+		if attrs := terminal.Attr(c[1]>>24 | c[2]>>24<<8); attrs>>6&3 < 3 && attrs&(terminal.AttrWide|terminal.AttrSpacer) != 0 {
 			d.t.Fatalf("cell %d's record has a pair's bits, %#x", i, attrs)
 		}
 		if slot := int(int32(c[0])); slot >= 0 && (slot >= len(d.handed) || !d.handed[slot]) {
@@ -1368,6 +1368,9 @@ func (d *drawer) pixels() []byte {
 			over(4, fg)
 		}
 		if line := int(attrs >> 6 & 3); line != 0 { // the cursor's
+			if line == 3 {
+				line += int(attrs >> 13 & 3)
+			}
 			ink, ok := d.under[cursorInk]
 			if !ok {
 				ink = fg
@@ -1640,8 +1643,8 @@ func TestAFaceIsToldTheLineTheFontsLettersStandOn(t *testing.T) {
 
 // TestALineLiesInItsCellAndJoinsTheNext: at any size a line's bars lie in the cell; a
 // single and a double underline, a strikethrough and the cursor's underline reach
-// both its edges, the cursor's bar its head and foot from the left one, a wave has
-// a bar in each column, no more than its thickness from the next one's, the next
+// both its edges, the cursor's bar its head and foot from the left one, its hollow block
+// all four, less the one between a pair's halves, a wave has a bar in each column, no more than its thickness from the next one's, the next
 // cell's first among them, and dots keep a gap to the next cell's
 func TestALineLiesInItsCellAndJoinsTheNext(t *testing.T) {
 	for w := 1; w <= 40; w++ {
@@ -1668,6 +1671,13 @@ func TestALineLiesInItsCellAndJoinsTheNext(t *testing.T) {
 					case kind == lineBar:
 						if b.x != 0 || b.y != 0 || b.h != h || len(bars) != 1 {
 							t.Fatalf("%dx%d: the cursor's bar is at %+v", w, h, bars)
+						}
+					case kind >= lineHollow:
+						thick := min(max(1, (h+8)/16), w, h)
+						left, right := kind != lineHollowRight, kind != lineHollowLeft
+						if want := 2 + map[bool]int{true: 1}[left] + map[bool]int{true: 1}[right]; len(bars) != want ||
+							left && !slices.Contains(bars, bar{0, 0, thick, h}) || right && !slices.Contains(bars, bar{w - thick, 0, thick, h}) {
+							t.Fatalf("%dx%d: the hollow block, line %d, is %+v", w, h, kind, bars)
 						}
 					case kind != lineCurly && kind != lineDotted && (b.x != 0 || b.w != w):
 						t.Fatalf("%dx%d: line %d stops short of an edge: %+v", w, h, kind, b)

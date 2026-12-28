@@ -15,7 +15,7 @@ import (
 )
 
 // TestAPageDrawsALineOnTheRastersPixels: at any size of cell web/page.js draws each
-// underline, a strikethrough and the cursor's underline and bar on the pixels glyph's
+// underline, a strikethrough and the cursor's underline, bar and hollow block on the pixels glyph's
 // raster has them on
 func TestAPageDrawsALineOnTheRastersPixels(t *testing.T) {
 	src, err := os.ReadFile("web/page.js")
@@ -33,11 +33,17 @@ func TestAPageDrawsALineOnTheRastersPixels(t *testing.T) {
 			for kind, line := range []struct {
 				attrs  terminal.Attr
 				cursor terminal.CursorShape
+				half   int // the cell of a pair compared
 			}{{attrs: terminal.AttrUnderline}, {attrs: terminal.AttrUnderlineDouble}, {attrs: terminal.AttrUnderlineCurly},
 				{attrs: terminal.AttrUnderlineDotted}, {attrs: terminal.AttrStrikethrough},
-				{cursor: terminal.CursorUnderline}, {cursor: terminal.CursorBar}} {
+				{cursor: terminal.CursorUnderline}, {cursor: terminal.CursorBar}, {cursor: terminal.CursorHollow},
+				{cursor: terminal.CursorHollow}, {cursor: terminal.CursorHollow, half: 1}} {
 				raster.SetCursor(terminal.Cursor{Visible: line.cursor != 0, Shape: line.cursor})
-				raster.Flush([]terminal.Cell{{Rune: ' ', Fg: color.RGB{R: 255}, Attrs: line.attrs}}, 1, 1)
+				cells := []terminal.Cell{{Rune: ' ', Fg: color.RGB{R: 255}, Attrs: line.attrs}}
+				if kind > 7 { // black on black, where the cursor alone shows
+					cells = []terminal.Cell{{Rune: '一', Attrs: terminal.AttrWide}, {Attrs: terminal.AttrSpacer}}
+				}
+				raster.Flush(cells, len(cells), 1)
 				got, bars := make([]byte, cw*ch), lineBars.Invoke(kind, cw, ch)
 				for i := range bars.Length() {
 					at := func(k int) int { return bars.Index(i).Index(k).Int() }
@@ -48,8 +54,8 @@ func TestAPageDrawsALineOnTheRastersPixels(t *testing.T) {
 					}
 				}
 				for i, set := range got {
-					if raster.Pix()[4*i] != set {
-						t.Fatalf("a %dx%d cell's line %d: the page has pixel %d,%d at %d, the raster at %d", cw, ch, kind, i%cw, i/cw, set, raster.Pix()[4*i])
+					if has := raster.Pix()[4*(i/cw*len(cells)*cw+line.half*cw+i%cw)]; has != set {
+						t.Fatalf("a %dx%d cell's line %d: the page has pixel %d,%d at %d, the raster at %d", cw, ch, kind, i%cw, i/cw, set, has)
 					}
 				}
 			}

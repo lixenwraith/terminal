@@ -705,6 +705,7 @@ void main() {
 	}
 	if (flag(b.a, 4.0) > 0.0 && level(4.0, at) > 0.0) rgb = f.bgr;
 	float over = floor(f.a / 64.0); // the cursor's line, 0 for none
+	if (over > 2.0) over += mod(floor(b.a / 32.0), 4.0); // around a pair's half
 	if (over > 0.0 && level(4.0 + over, at) > 0.0) {
 		if (ink.r < 0.0) rgb = f.bgr;
 		else rgb = ink;

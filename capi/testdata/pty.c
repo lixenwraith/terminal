@@ -107,7 +107,7 @@ static void *drawing(void *t) {
 		lxt_flush_extras(t, frame, i % 5 ? plane : NULL, 80, 24);
 		lxt_show_cursor(t, i % 2);
 		lxt_move_cursor(t, i, 0);
-		lxt_set_cursor_shape(t, i % 7);
+		lxt_set_cursor_shape(t, i % 9);
 	}
 	lxt_set_title(t, "drawn", 5);
 	lxt_copy(t, LXT_SELECTION_CLIPBOARD, "drawn", 5);

@@ -58,8 +58,9 @@ func (o overlay) mark(m []uint64) {
 }
 
 // The cursor's lines in a CellFrame's record, over its foreground, in bits of the
-// attributes that CellColors leaves clear, and behind the records the word ahead of their
-// color, which no cell's index is
+// attributes that CellColors leaves clear: both are the hollow block's, a pair's half of
+// which is told by AttrWide and AttrSpacer. Behind the records cursorInk, which no cell's
+// index is, goes ahead of their color.
 const cursorUnderline, cursorBar, cursorInk = 0x40 << 24, 0x80 << 24, 0xfffffffe
 
 // cellRecords is how many records frame holds, 0 for one CellFrame did not lay out
@@ -89,6 +90,15 @@ func (o overlay) draw(frame []byte) {
 			fg |= cursorUnderline
 		case CursorBar:
 			fg |= cursorBar
+		case CursorHollow:
+			fg |= cursorUnderline | cursorBar
+			if o.to-o.from == 2 {
+				half := uint32(AttrWide)
+				if int(le.Uint32(rec)) > o.from {
+					half = uint32(AttrSpacer)
+				}
+				bg |= half << 16
+			}
 		}
 		le.PutUint32(rec[8:], fg)
 		le.PutUint32(rec[12:], bg)

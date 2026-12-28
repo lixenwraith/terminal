@@ -25,8 +25,9 @@ type Host interface {
 	SetKeyReport(report KeyReport, allow KeySource) error
 }
 
-// CursorShape is a cursor's shape and whether it blinks, as DECSCUSR numbers
-// them; a number it has not is CursorDefault
+// CursorShape is a cursor's shape and whether it blinks, as DECSCUSR numbers them, and
+// behind those a hollow block, a host's alone: a terminal, which draws its own as its
+// window loses the focus, is asked for a block. Any other number is CursorDefault.
 type CursorShape uint8
 
 const (
@@ -37,28 +38,37 @@ const (
 	CursorUnderline
 	CursorBarBlink
 	CursorBar
+	CursorHollowBlink
+	CursorHollow
 )
 
-// known is s, or CursorDefault for a number DECSCUSR has not
+// known is s, or CursorDefault for a number that is none's
 func (s CursorShape) known() CursorShape {
-	if s > CursorBar {
+	if s > CursorHollow {
 		return CursorDefault
 	}
 	return s
 }
 
-// blinks is whether s does: DECSCUSR numbers each shape blinking at an odd number
-// and steady at the next
+// nested is s as a terminal has it
+func (s CursorShape) nested() CursorShape {
+	if s > CursorBar {
+		return s - CursorBar
+	}
+	return s
+}
+
+// blinks is whether s does: each shape blinks at an odd number and is steady at the next
 func (s CursorShape) blinks() bool { return s&1 != 0 }
 
 // steady is s without its blink, as a host draws it
 func (s CursorShape) steady() CursorShape { return max(s+s&1, CursorBlock) }
 
-// Cursor is a Terminal's cursor as a host draws it while Visible, over the cell at
-// X, Y: CursorBlock is the cell in reverse video, as a terminal draws its block,
-// CursorUnderline a line at its foot and CursorBar one down its left edge, both in
-// its foreground, but as Colors has it. It lies beside a frame's cells: to those a frame changes a host
-// adds the cells it drew the cursor over and those it is over now.
+// Cursor is a Terminal's cursor as a host draws it while Visible, over the cell at X, Y
+// in what Colors gives: CursorBlock is the cell in reverse video, as a terminal draws it,
+// CursorUnderline a line at its foot, CursorBar one down its left edge and CursorHollow one
+// around it. It lies beside a frame's cells: to those a frame changes a host adds the
+// cells it drew the cursor over and those it is over now.
 type Cursor struct {
 	X, Y    int
 	Visible bool

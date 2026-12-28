@@ -1671,7 +1671,7 @@ func TestAGPUDrawsACellAsTheRasterDoes(t *testing.T) {
 			if page > 0 {
 				continue
 			}
-			for i, shape := range []terminal.CursorShape{terminal.CursorBlock, terminal.CursorUnderline, terminal.CursorBar} {
+			for i, shape := range []terminal.CursorShape{terminal.CursorBlock, terminal.CursorUnderline, terminal.CursorBar, terminal.CursorHollow} {
 				frame[i*cols+cols/2].Fg = frame[i*cols+cols/2].Bg
 				w.Flush(frame, cols, len(frame)/cols)
 				for _, x := range []int{0, 3, cols - 1 - i, cols / 2} { // a pair's left half, another's right, a glyph
@@ -1777,7 +1777,7 @@ func TestAFrameUploadsTheSlotsItMade(t *testing.T) {
 		if font.Fallback == nil {
 			most = font.Len() * w.cw * w.ch
 		}
-		const fixed = 7 + 3 // the lines, and ▯ in a column and across a pair
+		const fixed = 10 + 3 // the lines, and ▯ in a column and across a pair
 		if spare := rooms[0] - uploaded; len(rooms) != 1 || uploaded != fixed*size || spare < most-size || spare > most+1<<18 {
 			t.Errorf("the masks made have room for %v pixels, %d uploaded", rooms, uploaded)
 		}

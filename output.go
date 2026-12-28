@@ -293,8 +293,8 @@ func (o *outputBuffer) flush(cells []Cell, width, height int) {
 func (o *outputBuffer) appendCursor(b []byte) []byte {
 	c := &o.cursor
 	if c.Visible {
-		if c.Shape != o.cursorShape {
-			b, o.cursorShape = appendCursorShape(b, c.Shape), c.Shape
+		if shape := c.Shape.nested(); shape != o.cursorShape {
+			b, o.cursorShape = appendCursorShape(b, shape), shape
 		}
 		b = o.moveCursorTo(b, max(min(c.X, o.width-1), 0), max(min(c.Y, o.height-1), 0))
 	}

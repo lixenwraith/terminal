@@ -493,7 +493,7 @@ func FuzzTheScreenShowsEachFrame(f *testing.F) {
 				change(rng.IntN(len(frame)/2 + 1))
 			}
 			if rng.IntN(2) == 0 {
-				cursor := Cursor{X: rng.IntN(w+4) - 2, Y: rng.IntN(h+4) - 2, Visible: rng.IntN(4) > 0, Shape: CursorShape(rng.IntN(7))}
+				cursor := Cursor{X: rng.IntN(w+4) - 2, Y: rng.IntN(h+4) - 2, Visible: rng.IntN(4) > 0, Shape: CursorShape(rng.IntN(9))}
 				plain.cursor, rep.cursor = cursor, cursor
 			}
 			switch rng.IntN(8) {
@@ -512,7 +512,7 @@ func FuzzTheScreenShowsEachFrame(f *testing.F) {
 				o.flushExtras(frame, plane, w, h)
 				v, out, c := screens[s], string(o.buf), o.cursor
 				v.play(t, out)
-				if at := [2]int{max(min(c.X, w-1), 0), max(min(c.Y, h-1), 0)}; v.shown != c.Visible || v.shown && (at != [2]int{v.x, v.y} || v.shape != c.Shape) {
+				if at := [2]int{max(min(c.X, w-1), 0), max(min(c.Y, h-1), 0)}; v.shown != c.Visible || v.shown && (at != [2]int{v.x, v.y} || v.shape != c.Shape.nested()) {
 					t.Fatalf("%dx%d, frame %d: the cursor is at %d,%d in shape %d, shown %v; want %+v", w, h, k, v.x, v.y, v.shape, v.shown, c)
 				}
 				if begin, end := string(csiSyncBegin), string(csiSyncEnd); strings.Contains(out, begin) &&

@@ -225,6 +225,8 @@ pub const LXT_CURSOR_UNDERLINE_BLINK: u8 = 3;
 pub const LXT_CURSOR_UNDERLINE: u8 = 4;
 pub const LXT_CURSOR_BAR_BLINK: u8 = 5;
 pub const LXT_CURSOR_BAR: u8 = 6;
+pub const LXT_CURSOR_HOLLOW_BLINK: u8 = 7;
+pub const LXT_CURSOR_HOLLOW: u8 = 8;
 
 // Selection
 pub const LXT_SELECTION_CLIPBOARD: u8 = 0;

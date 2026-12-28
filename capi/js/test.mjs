@@ -61,7 +61,7 @@ const tests = {
         t.flush(new lxt.Frame(1, 1)); // dropped, as before init
         assert.equal(t.copy(lxt.SELECTION_PRIMARY, '\u00e9'.repeat(400)), false);
         assert.throws(() => t.copy(lxt.SELECTION_PRIMARY + 1, ''), RangeError);
-        assert.throws(() => t.setCursorShape(lxt.CURSOR_BAR + 1), RangeError);
+        assert.throws(() => t.setCursorShape(lxt.CURSOR_HOLLOW + 1), RangeError);
         assert.deepEqual(['e\u0301', ''].map(s => t.setCluster(lxt.CLUSTER_FIRST, s)), [true, false]);
         assert.deepEqual(['u:' + 'a'.repeat(400), ''].map(s => t.setLink(0xffffffff, s)), [true, false]);
         assert.throws(() => t.setCluster(lxt.CLUSTER_FIRST - 1, 'a'), RangeError);

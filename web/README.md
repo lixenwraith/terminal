@@ -166,7 +166,7 @@ None runs before `open` has returned.
   as U+FFFD. A cluster is one string, joined as the font joins it, centered in its
   cell or its pair; named again, it is drawn again in the slots it has.
 - Lines: an underline in each shape, in the text's color or its own, a strikethrough
-  and the cursor's underline and bar are drawn in code, on the pixels
+  and the cursor's underline, bar and hollow block are drawn in code, on the pixels
   [`glyph`](../glyph/README.md#lines) has them on. A cell's blink is steady; a
   blinking cursor comes and goes in the program's frames.
 - A title, a copy and a bell the program asks for (`Terminal.SetTitle`, `Copy`,
@@ -286,9 +286,10 @@ and background as `0xRRGGBB`, the top byte of each the cell's attributes,
           underline
     0x80  the cursor's bar
 
-Reverse, dim and a block cursor are in the colors, and any other bit is clear. A
-wide rune is two records, the rune in both, and a cursor's block or underline is
-over both, its bar over the first. Behind the records, for each whose underline has a
+0x40 and 0x80 over the foreground are together the cursor's hollow block. Reverse, dim
+and a block cursor are in the colors, and any other bit is clear. A wide rune is two
+records, the rune in both, and a cursor is over both but as a bar, which is over the
+first. Behind the records, for each whose underline has a
 color of its own and in their order, come two words: the cell's index and the color as
 `0xRRGGBB`; and behind those `0xfffffffe` and the color of the cursor's line, in each frame
 it lies over in one that is not its cell's foreground. Each frame is answered with `drawn`; Go sends the next after it.

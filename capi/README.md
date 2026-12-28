@@ -95,7 +95,8 @@ int main(void) {
   where the number names one now and 0 where not, which the wrappers give as a bool.
 - The cursor: `lxt_show_cursor`, `lxt_move_cursor` and `lxt_set_cursor_shape` hold
   from frame to frame, and a shown cursor's frame ends at it, inside its own
-  update. A program places it ahead of `lxt_flush`.
+  update. A program places it ahead of `lxt_flush`. A terminal is asked for a block
+  where the shape is hollow.
 - Title, clipboard and bell: `lxt_set_title`, `lxt_copy` and `lxt_bell` are the Go
   package's, as the [README](../README.md#title-clipboard-and-bell) has them: a
   title is text alone, cut at 1024 bytes, and `lxt_fini` gives the terminal's own

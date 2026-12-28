@@ -327,6 +327,8 @@ typedef void (*lxt_resize_fn)(void *ctx, int cols, int rows);
 #define LXT_CURSOR_UNDERLINE 4
 #define LXT_CURSOR_BAR_BLINK 5
 #define LXT_CURSOR_BAR 6
+#define LXT_CURSOR_HOLLOW_BLINK 7
+#define LXT_CURSOR_HOLLOW 8
 
 /* Selection */
 #define LXT_SELECTION_CLIPBOARD 0

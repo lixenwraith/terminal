@@ -39,7 +39,7 @@ int main() {
 	EXPECT(t.set_cluster(LXT_CLUSTER_FIRST, "e\xcc\x81") && !t.set_cluster(LXT_CLUSTER_FIRST, {}) && !t.set_cluster('e', "e"));
 	EXPECT(t.set_link(7, "u:7") && !t.set_link(7, {}) && !t.set_link(0, "u:7"));
 
-	EXPECT(t.set_cursor_shape(LXT_CURSOR_BAR) == LXT_OK && t.set_cursor_shape(LXT_CURSOR_BAR + 1) == LXT_EINVAL);
+	EXPECT(t.set_cursor_shape(LXT_CURSOR_BAR) == LXT_OK && t.set_cursor_shape(LXT_CURSOR_HOLLOW + 1) == LXT_EINVAL);
 	EXPECT(t.set_title("title") == LXT_OK && t.set_title({}) == LXT_OK && t.bell() == LXT_OK);
 	EXPECT(!t.copy(LXT_SELECTION_PRIMARY, "text") && !t.copy(-1, "text"));
 

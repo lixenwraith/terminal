@@ -679,8 +679,8 @@ type Texture struct {
 }
 
 // NewTexture has the slots every drawer needs: an underline single, double, curly and dotted, a
-// strikethrough and the cursor's underline and bar, then the glyph of a rune no face has, and
-// that across a pair
+// strikethrough, the cursor's underline, bar and hollow block and a pair's halves of that, then
+// the glyph of a rune no face has, and that across a pair
 func NewTexture(a *Atlas) *Texture {
 	t := &Texture{glyphs: newGlyphs(a)}
 	t.mask = make([]byte, 2*t.size())

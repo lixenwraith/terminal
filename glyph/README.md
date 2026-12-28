@@ -129,8 +129,9 @@ offset     size   field
                   a pixel, 255 where it covers all of it and 0 where none
 ```
 
-Slots 0 to 6 are [lines](#lines): an underline single, double, curly and dotted, a
-strikethrough, and the cursor's underline and bar. Behind them are ▯ and the two halves of it
+Slots 0 to 9 are [lines](#lines): an underline single, double, curly and dotted, a
+strikethrough, the cursor's underline and bar, and its hollow block, whole and around a pair's
+left and right half. Behind them are ▯ and the two halves of it
 across a pair, where the font has one or a U+FFFD, and all those stay. `Texture.Frame` makes
 the others as a frame first names them, one for a glyph in a column and two for one in a pair,
 in the frame's order or where one was given up; a blank glyph has none and is painted as
@@ -200,14 +201,18 @@ over the foreground        over the background
 0x80  the cursor's bar
 ```
 
+0x40 and 0x80 together are the cursor's hollow block, and then 0x20 or 0x40 over the background
+says that the cell is a pair's left or right half.
+
 A drawer paints the background, then the slot in the foreground, which is the
 glyph in its face already, then the lines over it: the slot of the underline's
 shape, 0 to 3, in its own color where the frame gives it one, then slot 4 in the foreground,
-then the cursor's, 5 or 6, in the color the frame gives that or in the foreground. A wide rune is two records, a
-change to either half sending both, each with a slot of its own half, painted as any
-other: `Texture.Frame` clears the two bits, 0x20 and 0x40 over the background, by which
-`terminal.CellFrame` marks the halves. A blink is drawn steady here, its bit there for a
-drawer that would blink.
+then the cursor's, 5, 6, or 7 to 9 around a cell or a pair's half, in the color the frame
+gives that or in the foreground. A wide rune is two records, a change to either half sending
+both, each with a slot of its own half, painted as any other: `Texture.Frame` clears the two
+bits, 0x20 and 0x40 over the background, by which `terminal.CellFrame` marks the halves, but
+for the hollow block over them. A blink is drawn steady here, its bit there for a drawer that
+would blink.
 
 `Raster.Frame`, the picture itself, for a drawer that cannot paint cells, the
 cursor `Raster.SetCursor` was handed last drawn in it:
@@ -245,7 +250,8 @@ every division whole, a line is `thick = max(1, (h+8)/16)` rows and lies in the
   rows, dot `i` from column `i*w/n`
 - a strikethrough: from row `(h*11/10 - thick)/2`
 - the cursor's: an underline of the last `max(1, (h+4)/8)` rows, and a bar of the
-  first `max(1, (w+4)/8)` columns
+  first `max(1, (w+4)/8)` columns; the hollow block is `thick` along each edge of its cell,
+  or of its pair
 
 The cursor is in its cell's two colors, a block swapping them, but where they are too near each
 other to tell, white, or black over a light background (`terminal.Cursor.Colors`).

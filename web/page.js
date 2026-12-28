@@ -89,11 +89,11 @@ void main() {
     float lines = floor(texture2D(u_lines, cuv).a * 255.0 + 0.5);
     if (mod(lines, 8.0) > 0.0) {
         vec3 under = fg.rgb;
-        if (lines >= 64.0) under = texture2D(u_under, cuv).rgb;
+        if (lines >= 128.0) under = texture2D(u_under, cuv).rgb;
         rgb = mix(rgb, under, mask(mod(lines, 8.0), fract(pos)));
     }
     if (mod(lines, 16.0) >= 8.0) rgb = mix(rgb, fg.rgb, mask(5.0, fract(pos)));
-    float over = mod(floor(lines / 16.0), 4.0);
+    float over = mod(floor(lines / 16.0), 8.0);
     if (over > 0.0) rgb = mix(rgb, mix(fg.rgb, u_ink.rgb, u_ink.a), mask(5.0 + over, fract(pos)));
     gl_FragColor = vec4(rgb, 1.0);
 }`;
@@ -104,10 +104,10 @@ void main() {
        none. A cell keeps its slot and 1 in two bytes, hence SLOTS_MOST. */
     const SLOTS_MOST = 0xfffe;
     // Slots 1 to LINES are an underline single, double, curly and dotted, a
-    // strikethrough, and the cursor's underline and bar. A cell keeps its underline's
-    // in a byte, a bit for each of the rest, from STRUCK on, and OWN, for an underline
-    // in a color of its own
-    const LINES = 7, STRUCK = 8, OWN = 64;
+    // strikethrough, the cursor's underline and bar, and its hollow block, whole and a
+    // pair's halves. A cell keeps its underline's in a byte, STRUCK, the cursor's past the
+    // strikethrough's from OVER on, and OWN, for an underline in a color of its own
+    const LINES = 10, STRUCK = 8, OVER = 16, OWN = 128;
     // A record's attributes, as Go's Attr has them, and the cursor over its cell
     const BOLD = 1, ITALIC = 4, UNDERLINE = 8, CURSOR = 6, STRIKETHROUGH = 0x400, SHAPE = 11, WIDE = 0x2000, SPACER = 0x4000;
     // Where a cell's index would be behind a frame's records: the cursor's color follows
@@ -272,7 +272,8 @@ void main() {
 
     /* lineBars is a line in a cell of cw by ch pixels as [x, y, w, h] each, on the
        pixels glyph's raster has it on (glyph/README.md): an underline single, double,
-       curly or dotted, a strikethrough, or the cursor's underline or bar. */
+       curly or dotted, a strikethrough, or the cursor's underline, bar or hollow block,
+       whole or a pair's left or right half. */
     function lineBars(kind, cw, ch) {
         const thick = Math.max(1, ch + 8 >> 4), under = Math.max(2, Math.floor(ch / 5));
         const thin = Math.max(1, Math.floor(under / 3)), y = ch - under + (under - thick + 1 >> 1);
@@ -302,8 +303,14 @@ void main() {
         } else if (kind === 5) {
             const foot = Math.max(1, ch + 4 >> 3);
             add(0, ch - foot, cw, foot);
-        } else {
+        } else if (kind === 6) {
             add(0, 0, Math.max(1, cw + 4 >> 3), ch);
+        } else {
+            const side = Math.min(thick, cw);
+            add(0, 0, cw, thick);
+            add(0, ch - thick, cw, thick);
+            if (kind !== 9) add(0, 0, side, ch);
+            if (kind !== 8) add(cw - side, 0, side, ch);
         }
         return bars;
     }
@@ -328,8 +335,9 @@ void main() {
         for (let i = 0, at = 3; i < n; i++, at += 4) {
             const idx = w[at], o = idx * 4, f = w[at + 2], b = w[at + 3], attrs = f >>> 24 | b >>> 24 << 8;
             const slot = slotOf(w[at + 1], attrs) + 1;
+            const over = attrs >> CURSOR & 3, half = attrs & WIDE ? 1 : attrs & SPACER ? 2 : 0;
             d.lines[idx] = (attrs & UNDERLINE ? 1 + (attrs >> SHAPE & 3) : 0) | (attrs & STRIKETHROUGH ? STRUCK : 0) |
-                (attrs >> CURSOR & 3) * 2 * STRUCK;
+                (over < 3 ? over : over + half) * OVER;
             if (w[own] === idx) {
                 const c = w[own + 1], under = d.under || (d.under = new Uint8Array(cols * rows * 4));
                 under[o] = c >>> 16 & 255; under[o + 1] = c >>> 8 & 255; under[o + 2] = c & 255;
@@ -570,7 +578,7 @@ void main() {
         if (slot >= 0) this.tint(slot, fg, o, x, y);
         if (lines & STRUCK - 1) this.tint(lines & STRUCK - 1, lines & OWN ? this.under : fg, o, x, y);
         if (lines & STRUCK) this.tint(5, fg, o, x, y);
-        const over = lines >> 4 & 3;   // the cursor's line
+        const over = lines >> 4 & 7;   // the cursor's line
         if (over) this.tint(5 + over, this.ink || fg, this.ink ? 0 : o, x, y);
     };
 

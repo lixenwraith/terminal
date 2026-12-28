@@ -243,6 +243,8 @@ func (r *Raster) overlay(cells []terminal.Cell) overlay {
 		return overlay{from, to, lineCursor, ink}
 	case terminal.CursorBar, terminal.CursorBarBlink:
 		return overlay{from, to, lineBar, ink}
+	case terminal.CursorHollow, terminal.CursorHollowBlink:
+		return overlay{from, to, lineHollow, ink}
 	}
 	return overlay{from, to, cursorBlock, ink}
 }
@@ -260,8 +262,11 @@ func (r *Raster) drawCursor(cells []terminal.Cell) {
 		if r.bgra {
 			ink.R, ink.B = ink.B, ink.R
 		}
-		stride := r.cols * r.atlas.Width * 4
-		r.line(r.pix[y*r.atlas.Height*stride+x*r.atlas.Width*4:], stride, r.over.kind, pixel(ink))
+		stride, kind := r.cols*r.atlas.Width*4, r.over.kind
+		if kind == lineHollow && r.over.to-r.over.from == 2 {
+			kind += 1 + i - r.over.from // a half of it
+		}
+		r.line(r.pix[y*r.atlas.Height*stride+x*r.atlas.Width*4:], stride, kind, pixel(ink))
 	}
 }
 
@@ -490,8 +495,9 @@ func stamp(pix, mask []byte, mix *[256]uint32, w, h, stride int, ink inked) {
 }
 
 // The kinds of line over a cell: those its attributes ask for, an underline by the
-// two bits of its shape and a strikethrough, and the cursor's, an underline and a
-// bar; cursorBlock is no line, but the cell with its colors swapped
+// two bits of its shape and a strikethrough, and the cursor's, an underline, a bar and
+// the hollow block, whole or a pair's left or right half of it; cursorBlock is no line,
+// but the cell on a ground of the cursor's
 const (
 	lineSingle = iota
 	lineDouble
@@ -500,6 +506,9 @@ const (
 	lineStrike
 	lineCursor
 	lineBar
+	lineHollow
+	lineHollowLeft
+	lineHollowRight
 	lineKinds
 	cursorBlock = lineKinds
 )
@@ -524,7 +533,8 @@ func (r *Raster) line(pix []byte, stride, kind int, fore uint32) {
 // lineBars is a kind of line in a cell of w by h pixels, on whole ones, joining the
 // next cell's: README.md gives the rule, and web/page.js draws by it too. An
 // underline lies in the rows under the letters, a wave one period to a cell; the
-// cursor's lines are an eighth of the cell, at its foot and down its left edge.
+// cursor's lines are an eighth of the cell, at its foot and down its left edge, but
+// around it as thick as an underline.
 func lineBars(kind, w, h int) (bars []bar) {
 	thick, under := max(1, (h+8)/16), max(2, h/5)
 	thin, y := max(1, under/3), h-under+(under-thick+1)/2
@@ -562,6 +572,15 @@ func lineBars(kind, w, h int) (bars []bar) {
 		add(0, h-foot, w, foot)
 	case lineBar:
 		add(0, 0, max(1, (w+4)/8), h)
+	case lineHollow, lineHollowLeft, lineHollowRight:
+		add(0, 0, w, thick)
+		add(0, h-thick, w, thick)
+		if kind != lineHollowRight {
+			add(0, 0, min(thick, w), h)
+		}
+		if kind != lineHollowLeft {
+			add(max(w-thick, 0), 0, min(thick, w), h)
+		}
 	}
 	return bars
 }

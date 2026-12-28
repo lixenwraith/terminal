@@ -78,7 +78,7 @@ func TestACursorCanBeToldFromItsCell(t *testing.T) {
 			fg = random()
 		}
 		cell, spacer := Cell{Fg: fg, Bg: bg}, Cell{Fg: random(), Bg: random()}
-		for shape := range CursorBar + 1 {
+		for shape := range CursorHollow + 1 {
 			c := Cursor{Shape: shape}
 			ink, letter := c.Colors(cell, cell)
 			block := shape.steady() == CursorBlock
