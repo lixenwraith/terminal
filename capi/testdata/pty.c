@@ -108,6 +108,7 @@ static void *drawing(void *t) {
 		lxt_show_cursor(t, i % 2);
 		lxt_move_cursor(t, i, 0);
 		lxt_set_cursor_shape(t, i % 9);
+		lxt_set_cursor_color(t, i, i % 3);
 	}
 	lxt_set_title(t, "drawn", 5);
 	lxt_copy(t, LXT_SELECTION_CLIPBOARD, "drawn", 5);
@@ -167,7 +168,8 @@ static int child(void) {
 	static char longer[(512 << 10) + 1]; // than a terminal is sent
 	REQUIRE(lxt_copy(t, LXT_SELECTION_CLIPBOARD, longer, sizeof longer) == 0, "a copy past 512 KiB went\n");
 	REQUIRE(lxt_set_title(t, "a\x1b title", 8) == LXT_OK && lxt_copy(t, LXT_SELECTION_PRIMARY, "hi", 2) == 1 &&
-	            lxt_bell(t) == LXT_OK && lxt_set_cursor_shape(t, LXT_CURSOR_BAR) == LXT_OK && lxt_show_cursor(t, 1) == LXT_OK,
+	            lxt_bell(t) == LXT_OK && lxt_set_cursor_shape(t, LXT_CURSOR_BAR) == LXT_OK && lxt_show_cursor(t, 1) == LXT_OK &&
+	            lxt_set_cursor_color(t, 0xff8000, 1) == LXT_OK,
 	        "title, copy, bell and cursor\n");
 	REQUIRE(lxt_flush_extras(t, cells, extras, cols, rows) == LXT_OK, "flush\n");
 	say("drawn\n");
@@ -356,8 +358,8 @@ static int parent(const char *self) {
 	// In order: the screen entered, each call's own, and what is given back as it is left; from
 	// the top again at NULL, the cursor, which goes ahead of a frame over a millisecond behind it
 	static const char *sent[] = {"\x1b[?1049h", "\x1b[22;0t\x1b]0;a title\x1b\\", "\x1b]52;p;aGk=\x1b\\\a", "e\xcc\x81",
-	                             "\x1b[58:2::1:2:3", "\x1b]8;id=7;u:7\x1b\\", "\x1b[23;0t", "\x1b[0 q", "\x1b[?1049l",
-	                             NULL, "\x1b[6 q", "\x1b[?25h", "\x1b[0 q"};
+	                             "\x1b[58:2::1:2:3", "\x1b]8;id=7;u:7\x1b\\", "\x1b[23;0t", "\x1b[0 q",
+	                             "\x1b]112\x1b\\", "\x1b[?1049l", NULL, "\x1b[6 q", "\x1b]12;#ff8000\x1b\\", "\x1b[?25h", "\x1b[0 q"};
 	char *left = strstr(screen, "\x1b[?1049l"); // the threads' terminals after it send cursors too
 	if (left)
 		left[8] = 0;

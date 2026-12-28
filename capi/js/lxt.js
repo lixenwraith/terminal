@@ -179,7 +179,7 @@ export function api(load) {
         sync() { check(lib().sync(this.#h), this.#h); }
         clear(rgb) { check(lib().clear(this.#h, rgb), this.#h); }
 
-        // The cursor's three calls hold from frame to frame: a shown cursor's frame
+        // The cursor's calls hold from frame to frame: a shown cursor's frame
         // ends at it, so place it ahead of flush
         showCursor(visible) { check(lib().showCursor(this.#h, visible ? 1 : 0), this.#h); }
         moveCursor(x, y) { check(lib().moveCursor(this.#h, x, y), this.#h); }
@@ -187,6 +187,11 @@ export function api(load) {
         // setCursorShape has the cursor drawn in a CURSOR_ shape; fini gives the
         // terminal its own back
         setCursorShape(shape) { check(lib().setCursorShape(this.#h, shape), this.#h); }
+
+        // setCursorColor has the cursor in rgb, 0xRRGGBB, or for null in the terminal's own
+        // color, which fini gives back. At any rate of calls the last goes with the next frame,
+        // or on its own up to 60 times a second
+        setCursorColor(rgb) { check(lib().setCursorColor(this.#h, rgb ?? 0, rgb == null ? 0 : 1), this.#h); }
 
         // setTitle names the terminal's window, less control characters and cut at
         // 1024 bytes

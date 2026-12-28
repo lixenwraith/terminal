@@ -122,6 +122,11 @@ LXT_API int lxt_set_cursor_shape(lxt_terminal *t, int shape) {
 	return lxtgo_set_cursor_shape(H(t), shape);
 }
 
+LXT_API int lxt_set_cursor_color(lxt_terminal *t, uint32_t rgb, int on) {
+	CHECK(t);
+	return lxtgo_set_cursor_color(H(t), rgb, on != 0);
+}
+
 LXT_API int lxt_set_title(lxt_terminal *t, const char *title, int len) {
 	CHECK(t);
 	if (len < 0 || (!title && len))

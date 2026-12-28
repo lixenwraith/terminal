@@ -33,6 +33,7 @@ want(t.copy(lxt.SELECTION_CLIPBOARD, 'copied \u00e9') === true, 'a copy did not 
 want(t.copy(lxt.SELECTION_CLIPBOARD, 'x'.repeat((512 << 10) + 1)) === false, 'a copy past 512 KiB went');
 t.bell();
 t.setCursorShape(lxt.CURSOR_BAR);
+t.setCursorColor(0xff8000);
 t.showCursor(true);
 f.set(1, 0, lxt.CLUSTER_FIRST, 0xffffff, 0x101418);
 f.text(2, 0, 'ul', 0xffffff, null, lxt.ATTR_UNDERLINE);

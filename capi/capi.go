@@ -386,6 +386,17 @@ func lxtgo_set_cursor_shape(p C.uintptr_t, shape C.int) (rc C.int) {
 	return C.LXT_OK
 }
 
+//export lxtgo_set_cursor_color
+func lxtgo_set_cursor_color(p C.uintptr_t, rgb C.uint32_t, on C.int) (rc C.int) {
+	h := lookup(p)
+	if h == nil {
+		return C.LXT_EINVAL
+	}
+	defer h.rescue(&rc)
+	h.t.SetCursorColor(ink(rgb, false), on != 0)
+	return C.LXT_OK
+}
+
 //export lxtgo_set_title
 func lxtgo_set_title(p C.uintptr_t, title *C.char, n C.int) (rc C.int) {
 	h := lookup(p)

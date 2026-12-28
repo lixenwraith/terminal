@@ -211,6 +211,7 @@ CALL(clear, 2, lxt_clear(h->t, u32(env, argv[1])))
 CALL(showCursor, 2, lxt_show_cursor(h->t, I(1)))
 CALL(moveCursor, 3, lxt_move_cursor(h->t, I(1), I(2)))
 CALL(setCursorShape, 2, lxt_set_cursor_shape(h->t, I(1)))
+CALL(setCursorColor, 3, lxt_set_cursor_color(h->t, u32(env, argv[1]), I(2)))
 CALL(bell, 1, lxt_bell(h->t))
 CALL(blockedNs, 1, lxt_blocked_ns(h->t))
 CALL(wake, 1, lxt_wake(h->t))
@@ -469,8 +470,8 @@ NAPI_MODULE_INIT() {
 	static const napi_property_descriptor calls[] = {
 		EXPORT(abi), EXPORT(open), EXPORT(init), EXPORT(fini), EXPORT(free), EXPORT(error), EXPORT(size),
 		EXPORT(colorMode), EXPORT(flush), EXPORT(sync), EXPORT(clear), EXPORT(showCursor), EXPORT(moveCursor),
-		EXPORT(setCursorShape), EXPORT(setTitle), EXPORT(copy), EXPORT(bell), EXPORT(blockedNs), EXPORT(take),
-		EXPORT(watch), EXPORT(unwatch), EXPORT(wake), EXPORT(setMouse),
+		EXPORT(setCursorShape), EXPORT(setCursorColor), EXPORT(setTitle), EXPORT(copy), EXPORT(bell),
+		EXPORT(blockedNs), EXPORT(take), EXPORT(watch), EXPORT(unwatch), EXPORT(wake), EXPORT(setMouse),
 		EXPORT(setPaste), EXPORT(setFocus), EXPORT(setSignals), EXPORT(setKeyReport), EXPORT(suspend),
 		EXPORT(guard),
 		EXPORT(cellRune), EXPORT(emergencyReset), EXPORT(text), EXPORT(fill), EXPORT(flushExtras),

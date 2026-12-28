@@ -416,7 +416,7 @@ impl Terminal {
         self.check(unsafe { sys::lxt_clear(self.raw(), rgb) })
     }
 
-    /// Shows or hides the cursor. Its three calls hold from frame to frame: a shown
+    /// Shows or hides the cursor. Its calls hold from frame to frame: a shown
     /// cursor's frame ends at it, so place it ahead of `flush`
     pub fn show_cursor(&self, visible: bool) -> Result<()> {
         self.check(unsafe { sys::lxt_show_cursor(self.raw(), visible.into()) })
@@ -429,6 +429,14 @@ impl Terminal {
     /// Has the cursor drawn in `shape`; `fini` gives the terminal its own back
     pub fn set_cursor_shape(&self, shape: CursorShape) -> Result<()> {
         self.check(unsafe { sys::lxt_set_cursor_shape(self.raw(), shape.0.into()) })
+    }
+
+    /// Has the cursor in `rgb`, 0xRRGGBB, or for `None` in the terminal's own color, which
+    /// `fini` gives back. At any rate of calls the last goes with the next frame, or on its
+    /// own up to 60 times a second
+    pub fn set_cursor_color(&self, rgb: Option<u32>) -> Result<()> {
+        let on = rgb.is_some().into();
+        self.check(unsafe { sys::lxt_set_cursor_color(self.raw(), rgb.unwrap_or(0), on) })
     }
 
     /// Names the terminal's window, less control characters and cut at 1024 bytes;

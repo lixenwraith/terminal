@@ -280,6 +280,12 @@ class Terminal:
         """Has the cursor drawn in a CURSOR_ shape; fini gives the terminal its own back."""
         _check(lib.lxt_set_cursor_shape(self._h, shape), self._h)
 
+    def set_cursor_color(self, rgb):
+        """Has the cursor in rgb, 0xRRGGBB, or for None in the terminal's own color, which fini
+        gives back. At any rate of calls the last goes with the next frame, or on its own up to
+        60 times a second."""
+        _check(lib.lxt_set_cursor_color(self._h, rgb or 0, rgb is not None), self._h)
+
     def set_title(self, title):
         """Names the terminal's window, less control characters and cut at 1024 bytes."""
         b = _bytes(title)

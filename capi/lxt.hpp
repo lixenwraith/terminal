@@ -79,6 +79,7 @@ class Terminal {
 	int show_cursor(bool visible) { return lxt_show_cursor(t_, visible); }
 	int move_cursor(int x, int y) { return lxt_move_cursor(t_, x, y); }
 	int set_cursor_shape(int shape) { return lxt_set_cursor_shape(t_, shape); }
+	int set_cursor_color(std::uint32_t rgb, bool on = true) { return lxt_set_cursor_color(t_, rgb, on); }
 	int set_title(std::string_view title) { return lxt_set_title(t_, title.data(), length(title)); }
 	// copy is whether the text went, which is no word of its arrival
 	bool copy(int selection, std::string_view text) { return lxt_copy(t_, selection, text.data(), length(text)) > 0; }
