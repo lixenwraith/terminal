@@ -1,7 +1,8 @@
-// Package glyph is a bitmap font of several cell sizes, its strikes; the software
-// raster that draws a cell grid with one, which a host shows as it is or checks a
-// cell drawer of its own against; and what a drawer in another runtime paints
-// from, a strike as one texture and frames encoded for it, as README.md lays out.
+// Package glyph is a font of outlines, drawn in a cell of any size with its strokes on whole
+// pixels and its edges in shades; the software raster that draws a cell grid with one, which a
+// host shows as it is or checks a cell drawer of its own against; and what a drawer in another
+// runtime paints from, a font at a size as one texture and frames encoded for it, as README.md
+// lays out.
 package glyph
 
 import (
@@ -18,21 +19,24 @@ import (
 	"github.com/lixenwraith/terminal"
 )
 
-// Font is one face at several cell sizes, its strikes, read where a font file's
-// bytes lie: the README lays the file out
+// Font is one face, its outlines read where a font file's bytes lie: the README lays the file
+// out
 type Font struct {
 	Name string
 	// The face in bold, in italic and in both, nil for none, which a program sets: a
-	// styled cell of a rune one lacks, or at a size it lacks, is drawn regular
+	// styled cell of a rune one lacks is drawn regular
 	Bold, Italic, BoldItalic *Font
-	// Fallback draws a rune no strike holds, the first that has it. A program sets it on
-	// the font itself, whose strikes a copy still draws with, before a window, a view, a raster
+	// Fallback draws a rune the font lacks, the first that has it. A program sets it on
+	// the font itself, with which a copy still draws, before a window, a view, a raster
 	// or a texture is made of it; a styled cell asks its own face's, then the regular's.
 	Fallback []Face
 
-	runes   []byte   // a little-endian word a glyph, ascending
-	blocks  []block  // where each is among them, by 64 code points up to the last one's
-	strikes []*Atlas // smallest first
+	measures
+	least, own int     // how many pixels tall the smallest cell is, and the font's own
+	runes      []byte  // a little-endian word a glyph, ascending
+	where      []byte  // and one for the byte of outlines its outline starts at
+	blocks     []block // where each is among the runes, by 64 code points up to the last one's
+	outlines   []byte
 }
 
 // block is which of 64 code points in a row a font holds, a bit each from the first, and
@@ -53,109 +57,112 @@ type Face interface {
 	Cover(mask []byte, runes []rune, width, height, baseline int) bool
 }
 
-// Atlas is one strike of a Font. A glyph's rows are whole bytes each, the leftmost
-// column the first one's highest bit, so a cell is at most 32 pixels wide.
+// Atlas is a Font at one size of cell, in pixels
 type Atlas struct {
 	Width, Height int
 	font          *Font
-	stride        int    // bytes a row
-	rows          []byte // every glyph's rows, in the order of the font's runes
+	lay           layout
 }
 
-const magic = "TGF1"
+const (
+	magic  = "TGF2"
+	header = 52 // the bytes ahead of a font file's name
+)
 
 // Parse reads a font file, as tool/font-atlas writes it. The font keeps data and
 // reads its glyphs from it, so the caller leaves it as it is.
 func Parse(data []byte) (*Font, error) {
 	le := binary.LittleEndian
-	if len(data) < 12 || string(data[:4]) != magic {
+	if len(data) < header || string(data[:4]) != magic {
 		return nil, errors.New("font file: no " + magic + " header")
 	}
-	n, l, g := int(le.Uint16(data[4:])), int(le.Uint16(data[6:])), int64(le.Uint32(data[8:]))
-	rest, named := data[12:], (l+3)&^3
-	sized := func() error {
-		return fmt.Errorf("font file: %d bytes are not the %d strikes of %d glyphs it counts", len(data), n, g)
+	f := &Font{least: int(le.Uint16(data[6:])), own: int(le.Uint16(data[8:]))}
+	f.wide = int32(le.Uint16(data[10:]))
+	for i := range f.heights {
+		f.heights[i] = int32(int16(le.Uint16(data[12+2*i:])))
 	}
-	// 64 bits wide, so counts a file made up cannot wrap
-	if n < 1 || int64(len(rest)) < int64(named)+4*g+4*int64(n) {
-		return nil, sized()
+	for i := range 12 {
+		f.lines[i/6][i%6] = int32(int16(le.Uint16(data[24+2*i:])))
 	}
-	name, runes := rest[:named], rest[named:named+4*int(g)]
-	rest = rest[len(name)+len(runes):]
+	if f.least < 2 || f.own < f.least || f.wide < 1 || f.wide > 1<<14 || f.heights[1] > 0 || f.heights[2] < 1 ||
+		!slices.IsSorted(f.heights[:]) || !slices.IsSorted(f.lines[0][:]) || !slices.IsSorted(f.lines[1][:]) {
+		return nil, errors.New("font file: its measures are no face's")
+	}
+	l, g := int(le.Uint16(data[4:])), int64(le.Uint32(data[48:]))
+	rest, named := data[header:], (l+3)&^3
+	if int64(len(rest)) < int64(named)+8*g { // 64 bits wide, so a count a file made up cannot wrap
+		return nil, fmt.Errorf("font file: %d bytes do not hold the %d glyphs it counts", len(data), g)
+	}
+	name := rest[:named]
 	if !utf8.Valid(name[:l]) || string(name[l:]) != "\x00\x00\x00"[:named-l] {
 		return nil, errors.New("font file: the name is not UTF-8 padded with zero bytes")
 	}
-	for i := 0; i < len(runes); i += 4 {
-		if r := le.Uint32(runes[i:]); r > utf8.MaxRune || i > 0 && r <= le.Uint32(runes[i-4:]) {
-			return nil, fmt.Errorf("font file: glyph %d is %#x, not a code point above the one before", i/4, r)
+	f.Name, rest = string(name[:l]), rest[named:]
+	f.runes, f.where, f.outlines = rest[:4*g], rest[4*g:8*g], rest[8*g:]
+	for i := range f.Len() {
+		r := le.Uint32(f.runes[4*i:])
+		if r > utf8.MaxRune || i > 0 && r <= le.Uint32(f.runes[4*i-4:]) {
+			return nil, fmt.Errorf("font file: glyph %d is %#x, not a code point above the one before", i, r)
+		}
+		if at := le.Uint32(f.where[4*i:]); int64(at) >= int64(len(f.outlines)) {
+			return nil, fmt.Errorf("font file: glyph %d lies at byte %d of %d", i, at, len(f.outlines))
 		}
 	}
-	f := &Font{Name: string(name[:l]), runes: runes, strikes: make([]*Atlas, 0, n)}
 	if g > 0 {
-		f.blocks = make([]block, le.Uint32(runes[len(runes)-4:])>>6+1)
+		f.blocks = make([]block, f.rune(f.Len()-1)>>6+1)
 	}
 	for i := range f.Len() {
-		r := le.Uint32(runes[4*i:])
+		r := f.rune(i)
 		b := &f.blocks[r>>6]
 		if b.held == 0 {
 			b.before = i
 		}
 		b.held |= 1 << (r & 63)
 	}
-	for i := range n {
-		if len(rest) < 4 {
-			return nil, sized()
-		}
-		w, h := int(le.Uint16(rest)), int(le.Uint16(rest[2:]))
-		if w < 1 || w > 32 || h < 1 || i > 0 && h <= f.strikes[i-1].Height {
-			return nil, fmt.Errorf("font file: strike %d is %dx%d, not 1-32 wide and taller than the one before", i, w, h)
-		}
-		a := &Atlas{Width: w, Height: h, font: f, stride: (w + 7) / 8}
-		size := g * int64(h*a.stride)
-		if int64(len(rest)-4) < size {
-			return nil, sized()
-		}
-		a.rows, rest = rest[4:4+int(size)], rest[4+int(size):]
-		if spare := byte(0xff) >> (w & 7); w&7 != 0 {
-			for at := a.stride - 1; at < len(a.rows); at += a.stride {
-				if a.rows[at]&spare != 0 {
-					return nil, fmt.Errorf("font file: strike %d sets a bit past its width in glyph %d", i, at/(h*a.stride))
-				}
-			}
-		}
-		f.strikes = append(f.strikes, a)
-	}
-	if len(rest) != 0 {
-		return nil, sized()
-	}
 	return f, nil
 }
 
-// Strikes is the font's strikes, smallest first
-func (f *Font) Strikes() []*Atlas { return f.strikes }
+// Sizes is how many pixels tall the font's smallest cell is, and its own, which a host that is
+// asked for no other draws
+func (f *Font) Sizes() (least, own int) { return f.least, f.own }
 
-// Strike is the largest strike no taller than height pixels, the smallest when
-// none is
+// Strike is the font in a cell height pixels tall, or as tall as its smallest, and half as
+// wide: of an odd height the row more is left between lines, as in a cell of 8 by 17
 func (f *Font) Strike(height int) *Atlas {
-	strike := f.strikes[0]
-	for _, a := range f.strikes[1:] {
-		if a.Height <= height {
-			strike = a
-		}
-	}
-	return strike
+	height = max(height, f.least)
+	return f.at(height/2, height)
 }
 
-// Len is how many glyphs the font holds, each of them in every strike
+// at is the font in a cell of width by height pixels
+func (f *Font) at(width, height int) *Atlas {
+	return &Atlas{width, height, f, f.layout(width, height)}
+}
+
+// Cell is the font in the cell dp tall on a screen of density pixels to a dp: whole pixels,
+// twice as many high as wide, and never under its smallest
+func (f *Font) Cell(density, dp float64) *Atlas {
+	return f.Strike(2 * int(math.Round(density*dp/2)))
+}
+
+// Len is how many glyphs the font holds
 func (f *Font) Len() int { return len(f.runes) / 4 }
+
+// rune is what the font's glyph i draws
+func (f *Font) rune(i int) rune { return rune(binary.LittleEndian.Uint32(f.runes[4*i:])) }
 
 // Runes lists the glyphs the font holds in code point order
 func (f *Font) Runes() []rune {
 	runes := make([]rune, f.Len())
 	for i := range runes {
-		runes[i] = rune(binary.LittleEndian.Uint32(f.runes[4*i:]))
+		runes[i] = f.rune(i)
 	}
 	return runes
+}
+
+// Has is whether the font holds a glyph for r, blank or not
+func (f *Font) Has(r rune) bool {
+	_, ok := f.index(r)
+	return ok
 }
 
 // index is r's place among the font's runes, where it holds r
@@ -168,49 +175,15 @@ func (f *Font) index(r rune) (int, bool) {
 	return b.before + bits.OnesCount64(b.held&(bit-1)), b.held&bit != 0
 }
 
-// Cell is the pixels a cell dp tall takes on a screen of density pixels to a dp,
-// whole ones at the face's aspect and never under its smallest strike, and the
-// strike that draws it: the largest no taller than the cell
-func (f *Font) Cell(density, dp float64) (strike *Atlas, width, height int) {
-	small, face := f.strikes[0], f.strikes[len(f.strikes)-1]
-	// wide enough for the smallest strike's height too, should it be narrower than the face
-	least := max(small.Width, (small.Height*face.Width+face.Height-1)/face.Height)
-	width = max(least, int(math.Round(density*dp*float64(face.Width)/float64(face.Height))))
-	height = width * face.Height / face.Width
-	return f.Strike(height), width, height
-}
-
-// Has is whether the strikes hold a glyph for r, blank or not
-func (a *Atlas) Has(r rune) bool {
-	_, ok := a.font.index(r)
-	return ok
-}
-
-// Aspect is the cell's width over its height: what a host drawing with this strike
-// reports as its cell aspect
+// Aspect is the cell's width over its height: what a host drawing with it reports as its
+// cell aspect
 func (a *Atlas) Aspect() float64 { return float64(a.Width) / float64(a.Height) }
-
-// glyph is the rows of the font's glyph i
-func (a *Atlas) glyph(i int) []byte {
-	n := a.Height * a.stride
-	return a.rows[i*n:][:n]
-}
-
-// blank reports whether a glyph sets no pixel
-func blank(glyph []byte) bool {
-	for _, b := range glyph {
-		if b != 0 {
-			return false
-		}
-	}
-	return true
-}
 
 // missing is the glyph drawn for a rune no face has: a rectangle, as a terminal shows for
 // one its font lacks, else U+FFFD, or -1 in a font with neither
-func (a *Atlas) missing() int {
+func (f *Font) missing() int {
 	for _, r := range [...]rune{'▯', utf8.RuneError} {
-		if i, ok := a.font.index(r); ok {
+		if i, ok := f.index(r); ok {
 			return i
 		}
 	}
@@ -220,21 +193,7 @@ func (a *Atlas) missing() int {
 // inkless reports a rune that shows nothing in any font: a space, or braille of no dot
 func inkless(r rune) bool { return unicode.Is(unicode.Zs, r) || r == '\u2800' }
 
-// faces is the strike in each face of its font, by a cell's bold and twice its
-// italic: nil for a face the font has not, or not at the strike's size
-func (a *Atlas) faces() (faces [4]*Atlas) {
-	faces[0] = a
-	for i, f := range [...]*Font{a.font.Bold, a.font.Italic, a.font.BoldItalic} {
-		if f != nil {
-			if s := f.Strike(a.Height); s.Width == a.Width && s.Height == a.Height {
-				faces[i+1] = s
-			}
-		}
-	}
-	return faces
-}
-
-// fallbacks is the faces a cell asks for a rune no strike holds, by its bold and twice its
+// fallbacks is the faces a cell asks for a rune the font lacks, by its bold and twice its
 // italic: its own face's and then the regular's, as which a style with none of its own goes
 func (f *Font) fallbacks() (faces [4][]Face, as [4]int) {
 	faces[0] = f.Fallback
@@ -251,100 +210,80 @@ func styled(attrs terminal.Attr) int {
 	return int(attrs&terminal.AttrBold | attrs&terminal.AttrItalic>>1)
 }
 
-// find is where the glyph of r is, in the face attrs asks for or, where that has
-// none, in the regular one
-func find(faces *[4]*Atlas, r rune, attrs terminal.Attr) (style, i int, ok bool) {
-	style = styled(attrs)
-	if style != 0 && faces[style] != nil {
-		if i, ok = faces[style].font.index(r); ok {
-			return style, i, true
-		}
-	}
-	i, ok = faces[0].font.index(r)
-	return 0, i, ok
-}
-
-// pixels appends a glyph a byte a pixel, set where it sets one and 0 elsewhere
-func (a *Atlas) pixels(dst, glyph []byte, set byte) []byte {
-	for y := range a.Height {
-		bits := a.bits(glyph, y)
-		for shift := 31; shift > 31-a.Width; shift-- {
-			dst = append(dst, set*byte(bits>>shift&1))
-		}
-	}
-	return dst
-}
-
-// baseline is the rows above the line the strike's letters stand on: down to the foot of
-// its H, or four fifths of the cell where it has none
-func (a *Atlas) baseline() int {
-	if i, ok := a.font.index('H'); ok {
-		for y := a.Height; y > 0; y-- {
-			if a.bits(a.glyph(i), y-1) != 0 {
-				return y
-			}
-		}
-	}
-	return (8*a.Height + 5) / 10
-}
-
-// bits is row y of a glyph as a word, its leftmost column the highest bit
-func (a *Atlas) bits(glyph []byte, y int) (bits uint32) {
-	for i, b := range glyph[y*a.stride:][:a.stride] {
-		bits |= uint32(b) << (24 - 8*i)
-	}
-	return bits
-}
-
 // Zoom is the range a host keeps a cell's height to as its player zooms, in dp:
 // Least to Most in steps of Step
 type Zoom struct{ Least, Most, Step float64 }
 
 // Scale is a cell dp tall scaled by a zoom's factor: a step of the range, within it
-// and never under f's smallest strike at the density; a range of no step keeps the
+// and never under f's smallest cell at the density; a range of no step keeps the
 // cell
 func (z Zoom) Scale(f *Font, density, dp, by float64) float64 {
 	if z.Step <= 0 {
 		return dp
 	}
-	least := max(z.Least, math.Ceil(float64(f.strikes[0].Height)/density/z.Step)*z.Step)
+	least := max(z.Least, math.Ceil(float64(f.least)/density/z.Step)*z.Step)
 	return min(max(math.Round(dp*by/z.Step)*z.Step, least), z.Most)
 }
 
-// keptMost is the bytes of its faces' glyphs a texture keeps, and a raster at its strike's size
-// and again at its cell's: at any strike a slot for each cell of a 3840x2160 screen
+// keptMost is the bytes of glyphs kept at one size: for any cell a slot for each of a
+// 3840x2160 screen
 const keptMost = 8 << 20
 
-// glyphs is what draws a strike's cells: its own glyphs in each face of its font, and what the
-// faces of a Fallback drew, each glyph asked for once and kept, a slot a column. At their most
-// those no cell of the frame being drawn holds are given up.
+// shades is the levels a glyph's coverage of a pixel is kept in, from 0 for none of it to shades
+// for all: a power of two, so a mix is a shift. A font's own glyphs take one in coarse, which
+// costs a cell the least and shows as well; what a Face draws takes any.
+const shades, coarse = 64, 4
+
+// glyphs is what draws the cells of one size: the glyphs of a font in each of its faces and those
+// the faces of a Fallback draw, each drawn once, when a cell first asks for it, and kept, a slot
+// a column. At their most those no cell of the frame being drawn holds are given up.
 type glyphs struct {
 	atlas    *Atlas
-	faces    [4]*Atlas        // the strike in each of its font's faces
-	missing  int              // the glyph of a rune no face has, -1 for none
-	clusters map[rune]cluster // by the number a cell holds
-	fallback [4][]Face        // the faces asked for a rune no strike holds, by a cell's bold and twice its italic
-	as       [4]int           // the style as which each asks them
-	baseline int              // the strike's, as a face is told it
-	texels   bool             // the slots are a texture's, in shares of 255, and not in shades
+	faces    [4]*Atlas // the font's own faces at the size, by a cell's bold and twice its italic, nil for none
+	missing  int       // the glyph of a rune no face has, -1 for none
+	box      int       // the slot that is in, and in the two behind it that across a pair, 0 for none
+	names    names     // of the clusters
+	fallback [4][]Face // the faces asked for a rune the font lacks, as faces has them
+	as       [4]int    // the style as which each asks them
 
-	kept   []byte   // the slots, the strike's size each, a byte a pixel
-	free   []int32  // those given up, the lowest last
-	fresh  []uint64 // those written since what draws from them last looked, a bit each
-	held   index    // where each glyph asked for is
-	live   *index   // what of that stays, while the rest is given up
-	most   int      // the most that held holds, 0 with no face to ask
-	shares []byte   // what a face is asked to draw
-	runes  []rune   // and of what, here so that no call allocates
+	pen   pen
+	kept  []byte     // the slots, the cell's size each, a byte a pixel in shades
+	inks  []inked    // by slot
+	fixed int        // the first of those, which stay
+	free  []int32    // those given up, the lowest last
+	fresh []uint64   // those written since what draws from them last looked, a bit each
+	own   [4][]int32 // by face and glyph, 1 past its slot: 0 until drawn, -1 for a blank one
+	drawn int        // how many of the own are in a slot
+	held  index      // where what a face was asked for is
+	live  *index     // what of that stays, while the rest is given up
+	stay  []uint64   // and of the slots, a bit each
+	most  int        // the most that all come to have, but the fixed
+	again bool       // a glyph there is no room for is drawn for each cell anew, into mask
+	mask  []byte     // what is being drawn
+	runes []rune     // and of what, here so that no call allocates
 
 	frame []terminal.Cell // the frame being drawn, width cells a row
 	width int
 	swept bool // what it does not hold was given up
 }
 
+// inked is what of a slot is not clear: the rows from top up to foot, by levels of so many
+// shades, 0 where each pixel there is clear or covered whole
+type inked struct{ top, foot, step int }
+
 // cluster is the runes a face is asked for in two columns and in one, which has no
 // U+FE0F: it asks for an emoji, two columns wide
 type cluster struct{ two, one string }
+
+// names is the clusters by the number a cell holds
+type names map[rune]cluster
+
+// set has n draw runes, "" for none
+func (m names) set(n rune, runes string) {
+	if m[n] = (cluster{runes, strings.ReplaceAll(runes, "\ufe0f", "")}); runes == "" {
+		delete(m, n)
+	}
+}
 
 // want is a glyph as faces are asked for it, and what of it a cell shows
 type want struct {
@@ -398,57 +337,49 @@ func (x *index) put(w want, at int32) {
 func (x *index) len() int { return len(x.runes) + len(x.texts) }
 
 func newGlyphs(a *Atlas) glyphs {
-	g := glyphs{atlas: a, faces: a.faces(), missing: a.missing(), baseline: a.baseline()}
-	g.fallback, g.as = a.font.fallbacks()
-	if slices.ContainsFunc(g.fallback[:], func(faces []Face) bool { return len(faces) > 0 }) {
-		g.most = keptMost / g.size()
+	g := glyphs{atlas: a, missing: a.font.missing(), names: names{}, most: a.font.most(a.Width * a.Height)}
+	for i, f := range [...]*Font{a.font, a.font.Bold, a.font.Italic, a.font.BoldItalic} {
+		if f != nil {
+			if g.faces[i], g.own[i] = a, make([]int32, f.Len()); i > 0 {
+				g.faces[i] = f.at(a.Width, a.Height)
+			}
+		}
 	}
+	g.fallback, g.as = a.font.fallbacks()
 	return g
 }
 
 // size is the bytes of a slot
 func (g *glyphs) size() int { return g.atlas.Width * g.atlas.Height }
 
-// name has n draw runes, "" for none
-func (g *glyphs) name(n rune, runes string) {
-	if runes == "" {
-		delete(g.clusters, n)
-		return
-	}
-	if g.clusters == nil {
-		g.clusters = map[rune]cluster{}
-	}
-	g.clusters[n] = cluster{runes, strings.ReplaceAll(runes, "\ufe0f", "")}
-}
-
-// What ink gives past the strike's glyphs in the four styles
+// What ink gives in a slot's place
 const (
-	inkKept   = 4 + iota // a slot of what faces drew
-	inkAcross            // the missing glyph across a pair, its left half 0 or its right 1
-	inkNone              // the background alone
+	blank   = -1 - iota // the background alone
+	noFace              // no face has the glyph
+	unasked             // it was not drawn yet, or there is no room for it
+	loose               // it is in mask, there being no room
 )
 
-// What given gives in a slot's place
-const (
-	noFace  = -1 - iota // no face has the glyph
-	unasked             // none was asked for it, as with no room for what it drew
-	unkept              // a raster has it in shares, there being no room
-)
-
-// ink is what a cell of ch under attrs, as terminal.CellGlyph gives the two, is painted with:
-// glyph i of the strike in a style, or i of a kind above. A cluster no face has whole is its
-// first rune, one of one column alone in a pair's left half; one of no name, or a wide one in
-// one column, is U+FFFD there. A face is asked for what is not held where ask says so.
-func (g *glyphs) ink(ch rune, attrs terminal.Attr, ask bool) (style, i int) {
-	w, slot := want{r: ch, style: g.as[styled(attrs)]}, noFace
-	if w.part = min(int(attrs&(terminal.AttrWide|terminal.AttrSpacer)/terminal.AttrWide), 2); w.part == 0 {
-		if style, i, ok := find(&g.faces, ch, attrs); ok {
-			return style, i
+// ink is the slot a cell of ch under attrs, as terminal.CellGlyph gives the two, is painted
+// with. A cluster no face has whole is its first rune, one of one column alone in a pair's left
+// half; one of no name, or a wide one in one column, is U+FFFD there. What is not drawn yet is
+// where ask says so.
+func (g *glyphs) ink(ch rune, attrs terminal.Attr, ask bool) int {
+	if attrs&(terminal.AttrWide|terminal.AttrSpacer) == 0 {
+		if style := styled(attrs); style != 0 && g.faces[style] != nil {
+			if i, ok := g.faces[style].font.index(ch); ok {
+				return g.glyph(style, i, ask)
+			}
+		}
+		if i, ok := g.atlas.font.index(ch); ok {
+			return g.glyph(0, i, ask)
 		}
 	}
+	w, slot := want{r: ch, style: g.as[styled(attrs)]}, noFace
+	w.part = min(int(attrs&(terminal.AttrWide|terminal.AttrSpacer)/terminal.AttrWide), 2)
 	if ch >= terminal.ClusterFirst {
-		if w.whole = g.clusters[ch].two; w.part == 0 {
-			w.whole = g.clusters[ch].one
+		if w.whole = g.names[ch].two; w.part == 0 {
+			w.whole = g.names[ch].one
 		}
 		first, n := utf8.DecodeRuneInString(w.whole) // U+FFFD of none
 		wide := w.part > 0 && terminal.RuneWidth(first) == 2
@@ -460,7 +391,7 @@ func (g *glyphs) ink(ch rune, attrs terminal.Attr, ask bool) (style, i int) {
 		}
 		if slot == noFace && !wide {
 			if w.part == 2 {
-				return inkNone, 0
+				return blank
 			}
 			return g.ink(first, attrs&^terminal.AttrWide, ask)
 		}
@@ -470,14 +401,71 @@ func (g *glyphs) ink(ch rune, attrs terminal.Attr, ask bool) (style, i int) {
 		slot = g.given(w, ask)
 	}
 	switch {
-	case slot >= 0 || slot == unkept:
-		return inkKept, slot
-	case g.missing < 0 || inkless(w.r):
-		return inkNone, 0
-	case w.part == 0:
-		return 0, g.missing
+	case slot >= 0 || slot == loose:
+		return slot
+	case inkless(w.r) || slot == noFace && g.box == 0:
+		return blank
+	case slot == noFace:
+		return g.box + w.part
 	}
-	return inkAcross, w.part - 1
+	return slot
+}
+
+// look is ink as a frame asks: what most of its cells are, the font's own glyph in a slot already
+// or a blank, by the shortest way there
+func (g *glyphs) look(ch rune, attrs terminal.Attr) int {
+	if attrs&(terminal.AttrWide|terminal.AttrSpacer) == 0 {
+		style := styled(attrs)
+		if g.faces[style] == nil {
+			style = 0
+		}
+		if i, ok := g.faces[style].font.index(ch); ok {
+			if at := g.own[style][i]; at != 0 {
+				return max(int(at)-1, blank)
+			}
+		}
+	}
+	return g.ink(ch, attrs, true)
+}
+
+// glyph is the slot of the font's own glyph i in a style
+func (g *glyphs) glyph(style, i int, ask bool) int {
+	at := g.own[style][i]
+	switch {
+	case at < 0:
+		return blank
+	case at == 0 && ask:
+		return g.fill(style, i)
+	case at == 0:
+		return unasked
+	case g.stay != nil:
+		g.stay[(at-1)>>6] |= 1 << ((at - 1) & 63)
+	}
+	return int(at) - 1
+}
+
+// fill is glyph for one not drawn yet
+func (g *glyphs) fill(style, i int) int {
+	if inkless(g.faces[style].font.rune(i)) {
+		g.own[style][i] = -1
+		return blank
+	}
+	room := g.room(1)
+	if !room && !g.again {
+		return unasked
+	}
+	g.mask = slices.Grow(g.mask[:0], g.size())[:g.size()]
+	switch {
+	case !g.pen.draw(g.mask, g.faces[style], i, g.atlas.Width):
+		g.own[style][i] = -1
+		return blank
+	case !room:
+		return loose
+	}
+	slot := g.slot(0, coarse)
+	g.own[style][i] = int32(slot + 1)
+	g.drawn++
+	return slot
 }
 
 // given is w's slot, of what the faces of its style drew
@@ -496,7 +484,10 @@ func (g *glyphs) given(w want, ask bool) int {
 			g.live.put(w, g.held.at(w))
 		}
 	}
-	return max(int(at)-1, noFace)
+	if at < 0 {
+		return noFace
+	}
+	return int(at) - 1
 }
 
 // ask is given for what is not held yet: it keeps every part of what a face draws, or that none
@@ -504,7 +495,7 @@ func (g *glyphs) given(w want, ask bool) int {
 func (g *glyphs) ask(w want) int {
 	both := w.both()
 	room := g.room(len(both))
-	if !room && g.texels {
+	if !room && !g.again {
 		return unasked
 	}
 	drawn := g.draw(w)
@@ -512,23 +503,26 @@ func (g *glyphs) ask(w want) int {
 		if !drawn {
 			return noFace
 		}
-		g.cut(g.shares, w.part)
-		return unkept
+		g.cut(g.mask, w.part)
+		return loose
 	}
+	slot := noFace
 	for _, part := range both {
-		at := int32(-1)
+		at := -1
 		if drawn {
-			slot := g.slot()
-			g.cut(g.kept[slot*g.size():], part)
-			at = int32(slot + 1)
+			at = g.slot(part, 1)
+			if part == w.part {
+				slot = at
+			}
+			at++
 		}
-		g.held.put(want{w.r, w.whole, w.style, part}, at)
+		g.held.put(want{w.r, w.whole, w.style, part}, int32(at))
 	}
-	return max(int(g.held.at(w))-1, noFace)
+	return slot
 }
 
-// draw has the first of w's faces that has it draw it whole into shares, as the slots have it,
-// and reports whether one does
+// draw has the first of w's faces that has it draw it whole into mask, in shades, and reports
+// whether one does
 func (g *glyphs) draw(w want) bool {
 	g.runes = g.runes[:0]
 	for _, r := range w.whole {
@@ -538,59 +532,94 @@ func (g *glyphs) draw(w want) bool {
 		g.runes = append(g.runes, w.r)
 	}
 	width, height := len(w.both())*g.atlas.Width, g.atlas.Height
-	g.shares = slices.Grow(g.shares[:0], width*height)[:width*height]
+	g.mask = slices.Grow(g.mask[:0], width*height)[:width*height]
 	for _, face := range g.fallback[w.style] {
-		if !face.Cover(g.shares, g.runes, width, height, g.baseline) {
-			continue
+		if face.Cover(g.mask, g.runes, width, height, baseline(height)) {
+			eights(g.mask, g.mask, toShades)
+			return true
 		}
-		for i, share := range g.shares {
-			shade := (int(share)*shades + 127) / 255
-			if g.texels {
-				shade = (shade*255 + shades/2) / shades
-			}
-			g.shares[i] = byte(shade)
-		}
-		return true
 	}
 	return false
 }
 
-// cut copies a part of the glyph in shares to dst, which may be shares
+// cut writes the rows a slot has of a part of the glyph in mask to dst, which may be mask itself
 func (g *glyphs) cut(dst []byte, part int) {
-	w := g.atlas.Width
-	stride := len(g.shares) / g.atlas.Height
+	w, stride := g.atlas.Width, len(g.mask)/g.atlas.Height
 	for y := range g.atlas.Height {
-		copy(dst[y*w:][:w], g.shares[y*stride+part/2*w:])
+		copy(dst[y*w:][:w], g.mask[y*stride+part/2*w:])
 	}
 }
 
-// slot is one for another glyph: the lowest given up, or else one more
-func (g *glyphs) slot() int {
-	slot, n := len(g.kept)/g.size(), len(g.free)-1
+// slot puts a part of the glyph in mask in the lowest slot given up, or else one more
+func (g *glyphs) slot(part, step int) int {
+	w, size, slot, n := g.atlas.Width, g.size(), len(g.inks), len(g.free)-1
 	if n >= 0 {
 		slot, g.free = int(g.free[n]), g.free[:n]
 	} else {
-		g.kept = longer(g.kept, g.size(), g.most*g.size())
+		g.kept = longer(g.kept, size, (g.fixed+g.most)*size)
+		g.inks = append(g.inks, inked{})
 	}
 	if slot>>6 == len(g.fresh) {
 		g.fresh = append(g.fresh, 0)
 	}
 	g.fresh[slot>>6] |= 1 << (slot & 63)
+	rows, ink := g.kept[slot*size:][:size], inked{}
+	g.cut(rows, part)
+	for y := range g.atlas.Height {
+		row, any := rows[y*w:][:w], uint64(0)
+		for ; len(row) >= 8; row = row[8:] {
+			any |= binary.LittleEndian.Uint64(row)
+		}
+		for _, shade := range row {
+			any |= uint64(shade)
+		}
+		if any == 0 {
+			continue
+		}
+		if ink.foot == 0 {
+			ink.top = y
+		}
+		if ink.foot = y + 1; any&((shades-1)*ones) != 0 { // one of them neither clear nor whole
+			ink.step = step
+		}
+	}
+	g.inks[slot] = ink
 	return slot
+}
+
+// ones is 1 in each of eight bytes
+const ones = 0x0101010101010101
+
+// toShades is eight shares of 255 as shades, (share*shades + 127) / 255 each
+func toShades(x uint64) uint64 { return x>>2&(63*ones) + x>>1&ones }
+
+// toShares is eight shades as shares of 255, (shade*255 + shades/2) / shades each: four times
+// one, less 1 past the half
+func toShares(x uint64) uint64 { return x<<2 - (x+95*ones)>>7&ones }
+
+// eights writes to dst what each eight bytes of src become, the last of them alone
+func eights(dst, src []byte, of func(uint64) uint64) {
+	dst = dst[:len(src)]
+	for ; len(src) >= 8; dst, src = dst[8:], src[8:] {
+		binary.LittleEndian.PutUint64(dst, of(binary.LittleEndian.Uint64(src)))
+	}
+	for i, b := range src {
+		dst[i] = byte(of(uint64(b)))
+	}
 }
 
 // room reports whether n glyphs more can be held, once what the frame does not hold was given
 // up where that takes it
 func (g *glyphs) room(n int) bool {
-	if g.held.len()+n > g.most && !g.swept {
+	if g.drawn+g.held.len()+n > g.most && !g.swept {
 		g.sweep()
 	}
-	return g.held.len()+n <= g.most
+	return g.drawn+g.held.len()+n <= g.most
 }
 
 // sweep gives up what no cell of the frame holds, by one walk of it, and frees the slots of that
 func (g *glyphs) sweep() {
-	g.swept, g.live = true, &index{}
+	g.swept, g.live, g.stay = true, &index{}, make([]uint64, len(g.fresh))
 	for i := 0; g.width > 0 && i+g.width <= len(g.frame); i += g.width {
 		row := g.frame[i:][:g.width]
 		for x := range row {
@@ -598,25 +627,38 @@ func (g *glyphs) sweep() {
 			g.ink(ch, attrs, false)
 		}
 	}
-	g.held, g.live = *g.live, nil
-	stay := make([]uint64, len(g.fresh))
-	mark := func(at int32) {
+	for slot := range g.fixed {
+		g.stay[slot>>6] |= 1 << (slot & 63)
+	}
+	keep := func(at int32) {
 		if at > 0 {
-			stay[(at-1)>>6] |= 1 << ((at - 1) & 63)
+			g.stay[(at-1)>>6] |= 1 << ((at - 1) & 63)
 		}
 	}
-	for _, at := range g.held.runes {
-		mark(at)
+	for _, at := range g.live.runes {
+		keep(at)
 	}
-	for _, at := range g.held.texts {
-		mark(at)
+	for _, at := range g.live.texts {
+		keep(at)
+	}
+	g.drawn = 0
+	for _, own := range g.own {
+		for i, at := range own {
+			switch slot := int(at) - 1; {
+			case slot >= g.fixed && marked(g.stay, slot):
+				g.drawn++
+			case slot >= g.fixed:
+				own[i] = 0
+			}
+		}
 	}
 	g.free = g.free[:0]
-	for slot := len(g.kept)/g.size() - 1; slot >= 0; slot-- {
-		if !marked(stay, slot) {
+	for slot := len(g.inks) - 1; slot >= 0; slot-- {
+		if !marked(g.stay, slot) {
 			g.free = append(g.free, int32(slot))
 		}
 	}
+	g.held, g.live, g.stay = *g.live, nil, nil
 }
 
 // longer is b with n bytes more, its room doubled where it is full, from 64 times n and to most
@@ -627,123 +669,106 @@ func longer(b []byte, n, most int) []byte {
 	return b[:len(b)+n]
 }
 
-// Texture is a strike as a cell drawer takes it: slots of a mask, one byte a pixel, the kinds
-// of line over a cell, then every glyph with a set bit in each face the strike's font has, and ▯
-// across a pair. A blank glyph has no slot and is painted as background. What a Fallback's faces
-// draw takes a slot behind those as a frame brings it. One goroutine at a time calls a texture.
+// Texture is a font at a size as a cell drawer takes it: slots of a mask, one byte a pixel, the
+// kinds of line over a cell and ▯, then a glyph each as frames bring them. A blank glyph has no
+// slot and is painted as background. One goroutine at a time calls a texture, and what draws
+// with it.
 type Texture struct {
 	glyphs
-	bytes  []byte     // the strike's own part
-	slots  [4][]int32 // by face and glyph, -1 for a blank one
-	own    int32      // how many slots that part has
-	across int32      // the first of the two across a pair, -1 for none
-	paired bool       // the frame has half a pair
+	paired bool // the frame has half a pair
 }
 
-// NewTexture encodes a, with the faces of its font at its size, as little-endian
-// words and bytes: cell width, height and slot count, then each slot's rows one
-// below the last with 255 where it is set, an underline single, double, curly and
-// dotted, a strikethrough and the cursor's underline and bar first
+// NewTexture has the slots every drawer needs: an underline single, double, curly and dotted, a
+// strikethrough and the cursor's underline and bar, then the glyph of a rune no face has, and
+// that across a pair
 func NewTexture(a *Atlas) *Texture {
-	t := &Texture{glyphs: newGlyphs(a), across: -1}
-	t.texels = true
-	t.bytes = appendWords(t.bytes, uint32(a.Width), uint32(a.Height), 0)
-	n, size := int32(lineKinds), a.Width*a.Height
+	t := &Texture{glyphs: newGlyphs(a)}
+	t.mask = make([]byte, 2*t.size())
 	for kind := range lineKinds {
-		slot := make([]byte, size)
+		t.mask = t.mask[:t.size()]
+		clear(t.mask)
 		for _, b := range lineBars(kind, a.Width, a.Height) {
 			for i := range b.w * b.h {
-				slot[(b.y+i/b.w)*a.Width+b.x+i%b.w] = 0xff
+				t.mask[(b.y+i/b.w)*a.Width+b.x+i%b.w] = shades
 			}
 		}
-		t.bytes = append(t.bytes, slot...)
+		t.slot(0, coarse)
 	}
-	for style, face := range t.faces {
-		if face == nil {
-			continue
-		}
-		t.slots[style] = make([]int32, face.font.Len())
-		for i := range t.slots[style] {
-			glyph := face.glyph(i)
-			if blank(glyph) {
-				t.slots[style][i] = -1
-				continue
-			}
-			t.slots[style][i] = n
-			n++
-			t.bytes = face.pixels(t.bytes, glyph, 0xff)
+	if t.missing >= 0 && t.pen.draw(t.mask, a, t.missing, a.Width) {
+		t.box = t.slot(0, coarse)
+		t.own[0][t.missing] = int32(t.box + 1)
+		t.mask = t.mask[:2*t.size()]
+		t.pen.draw(t.mask, a, t.missing, 2*a.Width)
+		for _, part := range pair {
+			t.slot(part, coarse)
 		}
 	}
-	if t.missing >= 0 && t.slots[0][t.missing] >= 0 {
-		glyph := a.pixels(nil, a.glyph(t.missing), 0xff)
-		for i := range 2 * size { // each half in turn, a column of the glyph twice as wide
-			x := i/size*a.Width + i%a.Width
-			t.bytes = append(t.bytes, glyph[i%size/a.Width*a.Width+x/2])
-		}
-		t.across, n = n, n+2
-	}
-	t.own = n
-	binary.LittleEndian.PutUint32(t.bytes[8:], uint32(n))
+	t.fixed = len(t.inks)
 	return t
 }
 
-// Atlas is the strike the texture encodes
+// Atlas is the font at the size the texture is of
 func (t *Texture) Atlas() *Atlas { return t.atlas }
 
-// Bytes is the encoded texture, as NewTexture lays it out, with the slots made since behind it,
-// counted too: a copy where there are any
+// Raster draws with the texture's slots, and keeps in it what it draws anew
+func (t *Texture) Raster() *Raster { return &Raster{glyphs: &t.glyphs} }
+
+// Bytes is the texture as a drawer uploads it, with the slots there are: little-endian words,
+// the cell's width, its height and the count of slots, then each slot's rows one below the last
+// with 255 where it covers all of a pixel
 func (t *Texture) Bytes() []byte {
-	if len(t.kept) == 0 {
-		return t.bytes
-	}
-	b := slices.Concat(t.bytes, t.kept)
-	binary.LittleEndian.PutUint32(b[8:], uint32(int(t.own)+len(t.kept)/t.size()))
-	return b
+	b := make([]byte, 0, 12+len(t.kept))
+	return appendShares(appendWords(b, uint32(t.atlas.Width), uint32(t.atlas.Height), uint32(len(t.inks))), t.kept)
 }
 
-// Most is how many slots the texture comes to have at most, those made at NewTexture among them
-func (t *Texture) Most() int { return int(t.own) + t.most }
+// appendShares appends a mask in shades as shares of 255
+func appendShares(dst, mask []byte) []byte {
+	n := len(dst)
+	dst = slices.Grow(dst, len(mask))[:n+len(mask)]
+	eights(dst[n:], mask, toShares)
+	return dst
+}
+
+// Most is how many slots a texture of a comes to have at most
+func (a *Atlas) Most() int { return lineKinds + 3 + a.font.most(a.Width*a.Height) }
+
+// most is how many glyphs of size bytes are kept at once: every one the font has, where it has
+// no face besides to ask, and there is room
+func (f *Font) most(size int) int {
+	n := 0
+	for _, f := range [...]*Font{f, f.Bold, f.Italic, f.BoldItalic} {
+		if f != nil {
+			if n += f.Len(); len(f.Fallback) > 0 {
+				return keptMost / size
+			}
+		}
+	}
+	return min(n, keptMost/size)
+}
 
 // SetCluster has n draw runes, "" for none, in the frames from here on: all of them where one
-// face has them all, else the first alone. A texture made at a zoom knows no names: who makes
-// it keeps them, and tells it every one.
-func (t *Texture) SetCluster(n rune, runes string) { t.name(n, runes) }
-
-// Slot is the slot of the glyph a drawer paints for r under attrs, as CellGlyph has the two,
-// with no face asked: ▯'s for a rune no strike holds and no frame brought a slot for, and -1
-// for a glyph painted as background only
-func (t *Texture) Slot(r rune, attrs terminal.Attr) int32 {
-	if attrs&(terminal.AttrWide|terminal.AttrSpacer) == 0 && r < terminal.ClusterFirst {
-		r = terminal.CellRune(r)
-	}
-	return t.slot(r, attrs, false)
-}
-
-func (t *Texture) slot(r rune, attrs terminal.Attr, ask bool) int32 {
-	if attrs&(terminal.AttrWide|terminal.AttrSpacer) != 0 {
-		t.paired = true
-	} else if style, i, ok := find(&t.faces, r, attrs); ok {
-		return t.slots[style][i]
-	}
-	style, i := t.ink(r, attrs, ask)
-	switch {
-	case style < inkKept:
-		return t.slots[style][i]
-	case style == inkKept:
-		return t.own + int32(i)
-	case style == inkAcross && t.across >= 0:
-		return t.across + int32(i)
-	}
-	return -1
-}
+// face has them all, else the first alone
+func (t *Texture) SetCluster(n rune, runes string) { t.names.set(n, runes) }
 
 // Frame is the terminal.FrameEncoder of the texture's drawer: a terminal.CellFrame
-// whose ids are slots, one made for each glyph of a Fallback's that the frame brings. The
-// drawer takes what Made has ahead of the frame's cells.
+// whose ids are slots, one made for each glyph that the frame brings, ▯'s for one there is no
+// room for. The drawer takes what Made has ahead of the frame's cells.
 func (t *Texture) Frame(dst []byte, cells []terminal.Cell, cols, rows int, changed []uint64) []byte {
 	at := len(dst)
-	t.frame, t.width, t.swept, t.paired = cells, cols, false, false
-	dst = terminal.CellFrame(dst, cells, cols, rows, changed, func(r rune, attrs terminal.Attr) uint32 { return uint32(t.slot(r, attrs, true)) })
+	t.frame, t.width, t.swept, t.paired, t.again = cells, cols, false, false, false
+	dst = terminal.CellFrame(dst, cells, cols, rows, changed, func(r rune, attrs terminal.Attr) uint32 {
+		part := attrs & (terminal.AttrWide | terminal.AttrSpacer)
+		if part != 0 {
+			t.paired = true
+		}
+		slot := t.look(r, attrs)
+		if slot == unasked {
+			if slot = blank; t.box > 0 {
+				slot = t.box + min(int(part/terminal.AttrWide), 2)
+			}
+		}
+		return uint32(slot)
+	})
 	if t.frame = nil; t.paired {
 		// Half a pair has a slot of its own, painted as any cell's: the last byte of its record,
 		// the high one of its attributes, loses the pair's bits
@@ -754,20 +779,24 @@ func (t *Texture) Frame(dst []byte, cells []terminal.Cell, cols, rows int, chang
 	return dst
 }
 
-// Made is the slots Frame made since the last call, nil for none, as words and bytes: how many
+// Made is the slots made since the last call, nil for none, as words and bytes: how many
 // slots the texture has now, then for each run of those made its first slot, how many it has and
 // their rows, laid out as in Bytes
 func (t *Texture) Made() (made []byte) {
 	size := t.size()
 	for slot := nextSet(t.fresh, 0); slot < len(t.fresh)<<6; {
 		if made == nil {
-			made = appendWords(made, uint32(int(t.own)+len(t.kept)/size))
+			n := 0
+			for _, word := range t.fresh {
+				n += bits.OnesCount64(word)
+			}
+			made = appendWords(make([]byte, 0, 4+n*(8+size)), uint32(len(t.inks)))
 		}
 		first := slot
 		for slot < len(t.fresh)<<6 && marked(t.fresh, slot) {
 			slot++
 		}
-		made = append(appendWords(made, uint32(int(t.own)+first), uint32(slot-first)), t.kept[first*size:slot*size]...)
+		made = appendShares(appendWords(made, uint32(first), uint32(slot-first)), t.kept[first*size:slot*size])
 		slot = nextSet(t.fresh, slot)
 	}
 	clear(t.fresh)
@@ -780,3 +809,63 @@ func appendWords(dst []byte, words ...uint32) []byte {
 	}
 	return dst
 }
+
+// Textures is a font's at the sizes a host drew, one kept as the host goes to another size, so
+// that the glyphs of a size come back to are there. All but the last asked for take 8 MiB at
+// most, those longest ago given up first. One goroutine at a time calls it.
+type Textures struct {
+	font  *Font
+	names names      // which all of them share
+	kept  []*Texture // the last asked for first
+}
+
+// NewTextures has none yet
+func NewTextures(f *Font) *Textures { return &Textures{font: f, names: names{}} }
+
+// At is the font's texture at the size of a, one of its atlases, with no slot of it new to a
+// drawer that takes its Bytes
+func (s *Textures) At(a *Atlas) *Texture {
+	i := slices.IndexFunc(s.kept, func(t *Texture) bool { return t.atlas.Width == a.Width && t.atlas.Height == a.Height })
+	var t *Texture
+	if i >= 0 {
+		t = s.kept[i]
+		s.kept = slices.Delete(s.kept, i, i+1)
+	} else {
+		t = NewTexture(a)
+		t.names = s.names
+	}
+	clear(t.fresh)
+	s.kept = slices.Insert(s.kept, 0, t)
+	others := 0
+	for i, t := range s.kept[1:] {
+		if others += len(t.kept); others > keptMost {
+			clear(s.kept[i+1:])
+			s.kept = s.kept[:i+1]
+			break
+		}
+	}
+	return t
+}
+
+// Cover is terminal.PageFace's: r as the font itself draws it, no Fallback asked, kept with
+// the other glyphs of the size
+func (s *Textures) Cover(r rune, attrs terminal.Attr, width, height int) []byte {
+	if !s.font.Has(r) {
+		return nil
+	}
+	if len(s.kept) == 0 || s.kept[0].atlas.Width != width || s.kept[0].atlas.Height != height {
+		s.At(s.font.at(width, height))
+	}
+	t := s.kept[0]
+	t.frame, t.swept, t.again = nil, false, true
+	switch slot := t.look(r, attrs&(terminal.AttrBold|terminal.AttrItalic)); {
+	case slot >= 0:
+		return appendShares(make([]byte, 0, t.size()), t.kept[slot*t.size():][:t.size()])
+	case slot == loose:
+		return appendShares(make([]byte, 0, t.size()), t.mask)
+	}
+	return make([]byte, t.size())
+}
+
+// SetCluster is Texture's for the textures of every size
+func (s *Textures) SetCluster(n rune, runes string) { s.names.set(n, runes) }

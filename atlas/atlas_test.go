@@ -3,6 +3,7 @@ package atlas
 import (
 	"encoding/binary"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"unicode"
@@ -22,12 +23,12 @@ func TestEveryRuneIsOneColumnAndPrintableASCIIIsThere(t *testing.T) {
 		}
 	}
 	for r := ' '; r <= '~'; r++ {
-		if !Hack().Strikes()[0].Has(r) {
+		if !Hack().Has(r) {
 			t.Errorf("%q is not in the face", r)
 		}
 	}
 	for _, r := range "❤♡☀☎✔➜⌘" {
-		if !Hack().Strikes()[0].Has(r) {
+		if !Hack().Has(r) {
 			t.Errorf("%q is not in the face", r)
 		}
 	}
@@ -46,38 +47,46 @@ func BenchmarkTextureFrame(b *testing.B) {
 	}
 }
 
-// Hack is the regular face alone, and its family that face with three more: each
-// at its sizes, its letters among the runes, and every rune one the regular holds
-// and draws otherwise at some size
+// Hack is the regular face alone, and its family that face with three more: each of its
+// smallest cell and its own, its letters among the runes, and every rune one the regular holds
+// and draws otherwise
 func TestAStyledFaceHoldsWhatItDrawsOtherwiseThanTheRegular(t *testing.T) {
 	if f := Hack(); f.Bold != nil || f.Italic != nil || f.BoldItalic != nil {
 		t.Error("Hack has a face besides the regular")
 	}
-	family := HackFamily()
-	draw := func(font *glyph.Font, height int, r rune) string {
-		return string(glyph.NewRaster(font.Strike(height)).Frame(nil, []terminal.Cell{{Rune: r, Attrs: terminal.AttrFgDefault}}, 1, 1, nil))
+	least, own := Hack().Sizes()
+	if least != 12 || own != 24 {
+		t.Errorf("Hack is from %d pixels a line, %d its own, want 12 and 24", least, own)
 	}
+	family := HackFamily()
 	for name, face := range map[string]*glyph.Font{"bold": family.Bold, "italic": family.Italic, "bold italic": family.BoldItalic} {
-		holds := map[rune]bool{}
+		if a, b := face.Sizes(); a != least || b != own {
+			t.Errorf("%s: from %d pixels a line, %d its own", name, a, b)
+		}
+		alike := func(r rune, height int) bool {
+			return string(drawn(glyph.NewRaster(face.Strike(height)), r)) == string(drawn(glyph.NewRaster(Hack().Strike(height)), r))
+		}
 		for _, r := range face.Runes() {
-			holds[r] = true
-			otherwise := false
-			for _, a := range Hack().Strikes() {
-				if s := face.Strike(a.Height); s.Width != a.Width || s.Height != a.Height {
-					t.Fatalf("%s: no strike of %dx%d", name, a.Width, a.Height)
-				}
-				otherwise = otherwise || draw(face, a.Height, r) != draw(Hack(), a.Height, r)
-			}
-			if !Hack().Strikes()[0].Has(r) || !otherwise {
+			if !Hack().Has(r) || alike(r, 48) && alike(r, 480) {
 				t.Errorf("%s: %U is not in the regular, or drawn as it is there", name, r)
 			}
 		}
 		for r := 'A'; r <= 'z'; r++ {
-			if unicode.IsLetter(r) && !holds[r] {
+			if unicode.IsLetter(r) && !face.Has(r) {
 				t.Errorf("%s: %q is not in the face", name, r)
 			}
 		}
 	}
+}
+
+// drawn is how much of each pixel of a cell r covers, of 255: white on black, one channel of it
+func drawn(raster *glyph.Raster, r rune) []byte {
+	raster.Flush([]terminal.Cell{{Rune: r, Fg: color.RGB{R: 255, G: 255, B: 255}}}, 1, 1)
+	pix := make([]byte, 0, len(raster.Pix())/4)
+	for i := 0; i < len(raster.Pix()); i += 4 {
+		pix = append(pix, raster.Pix()[i])
+	}
+	return pix
 }
 
 // A window shows a widget as a terminal does: the face holds every rune of
@@ -86,83 +95,132 @@ func TestAStyledFaceHoldsWhatItDrawsOtherwiseThanTheRegular(t *testing.T) {
 func TestTheFaceHoldsEveryRuneOfTheUnicodeSet(t *testing.T) {
 	set := reflect.ValueOf(tui.GlyphsUnicode)
 	for i := range set.NumField() {
-		if f := set.Field(i); f.Kind() == reflect.Int32 && !Hack().Strikes()[0].Has(rune(f.Int())) {
+		if f := set.Field(i); f.Kind() == reflect.Int32 && !Hack().Has(rune(f.Int())) {
 			t.Errorf("%s: %U is not in the face", set.Type().Field(i).Name, f.Int())
 		}
 	}
 	for r := rune(0x2800); r <= 0x28ff; r++ {
-		if !Hack().Strikes()[0].Has(r) {
+		if !Hack().Has(r) {
 			t.Errorf("the braille pattern %U is not in the face", r)
 		}
 	}
 }
 
-// A raster and a texture draw a cell as a terminal's Flush does: a rune it
-// draws as U+FFFD (a combining mark, a wide or emoji rune alone) as the face's
-// U+FFFD, one cell wide
+// A raster draws a cell as a terminal's Flush does: a rune it draws as U+FFFD (a combining mark,
+// a wide or emoji rune alone) as the face's U+FFFD, one cell wide
 func TestACellDrawsTheRuneFlushWould(t *testing.T) {
-	for _, a := range Hack().Strikes() {
-		tex := glyph.NewTexture(a)
-		fffd := tex.Slot(0xfffd, 0)
-		frame := func(r rune) []byte {
-			return glyph.NewRaster(a).Frame(nil, []terminal.Cell{{Rune: r}}, 1, 1, nil)
-		}
-		for _, r := range "\u0301漢😀" {
-			if tex.Slot(r, 0) != fffd || fffd < 0 || string(frame(r)) != string(frame(0xfffd)) {
-				t.Errorf("%dx%d: %U is drawn otherwise than U+FFFD, slot %d of %d", a.Width, a.Height, r, tex.Slot(r, 0), fffd)
-			}
+	r := glyph.NewRaster(Hack().Strike(16))
+	want := drawn(r, 0xfffd)
+	for _, c := range "\u0301漢😀" {
+		if got := drawn(r, c); string(got) != string(want) || !slices.ContainsFunc(got, func(b byte) bool { return b > 0 }) {
+			t.Errorf("%U is drawn otherwise than U+FFFD", c)
 		}
 	}
 }
 
-// Lines join from cell to cell at every size: a line sets pixels on the edges of
-// the cell its shape reaches and on no other, the ones its crossing sets there,
-// and the full block sets all
-func TestLinesReachTheirCellEdgesAndTheFullBlockIsSolid(t *testing.T) {
-	lines := []struct {
-		r, cross rune
-		edges    string // those of left, right, top, bottom the line reaches
-	}{{'─', '┼', "lr"}, {'│', '┼', "tb"}, {'═', '╬', "lr"}, {'║', '╬', "tb"}}
-	for _, a := range Hack().Strikes() {
-		tex, w, h := glyph.NewTexture(a), a.Width, a.Height
-		// bits is the pixels of r's glyph in a box of the cell, row by row
-		bits := func(r rune, x0, y0, x1, y1 int) (bits uint64) {
-			slot := int(tex.Slot(r, 0))
-			if slot < 0 {
-				t.Fatalf("%dx%d: %c is blank", w, h, r)
+// Box drawing joins from cell to cell at every size, to the pixel: on each edge of its cell a
+// glyph has what it has there in a large one, nothing or a line, light, heavy or double, on the
+// same pixels as every other; the lines apart from each other, solid and as thick each way
+func TestABoxsLinesMeetTheirNeighborsAtEverySize(t *testing.T) {
+	kinds := [2][4]rune{{' ', '─', '━', '═'}, {' ', '│', '┃', '║'}} // by whether the edge is a row
+	at := map[rune][4]int{}                                         // the kind of line at a glyph's left, right, top and foot
+	for _, h := range slices.Backward(heights()) {
+		raster := glyph.NewRaster(Hack().Strike(h))
+		w, _ := raster.Cell()
+		edge := func(r rune, e int) string {
+			g := drawn(raster, r)
+			if e >= 2 {
+				return string(g[(e-2)*(h-1)*w:][:w])
 			}
-			for y := y0; y < y1; y++ {
-				for x := x0; x < x1; x++ {
-					bits = bits<<1 | uint64(tex.Bytes()[12+(slot*h+y)*w+x]&1)
+			column := make([]byte, h)
+			for y := range column {
+				column[y] = g[y*w+e*(w-1)]
+			}
+			return string(column)
+		}
+		var lines [2][4]string
+		for way, runes := range kinds {
+			thick := 0
+			for k, r := range runes {
+				lines[way][k] = edge(r, 2*way)
+				switch n := strings.Count(lines[way][k], "\xff"); {
+				case strings.Trim(lines[way][k], "\x00\xff") != "":
+					t.Errorf("%dx%d: %c has pixels in part at its cell's edge", w, h, r)
+				case k == 1:
+					thick = n
+				case n != 2*thick || k == 0 && n != 0:
+					t.Errorf("%dx%d: %c is %d pixels where a light line is %d", w, h, r, n, thick)
 				}
-			}
-			return bits
-		}
-		edge := func(r, e rune) uint64 {
-			x0, y0, x1, y1 := 0, 0, w, h
-			switch e {
-			case 'l':
-				x1 = 1
-			case 'r':
-				x0 = w - 1
-			case 't':
-				y1 = 1
-			case 'b':
-				y0 = h - 1
-			}
-			return bits(r, x0, y0, x1, y1)
-		}
-		for _, l := range lines {
-			for _, e := range "lrtb" {
-				got, cross := edge(l.r, e), edge(l.cross, e)
-				if want := strings.ContainsRune(l.edges, e); cross == 0 || (got != 0) != want || want && got != cross {
-					t.Errorf("%dx%d: on edge %c, %c sets %b and %c sets %b", w, h, e, l.r, got, l.cross, cross)
+				if slices.Contains(lines[way][:k], lines[way][k]) {
+					t.Errorf("%dx%d: %c reaches its edge as another line does", w, h, r)
 				}
 			}
 		}
-		for y := range h {
-			if row := bits('█', 0, y, w, y+1); row != 1<<w-1 {
-				t.Errorf("%dx%d: row %d of the full block is %b", w, h, y, row)
+		for r := '─'; r <= '╿'; r++ {
+			if r >= '┄' && r <= '┋' || r >= '╌' && r <= '╏' || r >= '╱' && r <= '╳' { // dashes and diagonals
+				continue
+			}
+			var found [4]int
+			for e := range found {
+				if found[e] = slices.Index(lines[e/2][:], edge(r, e)); found[e] < 0 {
+					t.Errorf("%dx%d: %c is at edge %d as no line is: %x", w, h, r, e, edge(r, e))
+				}
+			}
+			if was, ok := at[r]; ok && was != found {
+				t.Errorf("%dx%d: %c has lines %v at its edges, in a larger cell %v", w, h, r, found, was)
+			}
+			at[r] = found
+		}
+	}
+	if at['╄'] != [4]int{1, 2, 2, 1} || at['╞'] != [4]int{0, 3, 1, 1} || at['╭'] != [4]int{0, 1, 0, 1} {
+		t.Errorf("╄ has %v, ╞ %v and ╭ %v at its left, right, top and foot", at['╄'], at['╞'], at['╭'])
+	}
+}
+
+// heights is lines from the smallest to four times the font's own, odd ones among them
+func heights() (heights []int) {
+	for h := 12; h <= 96; h++ {
+		heights = append(heights, h)
+	}
+	return heights
+}
+
+// Blocks tile at every size: halves and quadrants fill the cell and share no pixel, an eighth
+// more covers what one less does, and shades are flat
+func TestBlocksTileTheirCellAtEverySize(t *testing.T) {
+	for _, h := range heights() {
+		raster := glyph.NewRaster(Hack().Strike(h))
+		w, _ := raster.Cell()
+		sum := func(runes string) (sums []int) {
+			sums = make([]int, w*h)
+			for _, r := range runes {
+				for i, share := range drawn(raster, r) {
+					sums[i] += int(share)
+				}
+			}
+			return sums
+		}
+		for _, runes := range []string{"█", "▀▄", "▌▐", "▘▝▖▗", "▙▝", "▛▗", "▜▖", "▟▘", "▚▞"} {
+			if i := slices.IndexFunc(sum(runes), func(n int) bool { return n != 255 }); i >= 0 {
+				t.Errorf("%dx%d: %s cover pixel %d,%d %d times over 255", w, h, runes, i%w, i/w, sum(runes)[i])
+			}
+		}
+		for _, runes := range []string{" ▁▂▃▄▅▆▇█", " ▏▎▍▌▋▊▉█", "▔█", "▕█"} {
+			var less []int
+			for _, r := range runes {
+				more := sum(string(r))
+				for i, n := range less {
+					if n > more[i] || more[i] != 0 && more[i] != 255 {
+						t.Fatalf("%dx%d: %c does not cover what the one before it in %q does, or in part", w, h, r, runes)
+					}
+				}
+				less = more
+			}
+		}
+		for i, r := range "░▒▓" {
+			want := []int{64, 128, 191}[i/len("░")]
+			if slices.ContainsFunc(sum(string(r)), func(n int) bool { return n != want }) {
+				t.Errorf("%dx%d: %c is not %d of 255 in each pixel", w, h, r, want)
 			}
 		}
 	}

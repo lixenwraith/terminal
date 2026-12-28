@@ -423,31 +423,9 @@ func TestThePointersLeavingIsPosted(t *testing.T) {
 	}
 }
 
-// TestOnlyAWholeMultipleOfTheStrikeIsStretched: where a cell is a whole number of
-// its strike's each way the raster draws at the strike's size, for GDI to stretch
-// to blocks; any other cell it draws at the cell's own size, shown as it is
-func TestOnlyAWholeMultipleOfTheStrikeIsStretched(t *testing.T) {
-	for _, c := range []struct {
-		scale  int
-		dp     float64
-		cw, ch int // the cell
-		rw, rh int // what the raster draws it at
-	}{
-		{1, 0, 12, 24, 12, 24}, {2, 0, 24, 48, 12, 24}, {3, 0, 36, 72, 12, 24}, {1, 16, 8, 16, 8, 16},
-		{1, 36, 18, 36, 18, 36}, {3, 12, 18, 36, 18, 36}, {1, 30, 15, 30, 15, 30}, {1, 20, 10, 20, 10, 20},
-	} {
-		w := newWindow(Config{Font: atlas.Hack(), Cols: 1, Rows: 1, Scale: c.scale, Cell: c.dp})
-		w.recell()
-		if rw, rh := w.raster.Cell(); w.cw != c.cw || w.ch != c.ch || rw != c.rw || rh != c.rh {
-			t.Errorf("%g dp at scale %d: a %dx%d cell drawn at %dx%d, want %dx%d drawn at %dx%d",
-				c.dp, c.scale, w.cw, w.ch, rw, rh, c.cw, c.ch, c.rw, c.rh)
-		}
-	}
-}
-
 // TestTheWindowShowsTheRastersPixels: a frame posted is one paint, and whatever it
 // changed, no row, one, some, all, or rows that moved, the window then shows the
-// frame glyph.Raster draws, pixel for pixel, at its own cell, stretched by 2 and at
+// frame glyph.Raster draws, pixel for pixel, at the font's own cell, at twice that and at
 // the largest SetCell gives; a part of it the system lost is drawn again with no
 // frame posted
 func TestTheWindowShowsTheRastersPixels(t *testing.T) {
@@ -505,8 +483,7 @@ func TestTheWindowShowsTheRastersPixels(t *testing.T) {
 			if moved, _ := w.raster.Changed(); moved.By != 0 {
 				scrolled++
 			}
-			ref := glyph.NewRaster(w.atlas)
-			ref.SetCell(w.cw, w.ch) // at scale 2 the strike's pixels as blocks, as GDI stretches them
+			ref := glyph.NewRaster(w.tex.Atlas())
 			ref.SetBGRA(true)
 			ref.Flush(p.cells, cfg.Cols, cfg.Rows)
 			got, wrong := shown(w), 0
@@ -584,7 +561,7 @@ func TestWhereNoCellIsTheWindowIsItsBackdrop(t *testing.T) {
 		p := newPlayer(cfg)
 		w.Flush(p.cells, cfg.Cols, cfg.Rows)
 		w.present()
-		ref := glyph.NewRaster(w.atlas)
+		ref := glyph.NewRaster(w.tex.Atlas())
 		ref.SetBGRA(true)
 		ref.Flush(p.cells, cfg.Cols, cfg.Rows)
 		holds("a frame", ref.Pix(), cfg.Cols*w.cw, cfg.Rows*w.ch)
@@ -652,7 +629,8 @@ func TestAScaleChangeRescalesTheCellAndKeepsTheGrid(t *testing.T) {
 	// Half as many dots an inch again, and the rectangle a system suggests for
 	// it: the frame as it is around the same grid of the cells that DPI gives
 	dpi := uintptr(w.density / w.scale * 96 * 3 / 2)
-	_, cw, ch := w.font.Cell(w.scale*float64(dpi)/96, w.own)
+	cell := w.font.Cell(w.scale*float64(dpi)/96, w.own)
+	cw, ch := cell.Width, cell.Height
 	var to, client windows.Rect
 	procGetWindowRect.Call(w.hwnd, uintptr(unsafe.Pointer(&to)))
 	procGetClientRect.Call(w.hwnd, uintptr(unsafe.Pointer(&client)))
@@ -667,9 +645,8 @@ func TestAScaleChangeRescalesTheCellAndKeepsTheGrid(t *testing.T) {
 	if got, want := w.Density(), w.scale*float64(dpi)/96; got != want {
 		t.Errorf("at %d DPI a dp is %v pixels, want %v", dpi, got, want)
 	}
-	rw, rh := w.raster.Cell()
-	if fw, fh := w.raster.Bounds(); fw != cfg.Cols*rw || fh != cfg.Rows*rh || rw != cw && rw != w.atlas.Width {
-		t.Errorf("the raster holds %dx%d pixels of %dx%d cells, want the frame's %dx%d cells", fw, fh, rw, rh, cfg.Cols, cfg.Rows)
+	if fw, fh := w.raster.Bounds(); fw != cfg.Cols*cw || fh != cfg.Rows*ch {
+		t.Errorf("the raster holds %dx%d pixels, want the frame's %dx%d cells", fw, fh, cfg.Cols, cfg.Rows)
 	}
 	if cols, rows := w.Size(); cols != cfg.Cols || rows != cfg.Rows {
 		t.Errorf("the grid became %dx%d", cols, rows)

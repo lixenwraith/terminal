@@ -63,7 +63,7 @@ document holds one page. `options`:
   by default. Each is resolved against the document.
 - `program`: in place of `wasm`, the program itself, a function of the page's own
   script. It takes each event the page would send Go ([The bridge](#the-bridge)),
-  a `resize` first, once `open` has returned, and draws through the page
+  a `resize` and a `cell` first, once `open` has returned, and draws through the page
   object's `post`. No worker runs, and of the options that follow only `cell`,
   `font`, `extend` and `on` apply.
 - `argv`: the program's `os.Args`, `['js']` by default.
@@ -157,7 +157,10 @@ None runs before `open` has returned.
   height less the strip's, so the container must fill the window under the strip.
 - Glyphs: each rune a frame brings is rasterized once in each style at the cell's
   device size, from the font stack, into a mask of slots, and again on a zoom or a
-  new font. A font with no bold or italic has the browser make them. A wide rune
+  new font. One the program drew itself (`PageConfig.Face`), which comes with the first
+  frame to name it at a size, takes the slot as it is: by WebGL a cell is then
+  `glyph.Raster`'s, pixel for pixel, and in 2D within 2 of 255. After a zoom the font
+  stack shows it until that frame. A font with no bold or italic has the browser make them. A wide rune
   takes a slot a cell, and an emoji is drawn in shades of the cell's color. A rune
   the mask has no room for (the GPU's texture limit, 4096 px a side at most) draws
   as U+FFFD. A cluster is one string, joined as the font joins it, centered in its
@@ -250,10 +253,12 @@ A program that draws one red `A`:
 
     globalThis.terminalPage = {
         grid: { cols, rows },   // the grid the page measured, kept current
+        cell: { width, height },   // a cell in the screen's own pixels, kept current
         kept: { name: text },   // options.kept
         features: [ 'name' ],   // options.features
         hidden: false,          // the page is hidden
-        frame(data),            // Go to page: a frame, a Uint8Array, transferred
+        frame(data, glyphs),    // Go to page: a frame, a Uint8Array, transferred, and the
+                                // glyphs it is the first to name, another, or undefined
         post(kind, fields),     // Go to page: { type: kind, ...fields }; typed arrays are transferred
         event: null,            // set by Go: function(msg), the page's messages
     };
@@ -287,11 +292,18 @@ over both, its bar over the first. Behind the records, for each whose underline 
 color of its own and in their order, come two words: the cell's index and the color as
 `0xRRGGBB`. Each frame is answered with `drawn`; Go sends the next after it.
 
+The glyphs beside a frame, which a program of the page's own script may give too, in the
+frame message's `glyphs`, are little-endian: the cell's width and height, a word each, then
+for each glyph a word, its rune under 1 for bold and 2 for italic from bit 21 on, and a byte a
+pixel, rows top first, 255 where the glyph covers all of it. Those of another size than the
+page's cell are dropped, and it draws them with its fonts.
+
 Page to Go, through `event` (what `send` posts):
 
 - `drawn` `{}`, `fitted` `{}` (the answer to `zoom`, once the font is loaded and
   the grid fits), `sync` `{}` (the next frame whole), `blur` `{}`
-- `resize` `{cols, rows}`, `covered` `{rows}`, `zoom` `{cell}`
+- `resize` `{cols, rows}`, `covered` `{rows}`, `zoom` `{cell}`, and `cell` `{width,
+  height}`, a cell in the screen's own pixels, after which Go sends its glyphs anew
 - `key` `{key, mods, code?, repeat?}`: with `code` a held key, paired with its
   `keyup` `{code}`; without, a tap
 - `text` `{text}`: one `EventPaste`
@@ -304,4 +316,4 @@ Go reads the numbers listed without a default: an event that lacks one ends the
 program.
 
 The page talks to the worker in four messages: `start` `{exec, bytes, argv, cols,
-rows, kept, features, hold}`, `run`, `event` `{event}` and `visibility` `{hidden}`.
+rows, cell, kept, features, hold}`, `run`, `event` `{event}` and `visibility` `{hidden}`.

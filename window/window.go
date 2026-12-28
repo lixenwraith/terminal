@@ -10,7 +10,6 @@ package window
 import (
 	"cmp"
 	"errors"
-	"maps"
 	"math"
 	"slices"
 	"sync"
@@ -23,19 +22,23 @@ import (
 )
 
 // Config is the window as it opens: its title, the font cells are drawn with, the
-// grid it is sized for and the window pixels a pixel of the font's largest strike
-// covers each way, at least 1, which Windows multiplies by its display's scale
+// grid it is sized for and the window's pixels to a dp, at least 1, which Windows
+// multiplies by its display's scale
 type Config struct {
 	Title      string
 	Font       *glyph.Font
 	Cols, Rows int
 	Scale      int
 	// Cell is the zoom the window opens at, a cell's height in dp of Scale pixels,
-	// 0 for the font's own, its largest strike's; Zoom is the range its player's
-	// zoom keeps to, the zero Zoom none, which leaves the zoom's chords to the program,
-	// for keys of its own that may call SetCell
+	// 0 for the font's own; Zoom is the range its player's zoom keeps to, the zero Zoom
+	// none, which leaves the zoom's chords to the program, for keys of its own that may
+	// call SetCell
 	Cell float64
 	Zoom glyph.Zoom
+	// OddLines has a cell be as many pixels tall as is asked, one of an odd height as wide as
+	// one a pixel less, 8 by 17: a program that takes a cell for half as wide as it is tall
+	// leaves it false, and has the even height next to that
+	OddLines bool
 	// Maximized or Fullscreen is the state the window opens in, on X11 asked of the
 	// window manager; the grid follows the size that gives, as it follows any resize.
 	// Windows has no manager to toggle full screen: F11 and Alt+Enter do there.
@@ -66,9 +69,11 @@ type Config struct {
 // unless its Config leaves them to the program.
 type Window struct {
 	font    *glyph.Font
-	own     float64 // the font's own cell height, its largest strike's
+	least   float64 // the height of the font's smallest cell, in pixels
+	own     float64 // and of its own, in dp
 	density float64 // the window's pixels to a dp
 	keeps   glyph.Zoom
+	odd     bool                             // Config.OddLines
 	back    color.RGB                        // Config.Backdrop
 	leaves  struct{ paste, fullscreen bool } // the chords left to the program
 	events  chan terminal.Event
@@ -93,8 +98,7 @@ type Window struct {
 	posted         time.Time // when the waiting frame was posted, zero once it is taken
 	sync           bool
 	cursor         terminal.Cursor
-	clusters       map[rune]string
-	named          []rune // those of them what draws the frames was not told
+	named          map[rune]string // the clusters what draws the frames was not told
 	// What the window's thread is told and has not done, the newest of its kind: a
 	// copy to and a paste from each Selection, a title, a bell, a cell's size, and
 	// full screen or back
@@ -107,7 +111,8 @@ type Window struct {
 
 	// Owned by the window's thread
 	native
-	atlas      *glyph.Atlas // the strike the zoom's cell is drawn with
+	sizes      *glyph.Textures
+	tex        *glyph.Texture // of the zoom's cell, and what draws with it
 	raster     *glyph.Raster
 	cells      []terminal.Cell
 	plane      [][]terminal.Extra
@@ -155,12 +160,15 @@ func Open(cfg Config) (*Window, error) {
 
 // newWindow is the window's state before its thread opens it
 func newWindow(cfg Config) *Window {
-	strikes := cfg.Font.Strikes()
+	least, own := cfg.Font.Sizes()
 	w := &Window{
 		font:    cfg.Font,
-		own:     float64(strikes[len(strikes)-1].Height),
+		sizes:   glyph.NewTextures(cfg.Font),
+		least:   float64(least),
+		own:     float64(own),
 		density: float64(max(cfg.Scale, 1)),
 		keeps:   cfg.Zoom,
+		odd:     cfg.OddLines,
 		back:    cfg.Backdrop,
 		events:  make(chan terminal.Event, eventQueue),
 		ready:   make(chan struct{}, 1),
@@ -234,19 +242,18 @@ func part(dst, plane [][]terminal.Extra, x, y, width, height int) [][]terminal.E
 func (w *Window) SetCluster(n rune, runes string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.clusters == nil {
-		w.clusters = map[rune]string{}
+	if w.named == nil {
+		w.named = map[rune]string{}
 	}
-	w.clusters[n] = runes
-	w.named = append(w.named, n)
+	w.named[n] = runes
 }
 
 // tellNames tells what draws the frames the clusters named since it was told; mu held
 func (w *Window) tellNames(drawer interface{ SetCluster(rune, string) }) {
-	for _, n := range w.named {
-		drawer.SetCluster(n, w.clusters[n])
+	for n, runes := range w.named {
+		drawer.SetCluster(n, runes)
 	}
-	w.named = w.named[:0]
+	clear(w.named)
 }
 
 // SetCursor draws c in each frame from the next, the newest again for it
@@ -325,18 +332,18 @@ func (w *Window) Density() float64 {
 	return w.density
 }
 
-// cellMost is how many times its font's largest strike SetCell takes a cell to
+// cellMost is how many times its font's own SetCell takes a cell to
 const cellMost = 4
 
 // SetCell zooms the window to a cell dp high, 0 for the font's own, kept from its
-// smallest strike to four times its largest whatever Config.Zoom is; past the largest
-// a glyph is that strike scaled, not drawn anew. It returns at once, and Cell reads
+// smallest to four times its own whatever Config.Zoom is, in whole pixels, twice as high
+// as wide but for Config.OddLines. It returns at once, and Cell reads
 // what holds. The grid follows, posted as a resize as a zoom's is: one column and row
 // at least, the cell cut at the edges of a window smaller than it.
 func (w *Window) SetCell(dp float64) {
 	w.tell(func() {
 		if dp != 0 {
-			dp = min(max(dp, float64(w.font.Strikes()[0].Height)/w.density), cellMost*w.own)
+			dp = min(max(dp, w.least/w.density), cellMost*w.own)
 		}
 		if math.IsNaN(dp) {
 			dp = 0
@@ -346,21 +353,20 @@ func (w *Window) SetCell(dp float64) {
 	})
 }
 
-// setCell sizes a cell by the density and the zoom dp, 0 for the font's own, and
-// takes the strike that draws it, a raster of its own with it; false where that is
-// the cell it was
+// setCell sizes a cell by the density and the zoom dp, 0 for the font's own, and takes the
+// glyphs drawn at that size before, and a raster for them; false where it is the cell it was
 func (w *Window) setCell(dp float64) bool {
 	w.dp.Store(math.Float64bits(dp))
-	strike, cw, ch := w.font.Cell(w.density, cmp.Or(dp, w.own))
-	if strike == w.atlas && cw == w.cw && ch == w.ch {
+	dp = cmp.Or(dp, w.own)
+	a := w.font.Cell(w.density, dp)
+	if w.odd {
+		a = w.font.Strike(int(math.Round(w.density * dp)))
+	}
+	if a.Width == w.cw && a.Height == w.ch {
 		return false
 	}
-	if w.cw, w.ch = cw, ch; strike != w.atlas {
-		w.atlas, w.raster = strike, glyph.NewRaster(strike)
-		w.mu.Lock()
-		w.named = slices.AppendSeq(w.named[:0], maps.Keys(w.clusters))
-		w.mu.Unlock()
-	}
+	w.cw, w.ch, w.tex = a.Width, a.Height, w.sizes.At(a)
+	w.raster = w.tex.Raster()
 	return true
 }
 
@@ -413,7 +419,7 @@ func (w *Window) zoom(by float64) bool { return !w.rescale(by) || w.refit() }
 // posted as a resize, as a resized window's is
 func (w *Window) refit() bool {
 	w.recell()
-	w.present() // the newest frame again, which another strike may now draw
+	w.present() // the newest frame again, drawn at the size
 	return !w.regrid() || w.postGrid()
 }
 
@@ -503,8 +509,7 @@ func (w *Window) left() bool {
 func (w *Window) cellAt(px, py int) (int, int) {
 	cols, rows := w.Size()
 	if fw, fh := w.raster.Bounds(); fw > 0 {
-		rw, rh := w.raster.Cell()
-		cols, rows = fw/rw, fh/rh
+		cols, rows = fw/w.cw, fh/w.ch
 	}
 	cw, ch := w.cell()
 	x, y := (px-(w.winW-cols*cw)/2)/cw, (py-(w.winH-rows*ch)/2)/ch

@@ -1,14 +1,12 @@
 #!/usr/bin/env python3
-"""Bake Hack into what package atlas embeds. `bake` renders each of its TrueTypes
-at each strike's cell size into a packed font file package glyph parses, DejaVu Sans
-Mono's runes that Hack lacks in the regular's, and subsets that to a woff2 of Hack's own
-code points; `dump` prints a font file as rows of `.` and `#`, the form a reviewer
-diffs. Needs Pillow, fontTools and brotli."""
+"""Bake Hack into what package atlas embeds. `bake` packs the outlines of each of its
+TrueTypes into a font file package glyph parses, DejaVu Sans Mono's runes that Hack lacks in
+the regular's, and subsets that to a woff2 of Hack's own code points; `dump` prints a font
+file's outlines, a contour a line, the form a reviewer diffs. Needs fontTools and brotli."""
 
 from __future__ import annotations
 
 import argparse
-import functools
 import hashlib
 import io
 import os
@@ -17,17 +15,19 @@ import sys
 import tarfile
 import unicodedata
 import urllib.request
+from math import cos, hypot, pi
 from pathlib import Path
 from typing import NamedTuple
 
 from fontTools import subset
 from fontTools.ttLib import TTFont
-from PIL import Image, ImageDraw, ImageFont
 
 URL = "https://raw.githubusercontent.com/source-foundry/Hack/v3.003/build/ttf/"
 DEJAVU = "https://github.com/dejavu-fonts/dejavu-fonts/releases/download/version_2_37/dejavu-fonts-ttf-2.37.tar.bz2"
 REPO = Path(__file__).resolve().parents[2]
-MAGIC = b"TGF1"
+MAGIC = b"TGF2"
+HEADER = struct.Struct("<4s4H18hI")  # glyph/README.md lays it out
+LEAST, OWN = 12, 24  # the pixels a line is tall at the smallest cell and at the font's own
 
 # The general categories left out, with the wide and fullwidth runes: what a cell
 # draws as a space or U+FFFD. Go's terminal.OneColumn is the
@@ -38,67 +38,47 @@ NOT_DRAWN = frozenset(("Mn", "Me", "Mc", "Cc", "Cf", "Zl", "Zp", "Cs", "Cn"))
 # DejaVu draws as nothing
 LEFT_OUT = frozenset((0x0EB3, 0x268A, 0x268B, 0xFFFC))
 
-# Box drawing and block elements join from cell to cell. The font's hinting moves
-# a line by a row from one glyph to the next, so these are drawn without it, and
-# box drawing is moved to where a light line falls on whole pixels
+# What joins from cell to cell, one glyph in every style: box drawing, laid on the lines of the
+# header, and block elements, on eighths of the cell
 LINES = range(0x2500, 0x25A0)
-BOX = range(0x2500, 0x2580)
+BLOCKS = range(0x2580, 0x25A0)
+
+# What package glyph draws by a rule of its own, in the file with no outline: ░▒▓ and braille
+RULED = frozenset((*range(0x2591, 0x2594), *range(0x2800, 0x2900)))
 
 
-class Draw(NamedTuple):
-    size: float  # pixels an em, a whole count of 64ths: FreeType keeps no more
-    threshold: int  # the coverage, of 255, from which a pixel is set
+class Point(NamedTuple):
+    x: int
+    y: int
+    on: bool  # on the curve, else what a quadratic one bends to
 
 
-Glyphs = dict[int, list[bytes]]  # a code point's rows, a strike each
+Contour = list[Point]  # closed, the ink right of the way it goes
 
 
-class Strike(NamedTuple):
-    width: int
-    height: int
-    text: float  # pixels an em, as Draw's size; a face says its threshold
-    lines: Draw
-    shift: tuple[int, int]  # how far BOX moves right and up, in the font's units
-
-
-# Smallest first, as the file orders them. Text takes the largest size at which no
-# glyph that fits its advance loses a pixel off the cell. LINES take the size,
-# threshold and shift at which an arm meets its edge on the same rows in every
-# glyph, a corner grows no pixel, a double line keeps its gap and halves and
-# quadrants tile.
-STRIKES = (
-    Strike(6, 12, 10.4375, Draw(10.75, 128), (16, -8)),
-    Strike(8, 16, 13.75, Draw(13.75, 138), (28, -34)),
-    Strike(12, 24, 20, Draw(20, 96), (26, 12)),
-)
+class Glyph(NamedTuple):
+    contours: list[Contour]
+    parts: list[tuple[str, int, int]] = []  # in place of contours, glyphs of the same face moved
 
 
 class Face(NamedTuple):
     file: str  # what package atlas embeds
     ttf: str  # its name in Hack 3.003, or in the release of DejaVu's named
     sha256: str
-    thresholds: tuple[int, int, int]  # text's, by strike
     archive: str = ""  # the tar it is published in, where that is not alone
 
 
-# The regular first, whose thresholds keep the most strokes and counters. A bold's
-# keep them too, and at least a sixth more ink than the regular, or it reads as one
+# The regular first
 FACES = (
-    Face("hack.bin", "Hack-Regular.ttf",
-         "15f55cc0c85a2988d2b4b3a8cdb5d77fdfbaf319e1bb5309d725db9818fb7125", (80, 80, 96)),
-    Face("hack-bold.bin", "Hack-Bold.ttf",
-         "5bbf531eff7f8a0c2559c9a0656718e2828a012a9b1f60b5f54006d59a4de8d4", (104, 120, 96)),
-    Face("hack-italic.bin", "Hack-Italic.ttf",
-         "096fb67a2b85f3c866e9cb3e965b27c2c10b977315f4d3d7f095674be35091c1", (96, 88, 96)),
-    Face("hack-bolditalic.bin", "Hack-BoldItalic.ttf",
-         "64f74a079700b7dfe128551a1e28875d5ba980971e55f5e0f0596e37bdc6a6bc", (96, 120, 104)),
+    Face("hack.bin", "Hack-Regular.ttf", "15f55cc0c85a2988d2b4b3a8cdb5d77fdfbaf319e1bb5309d725db9818fb7125"),
+    Face("hack-bold.bin", "Hack-Bold.ttf", "5bbf531eff7f8a0c2559c9a0656718e2828a012a9b1f60b5f54006d59a4de8d4"),
+    Face("hack-italic.bin", "Hack-Italic.ttf", "096fb67a2b85f3c866e9cb3e965b27c2c10b977315f4d3d7f095674be35091c1"),
+    Face("hack-bolditalic.bin", "Hack-BoldItalic.ttf", "64f74a079700b7dfe128551a1e28875d5ba980971e55f5e0f0596e37bdc6a6bc"),
 )
 
-# The font Hack was made from, its cell and its baseline Hack's own: what it has and
-# Hack lacks goes into the regular's file, in every style one glyph. Hack's thresholds
-# draw it as heavy as Hack; at 6x12 theirs would leave the faintest runes blank
-MORE = Face("hack.bin", "DejaVuSansMono.ttf",
-            "b4a6c3e4faab8773f4ff761d56451646409f29abedd68f05d38c2df667d3c582", (64, 80, 96), DEJAVU)
+# The font Hack was made from, its em, its cell and its baseline Hack's own: what it has and
+# Hack lacks goes into the regular's file, in every style one glyph
+MORE = Face("hack.bin", "DejaVuSansMono.ttf", "b4a6c3e4faab8773f4ff761d56451646409f29abedd68f05d38c2df667d3c582", DEJAVU)
 
 
 def verified(data: bytes, face: Face, where: str) -> bytes:
@@ -130,249 +110,264 @@ def source(face: Face, fonts: str | None, cache: Path) -> bytes:
     return verified(path.read_bytes(), face, str(path))
 
 
-def code_points(ttf: bytes) -> list[int]:
+def code_points(font: TTFont) -> list[int]:
     """Every code point of the font's cmap a cell draws as itself, ascending"""
     return sorted(
         c
-        for c in TTFont(io.BytesIO(ttf)).getBestCmap()
+        for c in font.getBestCmap()
         if unicodedata.category(chr(c)) not in NOT_DRAWN
         and unicodedata.east_asian_width(chr(c)) not in "WF"
         and c not in LEFT_OUT
     )
 
 
-def unhinted(ttf: bytes, shift: tuple[int, int]) -> bytes:
-    """The TTF with no instructions on the glyphs of LINES, those of BOX moved by shift"""
-    font = TTFont(io.BytesIO(ttf), recalcTimestamp=False)
-    cmap, glyf, hmtx = font.getBestCmap(), font["glyf"], font["hmtx"]
-    for c in LINES:
-        if c not in cmap:
-            continue
-        glyph = glyf[cmap[c]]
-        glyph.removeHinting()
-        if c in BOX:
-            glyph.coordinates.translate(shift)
-            # the bearing moves with the outline, or FreeType moves the outline back
-            hmtx[cmap[c]] = (hmtx[cmap[c]][0], hmtx[cmap[c]][1] + shift[0])
-    out = io.BytesIO()
-    font.save(out)
-    return out.getvalue()
+def contours(font: TTFont, name: str) -> list[Contour]:
+    """A glyph's outline, its components laid out, without the points a curve implies"""
+    glyf = font["glyf"]
+    if glyf[name].numberOfContours == 0:
+        return []
+    at, ends, flags = glyf[name].getCoordinates(glyf)
+    points = [Point(round(x), round(y), bool(on & 1)) for (x, y), on in zip(at, flags)]
+    return [spare(points[first:end + 1]) for first, end in zip([0, *(e + 1 for e in ends)], ends)]
 
 
-def face(ttf: bytes, size: float) -> ImageFont.FreeTypeFont:
-    # the basic layout: one glyph a code point, whether or not Pillow has raqm
-    return ImageFont.truetype(io.BytesIO(ttf), size, layout_engine=ImageFont.Layout.BASIC)
+def spare(c: Contour) -> Contour:
+    """The contour less each point midway between two that curves bend to, which is implied"""
+    def implied(i: int) -> bool:
+        a, p, b = c[i - 1], c[i], c[(i + 1) % len(c)]
+        return p.on and not a.on and not b.on and abs(a.x + b.x - 2 * p.x) <= 1 and abs(a.y + b.y - 2 * p.y) <= 1
+
+    return [p for i, p in enumerate(c) if not implied(i)]
 
 
-def render(font: ImageFont.FreeTypeFont, ch: str, width: int, height: int, threshold: int) -> bytes:
-    """A glyph as the font file holds it: a bit a pixel, a row padded to a byte"""
-    img = Image.new("L", (width, height), 0)
-    ImageDraw.Draw(img).text((0, 0), ch, font=font, fill=255)
-    return img.point(lambda v: 255 * (v >= threshold), "1").tobytes()
+def glyph(font: TTFont, name: str) -> Glyph:
+    """A glyph as the file holds it: a letter and its accent as the parts they are, a part
+    made of others as those"""
+    def leaves(name: str, x: int, y: int) -> list[tuple[str, int, int]]:
+        g = font["glyf"][name]
+        if not g.isComposite():
+            return [(name, x, y)]
+        return [leaf for c in g.components for leaf in leaves(c.glyphName, x + c.x, y + c.y)]
+
+    return Glyph([], leaves(name, 0, 0)) if font["glyf"][name].isComposite() else Glyph(contours(font, name))
 
 
-def fitted(font, ch: str, strike: Strike, threshold: int) -> Image.Image:
-    """A glyph as render draws it, but moved where the cell would cut it, and drawn smaller
-    where it is larger than the cell: an accent beside its capital, a box around a sign.
-    font is the face at a size"""
-    line, room = font(strike.text).getmetrics()[0], strike.height
-    size = strike.text
-    while True:
-        img = Image.new("L", (strike.width + 2 * room, strike.height + 2 * room), 0)
-        ImageDraw.Draw(img).text((room, room + line), ch, font=font(size), fill=255, anchor="ls")
-        img = img.point(lambda v: 255 * (v >= threshold), "1")
-        left, top, right, bottom = img.getbbox() or (room, room, room, room)
-        if right - left <= strike.width and bottom - top <= strike.height:
-            x = min(max(room, right - strike.width), left)
-            y = min(max(room, bottom - strike.height), top)
-            return img.crop((x, y, x + strike.width, y + strike.height))
-        size -= 0.25
+def eighths(font: TTFont, found: list[Contour]) -> list[Contour]:
+    """A block element with each edge on the eighth of the cell it stands for"""
+    wide, foot, top = cell(font)
+    low, high = -512, 1950  # where Hack has the cell's foot and its top in these alone
+
+    def moved(p: Point) -> Point:
+        x, y = round(8 * p.x / wide), round(8 * (p.y - low) / (high - low))
+        return Point(round(x * wide / 8), foot + round(y * (top - foot) / 8), p.on)
+
+    return [[moved(p) for p in c] for c in found]
 
 
-def shape(img: Image.Image) -> tuple[int, int]:
-    """The parts a glyph is in, whose pixels may touch at a corner, and the holes in it"""
-    w, h = img.width + 2, img.height + 2
-    framed = Image.new("1", (w, h))
-    framed.paste(img, (1, 1))
-    px, left = framed.load(), {(x, y) for x in range(w) for y in range(h)}
-    found = [-1, 0]  # regions of ground, less the one around the glyph, and of ink
-    while left:
-        stack = [left.pop()]
-        ink = px[stack[0]] != 0
-        found[ink] += 1
-        while stack:
-            x, y = stack.pop()
-            for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1))[: 8 if ink else 4]:
-                at = (x + dx, y + dy)
-                if at in left and (px[at] != 0) == ink:
-                    left.remove(at)
-                    stack.append(at)
-    return found[1], found[0]
+def cell(font: TTFont) -> tuple[int, int, int]:
+    """The font's cell in its units: how wide, and its foot and its top over the baseline"""
+    return font["hmtx"][font.getBestCmap()[ord("H")]][0], font["hhea"].descent, font["hhea"].ascent
 
 
-LARGE = Strike(48, 96, 80, Draw(80, 96), (0, 0))  # where a hairline is pixels wide
+MIDDLE = 709  # of the cell, over the baseline
 
 
-def filled(ttf: bytes, runes: list[int], thresholds: tuple[int, int, int]) -> Glyphs:
-    """The runes a second face fills in. A letter takes the threshold, so all keep one
-    weight; a sign, which may be hairlines, the first from there down that comes nearest
-    the parts and holes it has drawn LARGE: a heart's outline is whole, a face in a disc open"""
-    font = functools.cache(functools.partial(face, ttf))
-
-    def drawn(ch: str, strike: Strike, threshold: int) -> Image.Image:
-        best = fitted(font, ch, strike, threshold)
-        if unicodedata.category(ch)[0] in "LN":
-            return best
-        want = shape(fitted(font, ch, LARGE, LARGE.lines.threshold))
-        off = [abs(a - b) for a, b in zip(shape(best), want)]
-        for fainter in range(threshold - 8, 32, -8):
-            if not any(off):
-                break
-            img = fitted(font, ch, strike, fainter)
-            if sum(now := [abs(a - b) for a, b in zip(shape(img), want)]) < sum(off):
-                best, off = img, now
-        return best
-
-    return {c: [drawn(chr(c), s, t).tobytes() for s, t in zip(STRIKES, thresholds)] for c in runes}
+def turned(c: Contour) -> Contour:
+    """The contour the other way round, which cuts it out of what lies about it"""
+    return c[::-1]
 
 
-def diamond(width: int, height: int) -> bytes:
-    """The suit as a rhombus about the cell's middle, in render's form"""
-    img = Image.new("1", (width, height), 0)
-    cx, cy, hw, hh = (width - 1) / 2, (height - 1) / 2, 0.42 * width, 0.3 * height
-    for y in range(height):
-        for x in range(width):
-            img.putpixel((x, y), int(abs(x - cx) / hw + abs(y - cy) / hh <= 1))
-    return img.tobytes()
+def polygon(*at: tuple[float, float]) -> Contour:
+    """A shape of straight sides, given clockwise with y up"""
+    return [Point(round(x), round(y), True) for x, y in at]
 
 
-SCALE = 16  # an icon is drawn this many times over, then each pixel set from half cover
+def stroke(width: float, *at: tuple[float, float]) -> Contour:
+    """A line through the points, its corners sharp"""
+    n = len(at)
+    side = []
+    for i in range(n):
+        ways = []
+        for a, b in ((i - 1, i), (i, i + 1)):
+            if a >= 0 and b < n:
+                dx, dy = at[b][0] - at[a][0], at[b][1] - at[a][1]
+                ways.append((-dy / hypot(dx, dy), dx / hypot(dx, dy)))
+        nx, ny = sum(w[0] for w in ways), sum(w[1] for w in ways)
+        by = width / 2 * len(ways) / (nx * nx + ny * ny)
+        side.append((nx * by, ny * by))
+    left = [(x + dx, y + dy) for (x, y), (dx, dy) in zip(at, side)]
+    right = [(x - dx, y - dy) for (x, y), (dx, dy) in zip(at, side)]
+    return polygon(*left, *right[::-1])
 
 
-def icon(width: int, height: int, paint) -> bytes:
-    """An icon in a box of the cell's width and a quarter more of height about its
-    middle, in render's form: paint draws on the box as a unit square, y down,
-    given a point in it and the box's width for a stroke"""
-    img = Image.new("L", (width * SCALE, height * SCALE), 0)
-    w, h = width * SCALE, 1.25 * width * SCALE
-    top = (height * SCALE - h) / 2
+def disc(x: float, y: float, rx: float, ry: float) -> Contour:
+    """An ellipse: the points eight curves bend to, those between them implied"""
+    out = 1 / cos(pi / 8)
+    return [Point(round(x + rx * out * cos(pi / 4 * i)), round(y - ry * out * cos(pi / 4 * i - pi / 2)), False) for i in range(8)]
+
+
+def icon(paint) -> list[Contour]:
+    """An icon in a box of the cell's width and a quarter more of height about its middle:
+    paint is given a place in the box as a unit square, y down, and the box's width"""
+    wide = 1233
 
     def at(x: float, y: float) -> tuple[float, float]:
-        return x * w, top + y * h
+        return x * wide, MIDDLE + (0.5 - y) * 1.25 * wide
 
-    paint(ImageDraw.Draw(img), at, w)
-    return img.resize((width, height), Image.Resampling.BOX).point(lambda v: 255 * (v >= 128), "1").tobytes()
-
-
-def replacement(ttf: bytes, width: int, height: int) -> bytes:
-    """U+FFFD as the font's question mark cut out of a diamond, one cell wide, in
-    render's form: drawn SCALE times over and reduced to the cell"""
-    w, h = width * SCALE, height * SCALE
-    img = Image.new("L", (w, h), 0)
-    d = ImageDraw.Draw(img)
-    cx, cy, hw, hh = w / 2, h / 2, w / 2, 0.42 * h
-    d.polygon([(cx, cy - hh), (cx + hw, cy), (cx, cy + hh), (cx - hw, cy)], fill=255)
-    mark = face(ttf, 0.66 * 2 * hh)
-    left, top, right, bottom = d.textbbox((0, 0), "?", font=mark)
-    d.text((cx - (left + right) / 2, cy - (top + bottom) / 2), "?", font=mark, fill=0)
-    return img.resize((width, height), Image.Resampling.BOX).point(lambda v: 255 * (v >= 128), "1").tobytes()
+    return paint(at, wide)
 
 
-# The braille dots in bit order: dots 1 to 3 down the left column, 4 to 6 down the
-# right, then 7 and 8 across the foot
-BRAILLE_DOTS = ((0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2), (0, 3), (1, 3))
+def box(at, left: float, top: float, right: float, foot: float) -> Contour:
+    return polygon(at(left, top), at(right, top), at(right, foot), at(left, foot))
 
 
-def braille(dots: int, width: int, height: int) -> bytes:
-    """A braille pattern in render's form: each dot a square in its place on a grid of
-    two by four, at a pitch that runs on into the next cell, so a canvas of them keeps
-    one spacing across cells"""
-    img = Image.new("1", (width, height), 0)
-    px, py = width // 2, height // 4
-    dx, dy = max(1, px // 2), max(1, py // 2)
-    for bit, (col, row) in enumerate(BRAILLE_DOTS):
-        if dots >> bit & 1:
-            x, y = col * px + (px - dx) // 2, row * py + (py - dy) // 2
-            img.paste(1, (x, y, x + dx, y + dy))
-    return img.tobytes()
+def info(at, wide: int) -> list[Contour]:
+    x, y = at(0.5, 0.5)
+    return [disc(x, y, wide / 2, 1.25 * wide / 2), turned(box(at, 0.375, 0.16, 0.625, 0.32)), turned(box(at, 0.375, 0.42, 0.625, 0.84))]
 
 
-def check(d: ImageDraw.ImageDraw, at, side: float) -> None:
-    d.line([at(0.08, 0.55), at(0.38, 0.85), at(0.92, 0.2)], fill=255, width=round(0.2 * side), joint="curve")
+def check(at, wide: int) -> list[Contour]:
+    return [stroke(0.2 * wide, at(0.1, 0.55), at(0.38, 0.8), at(0.9, 0.22))]
 
 
-def ballot(d: ImageDraw.ImageDraw, at, side: float) -> None:
-    for a, b in (((0.12, 0.2), (0.88, 0.86)), ((0.88, 0.2), (0.12, 0.86))):
-        d.line([at(*a), at(*b)], fill=255, width=round(0.2 * side))
+def ballot(at, wide: int) -> list[Contour]:
+    return [stroke(0.2 * wide, at(0.12, 0.2), at(0.88, 0.86)), stroke(0.2 * wide, at(0.12, 0.86), at(0.88, 0.2))]
 
 
-def warning(d: ImageDraw.ImageDraw, at, side: float) -> None:
-    d.polygon([at(0.5, 0.0), at(1.0, 0.95), at(0.0, 0.95)], fill=255)
-    d.line([at(0.5, 0.34), at(0.5, 0.64)], fill=0, width=round(0.16 * side))
-    d.rectangle([at(0.42, 0.72), at(0.58, 0.86)], fill=0)
+def warning(at, wide: int) -> list[Contour]:
+    return [polygon(at(0.5, 0.0), at(1.0, 0.95), at(0.0, 0.95)), turned(box(at, 0.42, 0.34, 0.58, 0.64)), turned(box(at, 0.42, 0.72, 0.58, 0.86))]
 
 
-def info(d: ImageDraw.ImageDraw, at, side: float) -> None:
-    d.ellipse([at(0.0, 0.0), at(1.0, 1.0)], fill=255)
-    d.line([at(0.5, 0.42), at(0.5, 0.82)], fill=0, width=round(0.18 * side))
-    d.rectangle([at(0.41, 0.16), at(0.59, 0.32)], fill=0)
+def rhombus(across: float, tall: float) -> Contour:
+    """A diamond about the cell's middle, as shares of the cell each way from there"""
+    x, dx, dy = 1233 / 2, across * 1233, tall * 2384
+    return polygon((x, MIDDLE + dy), (x + dx, MIDDLE), (x, MIDDLE - dy), (x - dx, MIDDLE))
+
+
+def replacement(font: TTFont) -> list[Contour]:
+    """U+FFFD: the font's question mark cut out of a diamond, one cell wide"""
+    mark, by = contours(font, font.getBestCmap()[ord("?")]), 0.645
+    xs, ys = [p.x for c in mark for p in c], [p.y for c in mark for p in c]
+    x, y = (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
+
+    def moved(p: Point) -> Point:
+        return Point(round(1233 / 2 + (p.x - x) * by), round(MIDDLE + (p.y - y) * by), p.on)
+
+    return [rhombus(0.5, 0.42), *(turned([moved(p) for p in c]) for c in mark)]
 
 
 # The tool's own glyphs, drawn where Hack has none: the diamond suit, which a text
 # console's font holds, so a program's glyph can be one on every screen; the icons
-# a tui toast shows by its severity; U+FFFD, which a cell draws for a rune it cannot
-# draw in one column; and the braille patterns of a spinner and a canvas
-OWN = {
-    0x2666: lambda ttf, w, h: diamond(w, h),
-    0x2139: lambda ttf, w, h: icon(w, h, info),
-    0x2713: lambda ttf, w, h: icon(w, h, check),
-    0x26A0: lambda ttf, w, h: icon(w, h, warning),
-    0x2717: lambda ttf, w, h: icon(w, h, ballot),
+# a tui toast shows by its severity; and U+FFFD, which a cell draws for a rune it cannot
+# draw in one column
+DRAWN = {
+    0x2666: lambda font: [rhombus(0.42, 0.3)],
+    0x2139: lambda font: icon(info),
+    0x2713: lambda font: icon(check),
+    0x26A0: lambda font: icon(warning),
+    0x2717: lambda font: icon(ballot),
     0xFFFD: replacement,
-    **{0x2800 + dots: lambda ttf, w, h, dots=dots: braille(dots, w, h) for dots in range(256)},
 }
 
 
-def regular(ttf: bytes, runes: list[int], thresholds: tuple[int, int, int]) -> Glyphs:
-    """Every rune of the regular face, the tool's own among them"""
-    glyphs: Glyphs = {c: [] for c in runes}
-    for strike, threshold in zip(STRIKES, thresholds):
-        text, lines = face(ttf, strike.text), face(unhinted(ttf, strike.shift), strike.lines.size)
-        for c in runes:
-            if c in OWN:
-                rows = OWN[c](ttf, strike.width, strike.height)
-            elif c in LINES:
-                rows = render(lines, chr(c), strike.width, strike.height, strike.lines.threshold)
-            else:
-                rows = render(text, chr(c), strike.width, strike.height, threshold)
-            glyphs[c].append(rows)
+def number(n: int) -> bytes:
+    """n seven bits a byte, the low ones first, and a high bit where more follow"""
+    out = bytearray()
+    while n > 127:
+        out.append(n & 127 | 128)
+        n >>= 7
+    return bytes((*out, n))
+
+
+def signed(n: int) -> int:
+    return 2 * n if n >= 0 else -2 * n - 1
+
+
+class Outlines:
+    """The outlines of a file, one below another, those alike once"""
+
+    def __init__(self) -> None:
+        self.data = bytearray()
+        self.at: dict[bytes, int] = {}
+
+    def add(self, found: list[Contour], parts: list[tuple[int, int, int]] = []) -> int:
+        """Where an outline lies, of contours or of the parts at those places"""
+        out, x, y = bytearray(number(2 * len(found or parts) + bool(parts))), 0, 0
+        for c in found:
+            out += number(len(c))
+            for p in c:
+                out += number(2 * signed(p.x - x) + p.on) + number(signed(p.y - y))
+                x, y = p.x, p.y
+        if parts:  # each by how far back it lies, which no two glyphs' bytes share
+            at = len(self.data)
+            for part, dx, dy in parts:
+                out += number(at - part) + number(signed(dx)) + number(signed(dy))
+            self.data += out
+            return at
+        if (key := bytes(out)) not in self.at:
+            self.at[key] = len(self.data)
+            self.data += key
+        return self.at[key]
+
+
+def pack(font: TTFont, glyphs: dict[int, tuple[TTFont, Glyph]]) -> bytes:
+    """The font file of glyph's README: the face's name and measures, the runes, where the
+    outline of each lies, then those"""
+    names, cmap, glyf = font["name"], font.getBestCmap(), font["glyf"]
+    name = f"{names.getDebugName(1)} {names.getDebugName(2)}".encode()
+
+    def edges(axis: int) -> list[int]:
+        """Where box drawing has the edges of a double line, a heavy one and a light, and back"""
+        double, heavy, light = (sorted({p[axis] for c in contours(font, cmap[ord(r)]) for p in c}) for r in ("║┃│", "═━─")[axis])
+        return [double[0], heavy[0], light[0], light[1], heavy[1], double[3]]
+
+    wide, foot, top = cell(font)
+    heights = [foot, glyf[cmap[ord("p")]].yMin, glyf[cmap[ord("x")]].yMax, glyf[cmap[ord("H")]].yMax, glyf[cmap[ord("d")]].yMax, top]
+    outlines, where, runes = Outlines(), [], sorted(glyphs)
+    for r in runes:
+        of, g = glyphs[r]
+        where.append(outlines.add(g.contours, [(outlines.add(contours(of, part)), dx, dy) for part, dx, dy in g.parts]))
+    out = HEADER.pack(MAGIC, len(name), LEAST, OWN, wide, *heights, *edges(0), *edges(1), len(runes))
+    out += name + bytes(-len(name) % 4)
+    return out + struct.pack(f"<{len(runes)}I", *runes) + struct.pack(f"<{len(runes)}I", *where) + bytes(outlines.data)
+
+
+def regular(font: TTFont, more: TTFont) -> dict[int, tuple[TTFont, Glyph]]:
+    """Every rune of the regular face, DejaVu's and the tool's own among them"""
+    glyphs, cmap = {}, font.getBestCmap()
+    for c in {*code_points(font), *RULED, *DRAWN}:
+        if c in RULED:
+            found = Glyph([])
+        elif c in DRAWN:
+            found = Glyph(DRAWN[c](font))
+        elif c in BLOCKS:
+            found = Glyph(eighths(font, contours(font, cmap[c])))
+        else:
+            found = glyph(font, cmap[c])
+        glyphs[c] = font, found
+    cmap = more.getBestCmap()
+    return {c: (more, glyph(more, cmap[c])) for c in code_points(more)} | glyphs
+
+
+def styled(font: TTFont, base: dict[int, tuple[TTFont, Glyph]]) -> dict[int, tuple[TTFont, Glyph]]:
+    """The runes a styled face has an outline of its own for: a cell draws any other as the
+    regular has it, so a box, a braille pattern, an arrow and an icon are one in every style"""
+    cmap, glyphs = font.getBestCmap(), {}
+    for c in code_points(font):
+        if c in base and c not in LINES and c not in RULED and c not in DRAWN:
+            of = base[c][0]
+            if not alike(contours(font, cmap[c]), contours(of, of.getBestCmap()[c])):
+                glyphs[c] = font, glyph(font, cmap[c])
     return glyphs
 
 
-def styled(ttf: bytes, base: Glyphs, thresholds: tuple[int, int, int]) -> Glyphs:
-    """The runes a styled face has an outline of its own for, which by the regular's
-    thresholds comes out otherwise than base: a cell draws any other as the regular
-    has it, so a box, a braille pattern, an arrow and an icon are one in every style"""
-    fonts = [face(ttf, strike.text) for strike in STRIKES]
-
-    def rows(c: int, thresholds: tuple[int, int, int]) -> list[bytes]:
-        return [render(f, chr(c), s.width, s.height, t) for f, s, t in zip(fonts, STRIKES, thresholds)]
-
-    runes = [c for c in code_points(ttf) if c in base and c not in LINES and c not in OWN]
-    glyphs = {c: rows(c, thresholds) for c in runes if rows(c, FACES[0].thresholds) != base[c]}
-    return {c: drawn for c, drawn in glyphs.items() if drawn != base[c]}
-
-
-def pack(ttf: bytes, glyphs: Glyphs) -> bytes:
-    """The font file of glyph's README: the face's name, the runes, then each strike"""
-    name, runes = " ".join(filter(None, face(ttf, 20).getname())).encode(), sorted(glyphs)
-    out = bytearray(MAGIC + struct.pack("<HHI", len(STRIKES), len(name), len(runes)))
-    out += name + bytes(-len(name) % 4)
-    out += struct.pack(f"<{len(runes)}I", *runes)
-    for i, strike in enumerate(STRIKES):
-        out += struct.pack("<HH", strike.width, strike.height)
-        out += b"".join(glyphs[c][i] for c in runes)
-    return bytes(out)
+def alike(a: list[Contour], b: list[Contour]) -> bool:
+    """Whether two outlines are one, moved or not, but for a few units a point"""
+    if [len(c) for c in a] != [len(c) for c in b]:
+        return False
+    pairs = [(p, q) for c, d in zip(a, b) for p, q in zip(c, d)]
+    dx, dy = (pairs[0][0].x - pairs[0][1].x, pairs[0][0].y - pairs[0][1].y) if pairs else (0, 0)
+    return all(p.on == q.on and max(abs(p.x - q.x - dx), abs(p.y - q.y - dy)) <= 12 for p, q in pairs)
 
 
 def web(ttf: bytes, runes: list[int]) -> bytes:
@@ -399,47 +394,62 @@ def bake(args: argparse.Namespace) -> None:
 
     first, *others = FACES
     ttf = source(first, args.fonts, Path(args.cache))
-    runes = code_points(ttf)
-    base = regular(ttf, sorted({*runes, *OWN}), first.thresholds)
-    more = source(MORE, args.fonts, Path(args.cache))
-    base |= filled(more, [c for c in code_points(more) if c not in base], MORE.thresholds)
-    write(first.file, pack(ttf, base), len(base))
+    font, more = TTFont(io.BytesIO(ttf)), TTFont(io.BytesIO(source(MORE, args.fonts, Path(args.cache))))
+    base, runes = regular(font, more), code_points(font)
+    write(first.file, pack(font, base), len(base))
     write("hack.woff2", web(ttf, runes), len(runes))
     for f in others:
-        ttf = source(f, args.fonts, Path(args.cache))
-        glyphs = styled(ttf, base, f.thresholds)
-        write(f.file, pack(ttf, glyphs), len(glyphs))
+        font = TTFont(io.BytesIO(source(f, args.fonts, Path(args.cache))))
+        glyphs = styled(font, base)
+        write(f.file, pack(font, glyphs), len(glyphs))
 
 
 def dump(args: argparse.Namespace) -> None:
     data = Path(args.file).read_bytes()
     if data[:4] != MAGIC:
         sys.exit(f"{args.file}: no {MAGIC.decode()} header")
-    count, named, glyphs = struct.unpack_from("<HHI", data, 4)
-    at = 12 + (named + 3 & ~3)
+    _, named, least, own, wide, *measures, glyphs = HEADER.unpack_from(data)
+    at = HEADER.size + (named + 3 & ~3)
     runes = struct.unpack_from(f"<{glyphs}I", data, at)
-    at += 4 * glyphs
-    strikes = []
-    for _ in range(count):
-        width, height = struct.unpack_from("<HH", data, at)
-        strikes.append((width, height, at + 4))
-        at += 4 + glyphs * height * ((width + 7) // 8)
-    sizes = " ".join(f"{w}x{h}" for w, h, _ in strikes)
-    print(f"{data[12:12 + named].decode()}: {glyphs} glyphs at {sizes}")
-    for i, c in enumerate(runes):
+    where = struct.unpack_from(f"<{glyphs}I", data, at + 4 * glyphs)
+    body = data[at + 8 * glyphs:]
+    print(f"{data[HEADER.size:HEADER.size + named].decode()}: {glyphs} glyphs from {least} pixels a line, {own} its own")
+    print(f"a column of {wide} units, heights {measures[:6]}, upright lines {measures[6:12]}, level ones {measures[12:]}")
+    for c, at in zip(runes, where):
         print(f"\nU+{c:04X} {chr(c)} {unicodedata.name(chr(c), '')}".rstrip())
-        cells = [rows(data, start, width, height, i) for width, height, start in strikes]
-        for y in range(max(map(len, cells))):
-            print("  ".join(cell[y] if y < len(cell) else " " * len(cell[0]) for cell in cells).rstrip())
+        for contour in unpacked(body, at):
+            print(" ".join(f"{p.x},{p.y}" if p.on else f"({p.x},{p.y})" for p in contour))
 
 
-def rows(data: bytes, start: int, width: int, height: int, i: int) -> list[str]:
-    """Glyph i of the strike whose glyphs start at start, a string a row"""
-    stride = (width + 7) // 8
-    out = []
-    for at in range(start + i * height * stride, start + (i + 1) * height * stride, stride):
-        bits = int.from_bytes(data[at : at + stride], "big")
-        out.append(f"{bits:0{8 * stride}b}"[:width].translate({48: ".", 49: "#"}))
+def unpacked(body: bytes, at: int) -> list[Contour]:
+    """The contours of the outline at a place in the file's, its parts laid out"""
+    start = at
+
+    def number() -> int:
+        nonlocal at
+        n = shift = 0
+        while True:
+            at += 1
+            n |= (body[at - 1] & 127) << shift
+            shift += 7
+            if body[at - 1] < 128:
+                return n
+
+    def signed(n: int) -> int:
+        return n >> 1 ^ -(n & 1)
+
+    out: list[Contour] = []
+    head, x, y = number(), 0, 0
+    for _ in range(head >> 1):
+        if head & 1:
+            back, dx, dy = number(), signed(number()), signed(number())
+            out += [[Point(p.x + dx, p.y + dy, p.on) for p in c] for c in unpacked(body, start - back)]
+            continue
+        out.append([])
+        for _ in range(number()):
+            n = number()
+            x, y = x + signed(n >> 1), y + signed(number())
+            out[-1].append(Point(x, y, bool(n & 1)))
     return out
 
 
@@ -452,7 +462,7 @@ def main() -> None:
     b.add_argument("--cache", default=cache, help="where fetched TTFs are kept (default %(default)s)")
     b.add_argument("--out", default=REPO / "atlas", help="the directory written to (default %(default)s)")
     b.set_defaults(run=bake)
-    d = commands.add_parser("dump", help="print a font file, a glyph at each strike side by side")
+    d = commands.add_parser("dump", help="print a font file's outlines")
     d.add_argument("file")
     d.set_defaults(run=dump)
     args = ap.parse_args()

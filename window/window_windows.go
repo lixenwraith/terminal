@@ -438,27 +438,21 @@ func (w *Window) present() {
 // area is where the raster's frame lies in the window, its cells the window's:
 // centered, its corner outside of a window smaller than it is
 func (w *Window) area() (x, y, width, height int) {
-	fw, fh := w.raster.Bounds()
-	rw, rh := w.raster.Cell()
-	width, height = fw/rw*w.cw, fh/rh*w.ch
+	width, height = w.raster.Bounds()
 	return (w.winW - width) / 2, (w.winH - height) / 2, width, height
 }
 
-// blit shows rows of the raster's cells over the window's, a bitmap of their own:
-// as they are where the raster drew at the cell's size, each pixel a block where it
-// drew at the strike's
+// blit copies rows of the raster's cells to the window, a bitmap of their own
 func (w *Window) blit(rows glyph.Rows) {
-	fw, _ := w.raster.Bounds()
-	_, rh := w.raster.Cell()
-	x, y, dw, _ := w.area()
-	n := rows.Last - rows.First
+	x, y, fw, _ := w.area()
+	first, n := rows.First*w.ch, (rows.Last-rows.First)*w.ch
 	if fw == 0 || n <= 0 {
 		return
 	}
 	// A negative height is a bitmap whose first row is its top one
-	w.info.width, w.info.height, w.info.sizeImage = int32(fw), -int32(n*rh), uint32(fw*n*rh*4)
-	procStretchDIBits.Call(w.dc, uintptr(x), uintptr(y+rows.First*w.ch), uintptr(dw), uintptr(n*w.ch), 0, 0, uintptr(fw), uintptr(n*rh),
-		uintptr(unsafe.Pointer(&w.raster.Pix()[rows.First*rh*fw*4])), uintptr(unsafe.Pointer(&w.info)), 0, srcCopy)
+	w.info.width, w.info.height, w.info.sizeImage = int32(fw), -int32(n), uint32(fw*n*4)
+	procStretchDIBits.Call(w.dc, uintptr(x), uintptr(y+first), uintptr(fw), uintptr(n), 0, 0, uintptr(fw), uintptr(n),
+		uintptr(unsafe.Pointer(&w.raster.Pix()[first*fw*4])), uintptr(unsafe.Pointer(&w.info)), 0, srcCopy)
 }
 
 // draw shows the raster's frame whole and fills what it leaves of the window with its backdrop
@@ -474,15 +468,8 @@ func (w *Window) draw() {
 	w.blit(glyph.Rows{Last: dh / w.ch})
 }
 
-// recell has the raster draw a whole multiple of the strike's cell at the strike's
-// size, for GDI to stretch, and any other cell at its own, so that nothing is
-// filtered on the way to the screen; in GDI's own byte order, which a copy keeps
+// recell has the raster draw in GDI's own byte order, which a copy keeps
 func (w *Window) recell() {
-	rw, rh := w.atlas.Width, w.atlas.Height
-	if w.cw%rw != 0 || w.ch%rh != 0 {
-		rw, rh = w.cw, w.ch
-	}
-	w.raster.SetCell(rw, rh)
 	w.raster.SetBGRA(true)
 	w.stale = true
 }
@@ -535,7 +522,7 @@ func (w *Window) handle(message uint32, wParam, lParam uintptr) uintptr {
 		return 1
 	case wmDpiChanged:
 		w.rescaled(wParam & 0xffff)
-		w.rasterize() // in the strike the new density takes, for the resize to draw
+		w.rasterize() // at the size the new density gives, for the resize to draw
 		to := at[windows.Rect](lParam)
 		procSetWindowPos.Call(w.hwnd, 0, uintptr(to.Left), uintptr(to.Top), uintptr(to.Right-to.Left),
 			uintptr(to.Bottom-to.Top), swpNoZOrder|swpNoActivate)

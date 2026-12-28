@@ -3,6 +3,7 @@
 package terminal
 
 import (
+	"encoding/binary"
 	"errors"
 	"math"
 	"os"
@@ -21,8 +22,9 @@ const pageQueue = 256
 const fitWait = time.Second
 
 // jsPage is the bridge, the one global the page's worker defines before the program
-// runs: grid, kept, features and hidden as the page has them, frame and post, which
-// hand the page a frame and a message, and event, which Go sets to take the page's
+// runs: grid, cell, kept, features and hidden as the page has them, frame and post, which
+// hand the page a frame with its glyphs and a message, and event, which Go sets to take the
+// page's
 const jsPage = "terminalPage"
 
 // PageConfig is what a program tells the page it opens on
@@ -36,6 +38,17 @@ type PageConfig struct {
 	Cell, CellLeast, CellMost, CellStep float64
 	// Font is a web font (woff2, ttf) the page draws glyphs with, nil for its own
 	Font []byte
+	// Face draws the glyphs it has in Font's place, at the pixels the page's cell takes on the
+	// screen, as a window does: glyph.NewTextures' of a font. nil for none.
+	Face PageFace
+}
+
+// PageFace draws the glyphs of a page, which calls it from one goroutine at a time
+type PageFace interface {
+	// Cover is how much of each pixel of a cell width by height r covers under attrs' bold and
+	// italic: a byte a pixel, 255 for all of it, rows top first. It is nil for a rune the face
+	// has not, which the page draws with its fonts.
+	Cover(r rune, attrs Attr, width, height int) []byte
 }
 
 // Page is a Host over a web page: the program runs in a Worker, and the page draws
@@ -59,6 +72,9 @@ type Page struct {
 	mu       sync.Mutex
 	inflight bool                      // a frame the page has not reported drawn
 	own      map[string]func(js.Value) // what takes each of the program's own kinds
+	face     PageFace
+	cw, ch   int         // the page's cell in the screen's pixels, 0 from a page that names none
+	handed   [4][]uint64 // by a glyph's bold and twice its italic, the runes the page was handed or the face has not, a bit each
 }
 
 // OpenPage presents on the page: the font and the zoom go over first, then frames
@@ -71,7 +87,10 @@ func OpenPage(c PageConfig) (*Page, error) {
 		return nil, errors.New("terminal: no page: the worker defines no " + jsPage + " with frame and post")
 	}
 	p := &Page{Frames: NewFrames(nil), events: make(chan Event, pageQueue), barRows: c.BarRows,
-		fitted: make(chan struct{}), own: map[string]func(js.Value){}}
+		fitted: make(chan struct{}), own: map[string]func(js.Value){}, face: c.Face}
+	if cell := bridge("cell"); cell.Type() == js.TypeObject {
+		p.cw, p.ch = cell.Get("width").Int(), cell.Get("height").Int()
+	}
 	p.cell.Store(math.Float64bits(c.Cell))
 	p.keys.Post = p.post
 	p.setGrid(noPage{}.Size())
@@ -197,13 +216,63 @@ func (p *Page) present() {
 		return
 	}
 	p.inflight = true
+	if glyphs := p.glyphs(frame); glyphs != nil {
+		js.Global().Get(jsPage).Call("frame", PageBytes(frame), PageBytes(glyphs))
+		return
+	}
 	js.Global().Get(jsPage).Call("frame", PageBytes(frame))
+}
+
+// glyphs is what the page was not handed yet of the glyphs a frame names, as the face draws
+// them: the cell's width and height as words, then a word a glyph, its rune under its bold and
+// italic from bit 21 on, and its bytes; nil where there is none. mu held.
+func (p *Page) glyphs(frame []byte) (glyphs []byte) {
+	if p.face == nil || p.cw < 1 || p.ch < 1 {
+		return nil
+	}
+	le := binary.LittleEndian
+	for records := frame[12:][:16*le.Uint32(frame[8:])]; len(records) > 0; records = records[16:] {
+		r, attrs := rune(le.Uint32(records[4:])), Attr(records[11])|Attr(records[15])<<8
+		if r <= ' ' || r >= ClusterFirst || attrs&(AttrWide|AttrSpacer) != 0 {
+			continue
+		}
+		style := attrs&AttrBold | attrs&AttrItalic>>1
+		handed, word := p.handed[style], int(r>>6)
+		if word < len(handed) && handed[word]>>(r&63)&1 != 0 {
+			continue
+		}
+		if word >= len(handed) {
+			handed = append(handed, make([]uint64, word+1-len(handed))...)
+			p.handed[style] = handed
+		}
+		handed[word] |= 1 << (r & 63)
+		if mask := p.face.Cover(r, attrs, p.cw, p.ch); mask != nil {
+			if glyphs == nil {
+				glyphs = appendWords(nil, uint32(p.cw), uint32(p.ch))
+			}
+			glyphs = append(appendWords(glyphs, uint32(r)|uint32(style)<<21), mask...)
+		}
+	}
+	return glyphs
+}
+
+// resized has a page whose cell takes other pixels handed its glyphs anew, with all the cells
+// of the frame it holds
+func (p *Page) resized(width, height int) {
+	p.mu.Lock()
+	p.cw, p.ch, p.handed = width, height, [4][]uint64{}
+	faced := p.face != nil
+	p.mu.Unlock()
+	if faced {
+		p.SetEncoder(nil)
+		p.present()
+	}
 }
 
 // handle takes what the page sent: a frame drawn, a key going down or up, its keys
 // going elsewhere, text, the pointer, a keyboard over it, a zoom, a new size, the
-// grid fitted to the zoom OpenPage sent, a request for a whole frame, or a message
-// of the program's own
+// pixels a cell takes, the grid fitted to the zoom OpenPage sent, a request for a whole
+// frame, or a message of the program's own
 func (p *Page) handle(_ js.Value, args []js.Value) any {
 	if len(args) == 0 {
 		return nil
@@ -247,6 +316,8 @@ func (p *Page) handle(_ js.Value, args []js.Value) any {
 			p.setGrid(cols, rows)
 			p.post(Event{Type: EventResize, Width: cols, Height: rows})
 		}
+	case "cell":
+		p.resized(msg.Get("width").Int(), msg.Get("height").Int())
 	case "fitted": // after the resize the fit sent, if it changed the grid
 		p.fitOnce.Do(func() { close(p.fitted) })
 	case "sync":

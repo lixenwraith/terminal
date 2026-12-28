@@ -9,35 +9,32 @@ How the window shows a frame, and what that was measured to save.
   texel a cell (its foreground and its background as a record of
   `terminal.CellFrame` has them, each under a byte of its attributes, and its
   slot; a fourth holds underlines' own colors, made once a cell has one and read
-  where its slot's spare byte says so) and its glyph in the strike's mask
-  (`glyph.Texture`), which the shader
-  scales to the window's cell as the raster does, in whole numbers. The lines,
-  which the raster has on a cell's whole pixels, are a texture made at each
-  cell. The pixels are `glyph.Raster`'s at any zoom, and the raster draws none.
-- What the faces of a `Fallback` draw, wide runes and clusters, is in the mask too, in
-  slots the frame that first names them makes. Where the font has a face to ask, the mask's
-  texture is made with room for the 8 MiB of them a strike may come to have; the window's own
-  memory of them grows as they come.
+  where its slot's spare byte says so) and its glyph, and the lines over it, in the
+  mask of the cell's size (`glyph.Texture`). It mixes in whole numbers, so the pixels
+  are `glyph.Raster`'s at any zoom, and the raster draws none.
+- A glyph is in the mask, the font's own and what the faces of a `Fallback` draw, from the
+  frame that first names it at the size: none is drawn that no frame did. The mask's texture
+  is made with room for the 8 MiB of them a size may come to have, or for all the font holds
+  where that is less; the window's own memory of them grows as they come.
+- A zoom goes by the size's own `glyph.Texture`, which the window keeps as it leaves
+  ([glyph](../glyph/README.md#what-is-kept)): one come back to is uploaded as it was.
 - A frame is the records of the cells it changed (`terminal.Frames`) and
   uploads the rows of texels they lie in, and the slots it made; one that changed none
   draws nothing. A context that is lost fails its swap and is made again, with the mask and
   the frame it held.
 - A GPU that compiles no such shader, for want of a 32-bit float in a fragment,
-  or whose textures hold no strike's mask with that room, for which Hack's family takes
-  3,240 pixels a side, shows the raster's picture as one texture, drawn at the strike's
-  cell and stretched.
+  or whose textures hold no mask with that room at some size a zoom may come to, for which
+  Hack's family takes some 3,000 pixels a side, shows the raster's picture as one texture.
 - A cluster's runes reach the window by `SetCluster`, from any goroutine, and wait for its
-  next frame. The window keeps every name: its thread, which alone draws, tells those given
-  since to the raster or the mask ahead of the frame, and all of them to that of a strike a
-  zoom comes to.
+  next frame: its thread, which alone draws, gives those named since to the masks of every
+  size ahead of the frame.
 - Where the renderer is the CPU's (llvmpipe, softpipe, swrast), where EGL or no
   GL library loads, or where no context starts, the X server copies that picture
   instead. A display whose default visual is not 24- or 32-bit TrueColor, a byte
   a channel, keeps GL's software renderer and the picture as a texture.
 - llvmpipe's cost is its draw: it samples the texture for every pixel of the
   window on the CPU, then hands the server the result whole. The copy draws
-  nothing past the raster, at the window's own cell since the server never
-  scales, and sends each run of rows a frame drew (`XPutImage`).
+  nothing past the raster, and sends each run of rows a frame drew (`XPutImage`).
 - Each frame is waited on (`XSync`), so over `ssh -X` the link holds one, never a
   queue of them.
 
@@ -176,7 +173,7 @@ the server's copy
   before, to be asked for, cut, kept and uploaded. A 4K screen of them is 28,800 slots of the
   29,127 there are, so each such frame gives up those of the last.
 
-A frame of runes the strikes hold costs what it did. A GPU's cells on that desktop, v0.38.4 and
+A frame of the font's own runes costs what it did. A GPU's cells on that desktop, v0.38.4 and
 v0.39.0 in turn with a second copy of v0.38.4:
 
 ```
@@ -228,20 +225,100 @@ a Take of letters, one cluster   266     1,580   5,678     58      1,327   5,153
 - `Frames.Take` copied the whole frame once a cluster was named, to put its first rune in place
   of its number: 17 µs of the 43 a `Take` of two changed cells took, 26 since.
 
-A strike's texture, as it is made and with all the slots its frames may add:
+- The window holds the bytes there are, in room that doubles as it fills, with an index beside
+  what faces drew: past the most, 8.3 MiB of heap at 12x24 and 8.7 at 6x12. The GPU's texture is
+  whole from the start.
+
+## The font in shades, measured
+
+v0.43.0 keeps Hack as outlines and draws each glyph for the cell, its edges in shades, where
+v0.42.0 had it as bits at 6x12, 8x16 and 12x24 and stretched those to any other. The face is
+641,817 bytes for its 552,708 with all four styles, and 272,657 for 277,476 alone; baked as
+shades it would be 2.2 MB for the seven sizes to 12x24, and 16 for the nineteen to 24x48.
+
+A frame by the server's copy: `BenchmarkPresent` on Xvfb, v0.42.0, v0.43.0 and a second copy of
+v0.42.0 in turn nine times, on two cores of a VM, the medians, milliseconds.
 
 ```
-          Hack                                its family
-          slots    bytes      with all        slots    bytes      with all
-6x12      3,460    249,132    8,637,708       6,899    496,740    8,885,316
-8x16      3,461    443,020    8,831,628       6,900    883,212    9,271,820
-12x24     3,461    996,780    9,385,356       6,900    1,987,212  10,375,788
+                     v0.42.0                         v0.43.0
+                     0%     14%    100%   scrolled   0%     14%    100%   scrolled
+1920x1080 12x24      0.12   4.0    5.9    2.4        0.13   4.0    5.7    2.4
+3840x2160 12x24      0.42   15.6   21.8   9.3        0.41   15.4   20.4   9.0
+3840x2160 24x48      0.37   14.7   20.1   10.3       0.36   14.1   17.9   9.9
+1908x1080 18x36      0.12   4.1    6.3    2.4        0.12   3.9    5.1    2.4
+3834x2160 18x36      0.38   16.1   23.6   9.9        0.39   15.1   19.2   9.8
 ```
 
-- The window holds the bytes there are, and a raster what faces drew, in room that doubles as it
-  fills, with an index beside them: past the most, 8.3 MiB of heap at 12x24 and 8.7 at 6x12, and
-  a raster at another cell than the strike's twice that. The GPU's texture is whole from the
-  start, where the font has a face to ask, and the size of the third column.
+- A frame that changed cells moved by -19.3 to -1.1 %, one that scrolled by -4.0 to +2.8 and one
+  that changed nothing by -3.2 to +6.0; the second copy's by -2.2 to +1.5, -2.4 to +4.0 and
+  -7.1 to +6.5.
+- A cell in part covered needs the colors between its two mixed, which a bit did not: 15 of
+  them by one addition each, where 64 shades cost up to 42 % of the raster's time in the small
+  cells. A glyph's rows without ink, known as it is drawn, pay for that.
+- The raster alone, `BenchmarkRasterFlush`, the least of five rounds: a seventh of the cells
+  changed takes -12 % at 12x24 and -33 at 18x36, all of them -27 and -41, scrolled -1 and +1,
+  unchanged +1 and +1; the second copy moved by -1 to +6.
+- Its worst case, letters in cells each in colors of its own: all changed takes -9 % at 6x12,
+  +2 at 8x16, -42 at 9x18, which was stretched, and -16 at 12x24. The +2 is within
+  the 3 the second copy moved by, and the linker's layout moves that size by 5.
+- A frame's records for a GPU, `BenchmarkTexture`, the median over five link layouts: -5.3 to
+  +1.5 %, a cell's glyph found by the font's index and one table.
+- On Windows, under Wine, five rounds: a line scrolled in a 4K window of 24x48 cells takes 11.9 ms
+  for 7.0. GDI moved a 12x24 picture there and stretched it, a quarter of the pixels; now each is
+  the raster's, as at 12x24, which takes 10.8. A seventh changed there takes -30 %, and any other
+  frame that drew cells moved by -27 to +10, the second copy's by -14 to +8.
+- Slots made for pairs no frame had brought, asked for, cut, kept and handed over: 20 ms for the
+  28,800 of a 4K screen, 25 before, and 4.9 for a quarter of them, 5.4 before.
+
+A frame by GL's cells on a desktop, a GeForce GTX 1060 by NVIDIA's driver under GNOME's XWayland
+at 120 Hz: v0.42.0, v0.43.0 and a second copy of v0.42.0 in turn nine times, milliseconds ahead of
+the swap, the median frame less its median swap.
+
+```
+                     v0.42.0                         v0.43.0
+                     14%    100%   scrolled   kept   14%    100%   scrolled   kept
+1920x1080 12x24      1.35   1.73   1.95       2.80   1.16   1.65   1.77       2.98
+3840x2160 12x24      2.08   2.90   2.99       4.92   2.05   3.18   2.77       4.91
+3840x2160 24x48      1.43   2.04   1.71              1.30   1.77   1.86
+1908x1080 18x36      1.22   1.58   1.59              1.03   1.50   1.51
+3834x2160 18x36      1.78   2.50   2.52              1.43   2.46   2.36
+```
+
+- They moved by -0.35 to +0.28, the second copy's by -0.20 to +0.49; `kept` is wide runes drawn
+  before. With its swap each is one refresh, 8.2 to 8.5 ms, in all three.
+- A frame of wide runes no frame had brought takes 8.6 ms for 10.1 at 1080p and 32.6 for 39.8 at
+  4K, its swap 0.2 of that.
+- One that changed nothing takes 4 to 44 µs, and moved by -1.4 to +2.8 %, within what a row
+  varies by itself.
+
+The first frame of a size, `BenchmarkZoom`: 240x66 cells, two cores, milliseconds, by the
+server's copy and by GL's cells on the CPU's renderer.
+
+```
+              the server's copy                    GL's cells
+              90 letters   every glyph   again     90 letters   every glyph   again
+line of 12    6.1          38            5.4       16           50            15
+line of 18    10.3         48            9.7       32           71            32
+line of 24    15.4         58            14.8      55           105           55
+```
+
+- 90 letters are 0.6 ms of it, some 6 µs each. The most a frame can ask for is every glyph the
+  font has, 6,842 of Hack's four styles, 32 to 48 ms once; a larger cell takes longer each and a
+  screen holds fewer.
+- On that desktop, by its GPU, 90 letters are shown at the next refresh at each of the three, the
+  size drawn before or not, 7.8 to 8.2 ms. Every glyph takes 53, 58 and 65 ms, once.
+- A size come back to is the frame alone. v0.42.0's letters took 5.8, 12.2 and 17.8 ms by the
+  copy, at 18 the stretching each time, and 20, 57 and 79 by GL, whose mask had every glyph.
+- A window of 80x24 opens and shows its first frame in 47.9 ms by the copy, 48.6 before, and in
+  93 by GL's cells, 119 before: the masks of three sizes, 13.6 ms, are made no more.
+- Resident memory at rest is what it was, in alterm 95 MB with Mesa's libraries.
+- A program's binary grows by what the faces do and 30 KB of code: alterm's, with all four styles,
+  by 119 KB to 6.61 MB, vif's by 29 KB to 27.7. A page given a `Face` carries that face too: vif's
+  wasm by 441 KB to 42.6 MB, 210 of them compressed.
+- On an Android view a pinch's step is a size of its own, where every one from 9 dp up at 420
+  dpi was the 12x24: 0.55 ms in Go for a phone's screen of letters at a size not drawn before,
+  0.12 at one that was, and 0.03 before, and some 100 KB handed over for 24. The drawer paints
+  the view's own pixels, 1.8 times those of 12x24 cells at 16x32.
 
 ## Measured
 
@@ -346,14 +423,14 @@ fifteen runs each in turn: microseconds a frame.
 ```
                      v0.28.0                         v0.29.0
                      0%     14%    100%   scrolled   0%     14%    100%   scrolled
-12x24, the strike's  1.1    294    1986   1990       1.1    172    934    761
+12x24, not scaled    1.1    294    1986   1990       1.1    172    934    761
 18x36                1.1    502    3443   3383       1.1    399    2267   1647
 ```
 
 - Finding no scroll is 1.2 µs of that, and in 320x90 cells 2.7, or 3.1 where the
   rows differ in their last column alone.
 - A cell drawn gains by four pixels stored at a time, and by two colors mixed for
-  it, not 65, where it is a whole multiple of the strike.
+  it, not 65, where it is the font's own size or a whole multiple of it.
 - v0.30.0 draws the cursor over its cells and not as one of them. Measured so
   against v0.29.0, the least moved by -9 to +5 %, where a second copy of v0.29.0
   moved by -10 to +21. A frame whose cursor alone moved takes 3.0 µs at 12x24 as a

@@ -209,9 +209,10 @@ built for other targets too opens the window in a file under that constraint.
   these as keys: the zoom's with no range named, the paste's with
   `Config.NoPasteChords`, and F11 and Alt+Enter with `Config.NoFullscreenChords`.
 - `SetCell` zooms from the program, on any goroutine and whatever `Config.Zoom` is:
-  a cell's height in dp, 0 for the font's own, kept from the font's smallest strike
-  (12 dp in Hack at `Config.Scale` 1) to four times its largest (96), past which a
-  glyph is that strike scaled. `Cell` reads the size that holds, and the grid
+  a cell's height in dp, 0 for the font's own, kept from the font's smallest (12 dp in
+  Hack at `Config.Scale` 1) to four times its own (96). A cell is twice as many pixels
+  high as wide, or with `Config.OddLines` as many high as asked, one of 17 being 8 wide,
+  and each glyph is drawn for it. `Cell` reads the size that holds, and the grid
   follows as an `EventResize`. `Density` says how many pixels a dp is, `Config.Scale`
   times a Windows display's own scale, so a cell `n` pixels high is one of
   `n/Density()`. Where a cell is larger than the window the grid is one column or one
@@ -233,8 +234,8 @@ built for other targets too opens the window in a file under that constraint.
 
 `android.NewView` is the Go half of a view: the app binds a Go package of its
 own that calls it (gomobile, for one), and paints its frames in Java or Kotlin
-from the strike's texture, as [`glyph`](glyph/README.md) lays them out, and from the
-slots a frame adds to it where the font has a `Fallback`. The `android` entry in
+from a texture of the font at the cell's size, as [`glyph`](glyph/README.md) lays them out,
+to which each frame adds the glyphs it is the first to name. The `android` entry in
 [Sub-packages](#sub-packages) has the drawer's calls.
 
 ## Features
@@ -253,8 +254,8 @@ slots a frame adds to it where the font has a `Fallback`. The `android` entry in
 - The terminal given back however the program ends: by `Fini`, by `EmergencyReset` from
   a panic's recovery, and by [a guard](#the-guard) where the program is killed outright
 - Unix and Windows backends behind a common interface, and the same Terminal
-  over a host that draws the cells itself, with a font for it: Hack as bitmaps
-  at three cell sizes and as a web font
+  over a host that draws the cells itself, with a font for it: Hack as outlines,
+  drawn at any size with its strokes on whole pixels, and as a web font
 
 ## Architecture
 
@@ -341,7 +342,7 @@ that keeps glyphs of its own, and a cluster's number, whose runes `SetCluster` t
 that drawer. An encoder of a program's own (`NewFrames`, `SetEncoder`) is handed the
 frame's cells as they are, a cluster's number among them, and the program tells it the
 runes. [`glyph`](glyph/README.md) lays out the bits, and has the encoders of a drawer
-that paints from a bitmap face.
+that paints from a mask of glyphs.
 
 ### Rendering pipeline
 
@@ -972,7 +973,10 @@ script, which draws them, rather than as a module a page calls into.
   opens at and the range a zoom keeps to (`Cell`, `CellLeast`, `CellMost`,
   `CellStep`; each 0 for the page's own: a 16 px cell unless its script names
   another, 4 to 40 in steps of 0.5), and the rows of a bar at the grid's foot
-  that a finger still presses with the pointer off (`BarRows`). The `*Page` is
+  that a finger still presses with the pointer off (`BarRows`). With `Face`,
+  `glyph.NewTextures(atlas.Hack())` for one, the page shows a glyph as a window does,
+  drawn by the program at the pixels the page's cell takes, and with its fonts what that
+  face has not. The `*Page` is
   a `Host`, for `NewWithHost`; it also reports the rows a soft keyboard hides
   (`Covered`) and the zoom the user left (`Cell`).
 - A program's own messages go to its page's script with `PagePost(kind, fields)`
@@ -993,14 +997,15 @@ script, which draws them, rather than as a module a page calls into.
   vignette) and the tone that make half blocks of it. A game's renderer.
 - [`inline`](inline/README.md) — styled text and in-place progress in the
   scrollback, for a CLI tool that does not own the screen.
-- [`glyph`](glyph/README.md) — for a host that draws cells itself: a bitmap face
-  at several cell sizes (its strikes), with a bold and italics or without, the
-  software raster that draws a grid with one, and a strike as a texture with the
-  frames encoded for it. Its README lays out the font file, the texture, the
-  frames and the lines.
-- `atlas` — Hack as such a face, at 6x12, 8x16 and 12x24, regular alone (`Hack`,
-  for a window's `Config.Font` or a view's, 270 KB) or with its bold, italic and bold
-  italic (`HackFamily`, 270 KB more), and as a web font (`HackWeb`, for
+- [`glyph`](glyph/README.md) — for a host that draws cells itself: a font of
+  outlines, with a bold and italics or without, drawn in a cell of any size with its
+  strokes on whole pixels and its edges in shades, the software raster that draws a
+  grid with one, and the font at a size as a texture with the frames encoded for it.
+  Its README lays out the font file, how a glyph is drawn, the texture, the frames and
+  the lines.
+- `atlas` — Hack as such a font, regular alone (`Hack`, for a window's `Config.Font`, a
+  view's or a page's `Face`, 270 KB) or with its bold, italic and bold
+  italic (`HackFamily`, 360 KB more), and as a web font (`HackWeb`, for
   `PageConfig.Font`). What Hack lacks is DejaVu Sans Mono's: 1,669 signs, dingbats and
   letters of one column, as ❤ ☀ ✔ ➜. The application imports it and hands the face to
   its renderer, and no renderer imports it, so a binary embeds only what it names.
@@ -1010,13 +1015,13 @@ script, which draws them, rather than as a module a page calls into.
 - `android` — the Go half of an Android view, with no binding of its own. A
   `View` is a `Host`: the view's pixels are its grid, its keys, touches and text
   are `Event`s, and a pinch is a zoom, which refits the grid. The drawer is the
-  application's, in Java or Kotlin: on its own thread it takes the strike's
-  texture (`Atlas`, then `AtlasChanged` before each `Take`, which hands over the
-  next strike's once a zoom crossed to it and the program drew the zoomed grid,
+  application's, in Java or Kotlin: on its own thread it takes the texture of the
+  cell's size (`Atlas`, then `AtlasChanged` before each `Take`, which hands over the
+  next size's once a zoom came to it and the program drew the zoomed grid,
   so the drawer repaints once) and paints the frames from it, both as
-  [`glyph/README.md`](glyph/README.md) lays them out. A frame that names glyphs a
-  `Fallback`'s face drew for it has their slots behind it, for the drawer to take into
-  its texture; any other has nothing there. `Resize` comes first, before the program
+  [`glyph/README.md`](glyph/README.md) lays them out. A frame that is the first to name a
+  glyph has its slot behind it, for the drawer to take into its texture; any other has
+  nothing there. `Resize` comes first, before the program
   reads `Size` or a finger lands.
 - `window` — a desktop window as a `Host`, in a nested module,
   `github.com/lixenwraith/terminal/window`, so the root keeps its imports. On
@@ -1026,9 +1031,8 @@ script, which draws them, rather than as a module a page calls into.
   that changed none not drawn again; where GL draws on the CPU or not at all, the
   raster draws the window's own cell and the X server copies the rows a frame
   changed and moves the ones that scrolled ([doc/window.md](doc/window.md)); on
-  Windows GDI does, in its own byte order, a cell that is a whole multiple of its
-  strike stretched to blocks and any other drawn by the raster at the cell's own
-  size (`Raster.SetCell`), so a display at 125 or 150 % filters nothing on the way.
+  Windows GDI does, in its own byte order. Each draws at the cell's own size, so a
+  display at 125 or 150 % filters nothing on the way.
   [In a desktop window](#in-a-desktop-window) builds it.
 - [`capi`](capi/README.md) — liblxt, the Terminal as a C library for C, C++,
   Rust and any language with a C FFI, a frame one call over the caller's cells:

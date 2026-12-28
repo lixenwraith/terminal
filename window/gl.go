@@ -14,7 +14,6 @@ import (
 	"unsafe"
 
 	"github.com/ebitengine/purego"
-	"github.com/lixenwraith/color"
 	"github.com/lixenwraith/terminal"
 	"github.com/lixenwraith/terminal/glyph"
 )
@@ -170,7 +169,7 @@ const (
 	glCompileStatus, glLinkStatus, glInfoLogLen   = 0x8B81, 0x8B82, 0x8B84
 	glTexture2D, glTextureMinFilter, glTextureMag = 0x0DE1, 0x2801, 0x2800
 	glTextureWrapS, glTextureWrapT                = 0x2802, 0x2803
-	glNearest, glLinear, glClampToEdge            = 0x2600, 0x2601, 0x812F
+	glNearest, glClampToEdge                      = 0x2600, 0x812F
 	glRGBA, glUnsignedByte, glFloat               = 0x1908, 0x1401, 0x1406
 	glUnpackAlignment                             = 0x0CF5
 	glArrayBuffer, glStaticDraw                   = 0x8892, 0x88E4
@@ -370,13 +369,12 @@ func bindSyms(lib uintptr, path string, syms, optional []symbol) error {
 }
 
 // gpu is an EGL context on the window and the one textured quad a frame is drawn
-// as, a cell of its texels over a cell of window pixels
+// as, a texel a window pixel
 type gpu struct {
 	display, surface, context uintptr
 	config                    uintptr
 	renderer                  string // GL_RENDERER, empty where EGL makes no context current without a surface
 	texW, texH                int    // the texture's allocated size, 0 before the first frame
-	cw, ch, tw, th            int    // a cell's window pixels and its texels
 	stale                     bool   // the cell changed since the last draw
 }
 
@@ -400,7 +398,7 @@ var quad = []float32{-1, -1, 1, -1, -1, 1, 1, 1}
 // draws with, in a context of its own current with no surface, so a window GL is
 // not kept for never takes one
 func newGPU(xdpy uintptr) (*gpu, error) {
-	g := &gpu{cw: 1, ch: 1, tw: 1, th: 1}
+	g := &gpu{}
 	// EGL 1.5 names the platform; an older one guesses it from the pointer
 	if eglGetPlatformDisplay != nil {
 		g.display = eglGetPlatformDisplay(eglPlatformX11, xdpy, 0)
@@ -561,20 +559,10 @@ func (g *gpu) upload(r *glyph.Raster) bool {
 	return moved.By != 0 || len(drawn) > 0
 }
 
-// cell has the raster draw RGBA at the strike's own cell and sets the window pixels
-// such a cell is drawn over: a whole multiple keeps each texel a block of whole
-// pixels, and any other is filtered
+// cell has the raster draw RGBA
 func (g *gpu) cell(w *Window) {
-	tw, th := w.atlas.Width, w.atlas.Height
-	w.raster.SetCell(tw, th)
 	w.raster.SetBGRA(false)
-	g.cw, g.ch, g.tw, g.th, g.stale = w.cw, w.ch, tw, th, true
-	filter := int32(glLinear)
-	if g.cw%tw == 0 && g.ch%th == 0 {
-		filter = glNearest
-	}
-	glTexParameteri(glTexture2D, glTextureMinFilter, filter)
-	glTexParameteri(glTexture2D, glTextureMag, filter)
+	g.stale = true
 }
 
 // show has the raster draw the newest frame posted, takes what that changed into
@@ -586,15 +574,14 @@ func (g *gpu) show(w *Window) {
 	}
 }
 
-// draw clears the window and draws the texture at its cell's size, centered
+// draw clears the window and draws the texture, centered
 func (g *gpu) draw(w *Window) {
 	g.stale = false
 	glViewport(0, 0, int32(w.winW), int32(w.winH))
 	glClear(glColorBufferBit)
 	if g.texW > 0 {
-		fw, fh := g.texW/g.tw*g.cw, g.texH/g.th*g.ch
-		x, y := (w.winW-fw)/2, (w.winH-fh)/2
-		glViewport(int32(x), int32(w.winH-y-fh), int32(fw), int32(fh))
+		x, y := (w.winW-g.texW)/2, (w.winH-g.texH)/2
+		glViewport(int32(x), int32(w.winH-y-g.texH), int32(g.texW), int32(g.texH))
 		glDrawArrays(glTriangleStrip, 0, 4)
 	}
 	g.swap(w)
@@ -633,95 +620,68 @@ func eglErr(call string) error {
 
 // drawer draws a frame's cells on a GPU, where gpu shows a picture of them drawn on
 // the CPU: one quad over the frame, each pixel finding its cell in three textures,
-// a texel a cell, and its glyph in the strike's mask, as web/page.js draws a page.
+// a texel a cell, and its glyph in the mask of the size, as web/page.js draws a page.
 // A frame takes the rows of texels it changed, and the slots of the mask it made.
 type drawer struct {
 	*gpu
-	strikes    map[*glyph.Atlas]*glyph.Texture // each strike of the font as its mask
-	tex        *glyph.Texture                  // the one the GPU holds, nil for none yet
-	per        int                             // how many of its slots lie in a column of the GPU's texture
-	frames     *terminal.Frames                // what a frame changed, in records of tex's slots
-	planes     [texMask][]byte                 // the frame held, a cell four bytes in each; nil at texUnder for no color yet
-	cols, rows int                             // its size
-	whole      bool                            // the planes' textures are not of that size
-	limit      int32                           // the pixels a side a texture holds
-	at         [uniforms]int32                 // where the shader's uniforms are
+	tex        *glyph.Texture   // the window's whose slots the GPU holds, nil for none yet
+	cw, ch     int              // its cell
+	per        int              // how many of its slots lie in a column of the GPU's texture
+	frames     *terminal.Frames // what a frame changed, in records of tex's slots
+	planes     [texMask][]byte  // the frame held, a cell four bytes in each; nil at texUnder for no color yet
+	cols, rows int              // its size
+	whole      bool             // the planes' textures are not of that size
+	limit      int32            // the pixels a side a texture holds
+	at         [uniforms]int32  // where the shader's uniforms are
 }
 
 // The textures by their unit. A cell's foreground and background are a record's of
 // terminal.CellFrame: B, G, R and a byte of its attributes. Its slot is the mask's and
 // 1, in three bytes, 0 for none, and a byte that is not 0 where its underline has a color
-// of its own, B, G, R in texUnder. The mask's slots lie below each other in columns, and
-// the lines, a cell each, are at the window's cell.
+// of its own, B, G, R in texUnder. The mask's slots lie below each other in columns, the
+// lines' first.
 const (
 	texFore = iota
 	texBack
 	texSlot
 	texUnder
 	texMask
-	texLines
 	textures
 )
 
 const (
 	uGrid = iota
 	uCell
-	uStrike
 	uSheet
 	uniforms
 )
 
 var (
-	samplerNames = [textures]string{"fore\x00", "back\x00", "slots\x00", "under\x00", "mask\x00", "lines\x00"}
-	uniformNames = [uniforms]string{"grid\x00", "cell\x00", "strike\x00", "sheet\x00"}
+	samplerNames = [textures]string{"fore\x00", "back\x00", "slots\x00", "under\x00", "mask\x00"}
+	uniformNames = [uniforms]string{"grid\x00", "cell\x00", "sheet\x00"}
 )
 
-// The kinds of line in the lines' texture, in the order of a strike's first slots:
-// an underline by its shape, a strikethrough, the cursor's underline and its bar
-const lineCursor, lineKinds = 5, 7
-
-// A pixel is the window's, counted from the frame's corner, so no cell is scaled
-// but its glyph. Every number is whole and under 1<<24, exact in the floats of 32
-// bits GLES is asked for, a texel's among them, and a division is taken a half
-// past a whole one, so no rounding of a GPU's moves it: the pixels are
-// glyph.Raster's. A GPU with no such float fails the compile.
+// A pixel is the window's, counted from the frame's corner, and no glyph is scaled. Every
+// number is whole and under 1<<24, exact in the floats of 32 bits GLES is asked for, a
+// texel's among them, and a division is taken a half past a whole one, so no rounding of a
+// GPU's moves it: the pixels are glyph.Raster's. A GPU with no such float fails the compile.
 const cellSource = `#ifdef GL_ES
 precision highp float;
 precision highp sampler2D;
 #endif
 varying vec2 uv;
-uniform sampler2D fore, back, slots, under, mask, lines;
-uniform vec2 grid, cell, strike;
+uniform sampler2D fore, back, slots, under, mask;
+uniform vec2 grid, cell;
 uniform vec3 sheet;
 
-// How much of pixel at of a cell a slot covers, in 64ths: the raster's scale, the
-// strike's pixels stretched over the cell, a texel the nearest share of 255 to its 64ths.
+// How much of pixel at of a cell a slot covers, in 64ths: a texel is the nearest share of 255
 float level(float slot, vec2 at) {
 	float column = floor((slot + 0.5) / sheet.z);
-	vec2 corner = vec2(column, slot - column * sheet.z) * strike;
-	vec2 from = at * strike, to = from + strike;
-	float sum = 0.0, sy = floor((from.y + 0.5) / cell.y);
-	for (int j = 0; j < 2; j++) {
-		float tall = min(to.y, (sy + 1.0) * cell.y) - max(from.y, sy * cell.y);
-		if (tall <= 0.0) break;
-		float sx = floor((from.x + 0.5) / cell.x);
-		for (int i = 0; i < 33; i++) {
-			float span = min(to.x, (sx + 1.0) * cell.x) - max(from.x, sx * cell.x);
-			if (span <= 0.0) break;
-			sum += tall * span * floor(texture2D(mask, (corner + vec2(sx, sy) + 0.5) / sheet.xy).a * 64.0 + 0.5);
-			sx += 1.0;
-		}
-		sy += 1.0;
-	}
-	float area = strike.x * strike.y;
-	return floor((sum + floor(area / 2.0) + 0.5) / area);
+	vec2 corner = vec2(column, slot - column * sheet.z) * cell;
+	return floor(texture2D(mask, (corner + at + 0.5) / sheet.xy).a * 64.0 + 0.5);
 }
 
 float flag(float bits, float bit) { return mod(floor(bits / bit), 2.0); }
-
-float lined(float kind, vec2 at) {
-	return texture2D(lines, (vec2(kind * cell.x, 0.0) + at + 0.5) / vec2(7.0 * cell.x, cell.y)).a;
-}
 
 void main() {
 	vec2 at = floor(uv * grid * cell);
@@ -734,30 +694,29 @@ void main() {
 	float m = 0.0, line = 0.0;
 	if (slot >= 0.0) m = level(slot, at);
 	vec3 rgb = floor(((64.0 - m) * b.bgr + m * f.bgr + 32.5) / 64.0);
-	if (flag(f.a, 8.0) > 0.0 && lined(mod(floor(b.a / 8.0), 4.0), at) > 0.0) {
+	if (flag(f.a, 8.0) > 0.0 && level(mod(floor(b.a / 8.0), 4.0), at) > 0.0) {
 		if (s.a > 0.0) rgb = floor(texture2D(under, its).bgr * 255.0 + 0.5);
 		else rgb = f.bgr;
 	}
-	if (flag(b.a, 4.0) > 0.0) line += lined(4.0, at);
-	if (flag(f.a, 64.0) > 0.0) line += lined(5.0, at);
-	if (flag(f.a, 128.0) > 0.0) line += lined(6.0, at);
+	if (flag(b.a, 4.0) > 0.0) line += level(4.0, at);
+	if (flag(f.a, 64.0) > 0.0) line += level(5.0, at);
+	if (flag(f.a, 128.0) > 0.0) line += level(6.0, at);
 	if (line > 0.0) rgb = f.bgr;
 	gl_FragColor = vec4(rgb / 255.0, 1.0);
 }` + "\x00"
 
-// newDrawer draws cells in g's context, attached, where its shader compiles and one
-// texture holds each strike of the font with every slot it may come to have, few enough
-// to count in a float
-func newDrawer(g *gpu, font *glyph.Font) (*drawer, error) {
-	d := &drawer{gpu: g, strikes: map[*glyph.Atlas]*glyph.Texture{}, frames: terminal.NewFrames(nil)}
+// newDrawer draws w's cells in g's context, attached, where its shader compiles and one
+// texture holds every slot of any size a zoom may come to, few enough to count in a float
+func newDrawer(g *gpu, w *Window) (*drawer, error) {
+	d := &drawer{gpu: g, frames: terminal.NewFrames(nil)}
 	glGetIntegerv(glMaxTextureSize, &d.limit)
-	for _, a := range font.Strikes() {
-		tex := glyph.NewTexture(a)
-		if n := tex.Most(); n >= 1<<22 || sheet(n, a.Width, a.Height, int(d.limit)) == 0 {
-			return nil, fmt.Errorf("window: no texture of the GPU's, %d pixels a side, holds the font's %dx%d strike",
+	most := int(math.Ceil(max(cellMost*w.own, w.keeps.Most) * w.density))
+	for height := int(w.least); height <= most; height++ {
+		a := w.font.Strike(height)
+		if n := a.Most(); n >= 1<<22 || sheet(n, a.Width, a.Height, int(d.limit)) == 0 {
+			return nil, fmt.Errorf("window: no texture of the GPU's, %d pixels a side, holds the font's glyphs at %dx%d",
 				d.limit, a.Width, a.Height)
 		}
-		d.strikes[a] = tex
 	}
 	return d, d.build()
 }
@@ -779,7 +738,7 @@ func (d *drawer) build() error {
 	return nil
 }
 
-// sheet is how many of a mask's n slots, a strike's cell each, lie in a column of
+// sheet is how many of a mask's n slots, a cell each, lie in a column of
 // its texture, as near a square as limit pixels a side let it be: 0 where no such
 // texture has room for them
 func sheet(n, tw, th, limit int) int {
@@ -790,76 +749,45 @@ func sheet(n, tw, th, limit int) int {
 	return per
 }
 
-// cell takes the mask of the window's strike where the GPU holds another, in a texture
-// with room for the slots it may come to have, and the lines at the window's cell, to
-// which the shader scales a glyph and no line
+// cell takes the mask of the window's cell where the GPU holds another, in a texture with room
+// for the slots it may come to have
 func (d *drawer) cell(w *Window) {
-	a := w.atlas
-	if tex := d.strikes[a]; tex != d.tex {
-		d.tex = tex
-		d.frames.SetEncoder(tex.Frame)
-		d.per = sheet(tex.Most(), a.Width, a.Height, int(d.limit))
-		width, height := (tex.Most()+d.per-1)/d.per*a.Width, d.per*a.Height
-		glActiveTexture(glTexture0 + texMask)
-		glTexImage2D(glTexture2D, 0, glAlpha, int32(width), int32(height), 0, glAlpha, glUnsignedByte, nil)
-		tex.Made() // all in its bytes
-		mask := tex.Bytes()
-		d.put(0, int(binary.LittleEndian.Uint32(mask[8:])), mask[12:])
-		glUniform2f(d.at[uStrike], float32(a.Width), float32(a.Height))
-		glUniform3f(d.at[uSheet], float32(width), float32(height), float32(d.per))
+	d.stale = true
+	if w.tex == d.tex {
+		return
 	}
-	d.cw, d.ch, d.stale = w.cw, w.ch, true
-	lines := lineMask(a, d.cw, d.ch)
-	glActiveTexture(glTexture0 + texLines)
-	glTexImage2D(glTexture2D, 0, glAlpha, int32(lineKinds*d.cw), int32(d.ch), 0, glAlpha, glUnsignedByte, unsafe.Pointer(&lines[0]))
+	d.tex, d.cw, d.ch = w.tex, w.cw, w.ch
+	d.frames.SetEncoder(d.tex.Frame)
+	most := d.tex.Atlas().Most()
+	d.per = sheet(most, d.cw, d.ch, int(d.limit))
+	width, height := (most+d.per-1)/d.per*d.cw, d.per*d.ch
+	glActiveTexture(glTexture0 + texMask)
+	glTexImage2D(glTexture2D, 0, glAlpha, int32(width), int32(height), 0, glAlpha, glUnsignedByte, nil)
+	d.tex.Made() // all in its bytes
+	mask := d.tex.Bytes()
+	d.put(0, int(binary.LittleEndian.Uint32(mask[8:])), mask[12:])
 	glUniform2f(d.at[uCell], float32(d.cw), float32(d.ch))
+	glUniform3f(d.at[uSheet], float32(width), float32(height), float32(d.per))
 }
 
 // put uploads n slots from first on, their rows one below another in pix, to where the
 // columns of the mask's texture have them
 func (d *drawer) put(first, n int, pix []byte) {
-	a := d.tex.Atlas()
 	glActiveTexture(glTexture0 + texMask)
 	for n > 0 {
 		column, row := first/d.per, first%d.per
 		k := min(n, d.per-row)
-		glTexSubImage2D(glTexture2D, 0, int32(column*a.Width), int32(row*a.Height), int32(a.Width), int32(k*a.Height),
+		glTexSubImage2D(glTexture2D, 0, int32(column*d.cw), int32(row*d.ch), int32(d.cw), int32(k*d.ch),
 			glAlpha, glUnsignedByte, unsafe.Pointer(&pix[0]))
-		first, n, pix = first+k, n-k, pix[k*a.Width*a.Height:]
+		first, n, pix = first+k, n-k, pix[k*d.cw*d.ch:]
 	}
 }
 
-// SetCluster has n draw runes from the next frame on, in its records and in the mask. The
-// window keeps the names and gives every one again as a zoom comes to a strike's mask; its
-// thread alone calls this, and the mask's Frame and Made.
+// SetCluster has n draw runes from the next frame on, in its records and in the mask, those of
+// other sizes among them. The window's thread alone calls this, and the mask's Frame and Made.
 func (d *drawer) SetCluster(n rune, runes string) {
 	d.frames.SetCluster(n, runes)
 	d.tex.SetCluster(n, runes)
-}
-
-// lineMask is each kind of line in a cell of cw by ch pixels, 255 where it is set:
-// glyph.Raster's own picture of them, which has a line on the cell's whole pixels
-// at any size
-func lineMask(a *glyph.Atlas, cw, ch int) []byte {
-	r := glyph.NewRaster(a)
-	r.SetCell(cw, ch)
-	row := make([]terminal.Cell, lineKinds)
-	for i := range row {
-		row[i] = terminal.Cell{Rune: ' ', Fg: color.RGB{R: 0xff}}
-	}
-	for i, line := range [...]terminal.Attr{terminal.AttrUnderline, terminal.AttrUnderlineDouble,
-		terminal.AttrUnderlineCurly, terminal.AttrUnderlineDotted, terminal.AttrStrikethrough} {
-		row[i].Attrs = line
-	}
-	mask := make([]byte, lineKinds*cw*ch)
-	for i, shape := range [...]terminal.CursorShape{terminal.CursorUnderline, terminal.CursorBar} {
-		r.SetCursor(terminal.Cursor{X: lineCursor + i, Visible: true, Shape: shape})
-		r.Flush(row, lineKinds, 1)
-		for p, pix := 0, r.Pix(); p < len(mask); p++ {
-			mask[p] |= pix[4*p]
-		}
-	}
-	return mask
 }
 
 // show takes the newest frame posted into the cells' textures, the rows its cells
@@ -877,7 +805,7 @@ func (d *drawer) show(w *Window) {
 	w.mu.Unlock()
 	frame := d.frames.Take()
 	if made := d.tex.Made(); made != nil {
-		le, size := binary.LittleEndian, d.tex.Atlas().Width*d.tex.Atlas().Height
+		le, size := binary.LittleEndian, d.cw*d.ch
 		for made = made[4:]; len(made) > 0; {
 			first, n := int(le.Uint32(made)), int(le.Uint32(made[4:]))
 			d.put(first, n, made[8:])
@@ -979,8 +907,8 @@ func (d *drawer) paint(w *Window) bool {
 	return d.swap(w)
 }
 
-// restore makes the context and the window's surface again, with the mask, the
-// lines and the frame the lost ones held; false where none starts
+// restore makes the context and the window's surface again, with the mask and the frame
+// the lost ones held; false where none starts
 func (d *drawer) restore(w *Window) bool {
 	d.detach()
 	if d.attach(w) != nil || d.build() != nil {

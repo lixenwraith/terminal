@@ -1,6 +1,6 @@
-// Package atlas is the font an application hands its renderer: Hack as a bitmap
-// face at three cell sizes, alone or with its bold and its italics, which a window
-// or a view draws with, and as a web font, which a page does. The application
+// Package atlas is the font an application hands its renderer: Hack as outlines, alone or
+// with its bold and its italics, which a window, a view or a page draws at any size, and as
+// a web font, which a page's browser draws what comes before that with. The application
 // imports it and no renderer does, so a binary carries what it names. LICENSE is
 // Hack's and DejaVu's, whose glyphs stand in where Hack has none.
 package atlas
@@ -34,8 +34,8 @@ var (
 	hack, family         *glyph.Font
 )
 
-// Hack is the regular face at 6x12, 8x16 and 12x24, every rune of the font a cell draws
-// as itself and, for those it lacks, DejaVu Sans Mono's: a bold or an italic cell is
+// Hack is the regular face, from a cell of 6x12 on and its own 12x24, every rune of the font a
+// cell draws as itself and, for those it lacks, DejaVu Sans Mono's: a bold or an italic cell is
 // drawn regular
 func Hack() *glyph.Font {
 	hackOnce.Do(func() { hack = parse(hackBin) })
@@ -43,7 +43,7 @@ func Hack() *glyph.Font {
 }
 
 // HackFamily is Hack with its Bold, Italic and BoldItalic, each the runes it draws
-// otherwise than the regular: some 270 KB more in the binary that calls it
+// otherwise than the regular: some 360 KB more in the binary that calls it
 func HackFamily() *glyph.Font {
 	familyOnce.Do(func() {
 		family = parse(hackBin) // its own, as Hack's has no other face

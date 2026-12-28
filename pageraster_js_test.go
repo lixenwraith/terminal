@@ -14,7 +14,7 @@ import (
 	"github.com/lixenwraith/terminal/glyph"
 )
 
-// TestAPageDrawsALineOnTheRastersPixels: at any cell size web/page.js draws each
+// TestAPageDrawsALineOnTheRastersPixels: at any size of cell web/page.js draws each
 // underline, a strikethrough and the cursor's underline and bar on the pixels glyph's
 // raster has them on
 func TestAPageDrawsALineOnTheRastersPixels(t *testing.T) {
@@ -27,10 +27,9 @@ func TestAPageDrawsALineOnTheRastersPixels(t *testing.T) {
 		t.Fatal("web/page.js has no lineBars")
 	}
 	lineBars := js.Global().Call("eval", "("+string(fn)+")")
-	raster := glyph.NewRaster(atlas.Hack().Strike(24))
-	for cw := 1; cw <= 40; cw++ {
-		for _, ch := range []int{cw, 2 * cw, 2*cw + 1, 3 * cw} {
-			raster.SetCell(cw, ch)
+	for cw := 6; cw <= 40; cw++ {
+		for _, ch := range []int{2 * cw, 2*cw + 1} {
+			raster := glyph.NewRaster(atlas.Hack().Strike(ch))
 			for kind, line := range []struct {
 				attrs  terminal.Attr
 				cursor terminal.CursorShape
@@ -38,7 +37,6 @@ func TestAPageDrawsALineOnTheRastersPixels(t *testing.T) {
 				{attrs: terminal.AttrUnderlineDotted}, {attrs: terminal.AttrStrikethrough},
 				{cursor: terminal.CursorUnderline}, {cursor: terminal.CursorBar}} {
 				raster.SetCursor(terminal.Cursor{Visible: line.cursor != 0, Shape: line.cursor})
-				raster.Sync()
 				raster.Flush([]terminal.Cell{{Rune: ' ', Fg: color.RGB{R: 255}, Attrs: line.attrs}}, 1, 1)
 				got, bars := make([]byte, cw*ch), lineBars.Invoke(kind, cw, ch)
 				for i := range bars.Length() {

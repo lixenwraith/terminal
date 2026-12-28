@@ -9,11 +9,11 @@ import (
 	"github.com/lixenwraith/terminal"
 )
 
-// Raster draws a cell grid into an RGBA framebuffer with a strike. It is a
+// Raster draws a cell grid into an RGBA framebuffer with a font at a size. It is a
 // terminal.Surface: Flush takes a whole frame and draws the cells that changed
 // since the last one.
 type Raster struct {
-	glyphs
+	*glyphs
 	cols, rows int
 	pix        []byte           // RGBA, cols*cw by rows*ch
 	prev       []terminal.Cell  // the frame drawn, so an unchanged cell is skipped
@@ -21,21 +21,12 @@ type Raster struct {
 	next       []uint32         // the frame's being drawn, until it draws
 	diff       []uint64         // the cells a frame changes from prev
 	moved      Scroll           // the rows the last Flush moved
-	drawn      []Rows           // the runs of rows it drew then, in room for as many as a frame can have
-	cw, ch     int              // a cell's pixels: the strike's own until SetCell names others
-	masks      []byte           // the strike's glyphs drawn so far, each's coverage of its cell, cw*ch bytes, or of a pair's two
-	placed     [4][]int32       // by face and glyph, 1 past where masks holds it: 0 until drawn, -1 when blank
-	across     int32            // where masks holds the missing one across a pair, as placed has it
-	scaled     []byte           // the slots drawn so far at a cell not the strike's size, each's coverage of it
-	fitted     []int32          // by slot, 1 past where scaled holds it, 0 until drawn
+	runs       []Rows           // of rows it drew then, in room for as many as a frame can have
 	renamed    map[rune]bool    // the clusters named since the last Flush
-	glyph      []byte           // a strike's being scaled, a byte a pixel in shades
-	row        []int            // a row of what it covers, scaled
 	lines      [lineKinds][]bar // each line in the cell, nil until drawn
-	fg, bg     color.RGB        // the colors mix holds, the last cell's that mixed any
+	fg, bg     color.RGB        // the colors mix holds, the last cell's that had a glyph
 	mix        [256]uint32      // a pixel of bg and fg at each level of coverage, indexed by a byte unchecked
-	whole      bool             // a cell is a whole multiple of the strike's: its glyphs cover no pixel in part
-	exact      bool             // nor has any drawn since the last Flush began, so mix's ends alone are mixed
+	mixed      int              // the levels are mixed by so many, 0 for none but the ends
 	bgra       bool             // a pixel's bytes are B, G, R, A
 	cursor     terminal.Cursor  // drawn over its cells from the next Flush on
 	over       overlay          // the cursor in the picture
@@ -52,35 +43,8 @@ func (o overlay) mark(m []uint64, by, n int) {
 	}
 }
 
-// NewRaster draws with a, and with the faces of its font at its size, a cell
-// a.Width by a.Height pixels
-func NewRaster(a *Atlas) *Raster {
-	r := &Raster{glyphs: newGlyphs(a), cw: a.Width, ch: a.Height, whole: true}
-	for i, face := range r.faces {
-		if face != nil {
-			r.placed[i] = make([]int32, face.font.Len())
-		}
-	}
-	return r
-}
-
-// SetCell draws a cell width by height pixels from the next frame on, drawn whole. A
-// glyph is scaled once to its coverage of the cell, a pixel taking the share of its area
-// the glyph's set pixels lie over: the strike's own size is its pixels, a whole multiple
-// exact blocks, and a stem keeps one weight wherever it falls. The glyphs scaled for the
-// size before are dropped, and what a face drew at the strike's size stays.
-func (r *Raster) SetCell(width, height int) {
-	if width, height = max(width, 1), max(height, 1); width == r.cw && height == r.ch {
-		return
-	}
-	r.cw, r.ch, r.whole = width, height, width%r.atlas.Width == 0 && height%r.atlas.Height == 0
-	r.masks, r.across, r.scaled, r.lines, r.mix[shades] = r.masks[:0], 0, r.scaled[:0], [lineKinds][]bar{}, 0
-	clear(r.fitted)
-	for _, face := range r.placed {
-		clear(face)
-	}
-	r.cols, r.rows, r.pix, r.prev = 0, 0, nil, r.prev[:0]
-}
+// NewRaster draws with a in a texture of its own, a cell a.Width by a.Height pixels
+func NewRaster(a *Atlas) *Raster { return NewTexture(a).Raster() }
 
 // SetBGRA lays each pixel out B, G, R, A from the next frame on, drawn whole, as a
 // Windows bitmap is, so a copy to one converts nothing; false is R, G, B, A
@@ -91,7 +55,7 @@ func (r *Raster) SetBGRA(on bool) {
 }
 
 // Cell is the pixels a cell is drawn at
-func (r *Raster) Cell() (width, height int) { return r.cw, r.ch }
+func (r *Raster) Cell() (width, height int) { return r.atlas.Width, r.atlas.Height }
 
 // ColorMode is truecolor: the raster paints RGB
 func (r *Raster) ColorMode() terminal.ColorMode { return terminal.ColorModeTrueColor }
@@ -107,7 +71,7 @@ func (r *Raster) SetCluster(n rune, runes string) {
 	if r.renamed == nil {
 		r.renamed = map[rune]bool{}
 	}
-	r.name(n, runes)
+	r.names.set(n, runes)
 	r.renamed[n] = true
 }
 
@@ -119,7 +83,7 @@ func (r *Raster) Sync() { r.prev = r.prev[:0] }
 func (r *Raster) Pix() []byte { return r.pix }
 
 // Bounds is the framebuffer size in pixels
-func (r *Raster) Bounds() (width, height int) { return r.cols * r.cw, r.rows * r.ch }
+func (r *Raster) Bounds() (width, height int) { return r.cols * r.atlas.Width, r.rows * r.atlas.Height }
 
 // underlines is the pixel each cell's underline is drawn in where it has a color of its
 // own, else 0: empty where every cell's is
@@ -186,21 +150,21 @@ func (r *Raster) Flush(cells []terminal.Cell, width, height int) {
 // colors of the plane beside it, which no reverse nor dim changes; a frame short of its own
 // size is dropped, as a terminal drops one
 func (r *Raster) FlushExtras(cells []terminal.Cell, extras [][]terminal.Extra, width, height int) {
-	r.moved, r.drawn = Scroll{}, r.drawn[:0]
+	r.moved, r.runs = Scroll{}, r.runs[:0]
 	n := width * height
 	if width < 0 || height < 0 || len(cells) < n {
 		return
 	}
 	if width != r.cols || height != r.rows {
 		r.cols, r.rows = width, height
-		r.pix, r.drawn = make([]byte, n*r.cw*r.ch*4), make([]Rows, 0, (height+1)/2)
+		r.pix, r.runs = make([]byte, n*r.size()*4), make([]Rows, 0, (height+1)/2)
 		r.prev = r.prev[:0]
 	}
 	cells = cells[:n]
 	was, over := r.over, r.overlay(cells)
-	r.over, r.exact = over, r.whole
+	r.over = over
 	r.next = r.underlines(r.next, cells, extras)
-	r.frame, r.width, r.swept = cells, width, false
+	r.frame, r.width, r.swept, r.again = cells, width, false, true
 	defer func() {
 		clear(r.renamed)
 		r.frame = nil
@@ -213,7 +177,7 @@ func (r *Raster) FlushExtras(cells []terminal.Cell, extras [][]terminal.Extra, w
 			}
 		}
 		r.drawCursor(cells)
-		r.drawn = append(r.drawn, Rows{0, height})
+		r.runs = append(r.runs, Rows{0, height})
 		r.prev = append(r.prev[:0], cells...)
 		return
 	}
@@ -242,10 +206,10 @@ func (r *Raster) FlushExtras(cells []terminal.Cell, extras [][]terminal.Extra, w
 			if i >= end {
 				y = i / width
 				end = (y + 1) * width
-				if k := len(r.drawn) - 1; k >= 0 && r.drawn[k].Last == y {
-					r.drawn[k].Last++
+				if k := len(r.runs) - 1; k >= 0 && r.runs[k].Last == y {
+					r.runs[k].Last++
 				} else {
-					r.drawn = append(r.drawn, Rows{y, y + 1})
+					r.runs = append(r.runs, Rows{y, y + 1})
 				}
 				row = cells[y*width : end]
 				copy(r.prev[y*width:], row)
@@ -292,8 +256,8 @@ func (r *Raster) drawCursor(cells []terminal.Cell) {
 		if r.bgra {
 			fg.R, fg.B = fg.B, fg.R
 		}
-		stride := r.cols * r.cw * 4
-		r.line(r.pix[y*r.ch*stride+x*r.cw*4:], stride, r.over.kind, pixel(fg))
+		stride := r.cols * r.atlas.Width * 4
+		r.line(r.pix[y*r.atlas.Height*stride+x*r.atlas.Width*4:], stride, r.over.kind, pixel(fg))
 	}
 }
 
@@ -330,7 +294,7 @@ type Scroll struct {
 // it: the rows that moved, which a copy that moves none takes as drawn, then the
 // runs of rows drawn, top first and an unchanged row between any two. They are the
 // raster's own, valid until the next Flush.
-func (r *Raster) Changed() (moved Scroll, drawn []Rows) { return r.moved, r.drawn }
+func (r *Raster) Changed() (moved Scroll, drawn []Rows) { return r.moved, r.runs }
 
 // A scroll is worth finding from scrollRows rows on, and rows that moved are one
 // run with no more than scrollGap in a row among them that changed besides
@@ -384,7 +348,7 @@ func (r *Raster) scroll(cells []terminal.Cell, top int) bool {
 			if saved < scrollRows || 2*saved < run.Last-run.First {
 				continue
 			}
-			line := w * r.cw * r.ch * 4
+			line := w * r.size() * 4
 			copy(r.pix[run.First*line:run.Last*line], r.pix[(run.First+by)*line:])
 			copy(r.prev[run.First*w:run.Last*w], r.prev[(run.First+by)*w:])
 			if len(r.under) > 0 {
@@ -408,10 +372,6 @@ func (r *Raster) Frame(dst []byte, cells []terminal.Cell, cols, rows int, change
 	return append(appendWords(dst, uint32(cols), uint32(rows)), r.pix...)
 }
 
-// shades is the levels a glyph's coverage of a pixel is kept in, from 0 for none
-// of it to shades for all: a power of two, so a mix is a shift
-const shades = 64
-
 // draw paints cell x of a row, the frame's row y, in its own colors
 func (r *Raster) draw(row []terminal.Cell, x, y int) {
 	fg, bg := terminal.CellColors(row[x])
@@ -426,26 +386,26 @@ func (r *Raster) paint(row []terminal.Cell, x, y int, fg, bg color.RGB) {
 	if r.bgra { // written as R, G, B from here, which lays them out B, G, R
 		fg.R, fg.B, bg.R, bg.B = fg.B, fg.R, bg.B, bg.R
 	}
-	stride := r.cols * r.cw * 4
-	pix := r.pix[y*r.ch*stride+x*r.cw*4:]
+	w, h := r.atlas.Width, r.atlas.Height
+	stride := r.cols * w * 4
+	pix := r.pix[y*h*stride+x*w*4:]
 	fore, back := pixel(fg), pixel(bg)
-	if mask, wide := r.mask(ch, attrs); mask == nil {
-		top := pix[:r.cw*4]
-		for i := 0; i < len(top); i += 4 {
-			binary.LittleEndian.PutUint32(top[i:], back)
-		}
-		for line := 1; line < r.ch; line++ {
-			copy(pix[line*stride:], top)
-		}
-	} else {
-		if fg != r.fg || bg != r.bg || r.mix[shades] == 0 { // other colors, or none mixed yet: a mix has alpha
-			r.fg, r.bg = fg, bg
-			if r.mix[0], r.mix[shades] = back, fore; !r.exact {
-				r.blend()
-			}
-		}
-		stamp(pix, mask, &r.mix, r.cw, r.ch, stride, wide)
+	slot := r.look(ch, attrs)
+	mask, ink := r.mask, inked{0, h, 1}
+	switch {
+	case slot >= 0:
+		mask, ink = r.kept[slot*w*h:], r.inks[slot]
+	case slot != loose:
+		ink = inked{}
 	}
+	if fg != r.fg || bg != r.bg || r.mix[shades] == 0 { // other colors, or none mixed yet: a mix has alpha
+		r.fg, r.bg, r.mixed = fg, bg, 0
+		r.mix[0], r.mix[shades] = back, fore
+	}
+	if ink.step > 0 && (r.mixed == 0 || r.mixed > ink.step) {
+		r.blend(ink.step)
+	}
+	stamp(pix, mask, &r.mix, w, h, stride, ink)
 	if attrs&terminal.AttrUnderline != 0 {
 		under := at(r.under, y*r.cols+x)
 		if under == 0 {
@@ -463,152 +423,64 @@ func pixel(c color.RGB) uint32 {
 	return uint32(c.R) | uint32(c.G)<<8 | uint32(c.B)<<16 | 0xff<<24
 }
 
-// blend mixes the levels between a clear pixel and a covered one
-func (r *Raster) blend() {
-	// Each channel times shades, a half added so the shift rounds
-	fg, bg := r.fg, r.bg
-	red, green, blue := shades*int32(bg.R)+shades/2, shades*int32(bg.G)+shades/2, shades*int32(bg.B)+shades/2
-	for level := range r.mix[:shades] {
-		r.mix[level] = uint32(red)/shades | uint32(green)/shades<<8 | uint32(blue)/shades<<16 | 0xff<<24
-		red, green, blue = red+int32(fg.R)-int32(bg.R), green+int32(fg.G)-int32(bg.G), blue+int32(fg.B)-int32(bg.B)
+// blend mixes every step-th level between a clear pixel and a covered one: the channels side by
+// side in one word, each times shades and a half added so the shift rounds. No channel's sum
+// passes its room nor falls below 0, so a borrow within the step is made up in the sum.
+func (r *Raster) blend(step int) {
+	lanes := func(c color.RGB) uint64 { return uint64(c.R) | uint64(c.B)<<16 | uint64(c.G)<<40 }
+	back := lanes(r.bg)
+	sum, by := back*shades+shades/2*(1|1<<16|1<<40), (lanes(r.fg)-back)*uint64(step)
+	for level := step; level < shades; level += step { // the ends are mixed
+		sum += by
+		mixed := sum / shades
+		r.mix[uint8(level)] = uint32(mixed&0xff00ff) | uint32(mixed>>32)&0xff00 | 0xff<<24
 	}
+	r.mixed = step
 }
 
-// stamp writes a cell of cw by ch pixels at the start of pix, its rows stride bytes
-// apart, from the levels of mask, its rows wide apart: four pixels at a time, those
-// the glyph leaves clear with no look at their levels, as most of a glyph's are
-func stamp(pix, mask []byte, mix *[256]uint32, cw, ch, stride, wide int) {
+// stamp writes a cell of w by h pixels at the start of pix, its rows stride bytes apart, from
+// the levels of mask: four pixels at a time, the rows without ink and those the glyph leaves
+// clear with no look at their levels, as most of a glyph's are
+func stamp(pix, mask []byte, mix *[256]uint32, w, h, stride int, ink inked) {
+	var ground [32]byte
 	back := uint64(mix[0]) | uint64(mix[0])<<32
-	for y := range ch {
-		m, row := mask[y*wide:][:cw], pix[y*stride:][:4*cw]
-		for len(m) >= 4 && len(row) >= 16 {
-			if binary.LittleEndian.Uint32(m) == 0 {
+	for i := 0; i < len(ground); i += 8 {
+		binary.LittleEndian.PutUint64(ground[i:], back)
+	}
+	for y := range h {
+		row := pix[y*stride:][:4*w]
+		if y < ink.top || y >= ink.foot {
+			for ; len(row) >= 32; row = row[32:] {
+				*(*[32]byte)(row) = ground
+			}
+			if len(row) >= 16 {
+				*(*[16]byte)(row) = [16]byte(ground[:16])
+				row = row[16:]
+			}
+			if len(row) >= 8 {
 				binary.LittleEndian.PutUint64(row, back)
-				binary.LittleEndian.PutUint64(row[8:], back)
+				row = row[8:]
+			}
+			if len(row) >= 4 {
+				binary.LittleEndian.PutUint32(row, mix[0])
+			}
+			continue
+		}
+		levels := mask[y*w:][:w]
+		for ; len(levels) >= 4 && len(row) >= 16; levels, row = levels[4:], row[16:] {
+			if four := binary.LittleEndian.Uint32(levels); four == 0 {
+				*(*[16]byte)(row) = [16]byte(ground[:16])
 			} else {
-				binary.LittleEndian.PutUint64(row, uint64(mix[m[0]])|uint64(mix[m[1]])<<32)
-				binary.LittleEndian.PutUint64(row[8:], uint64(mix[m[2]])|uint64(mix[m[3]])<<32)
-			}
-			m, row = m[4:], row[16:]
-		}
-		for len(m) > 0 && len(row) >= 4 {
-			binary.LittleEndian.PutUint32(row, mix[m[0]])
-			m, row = m[1:], row[4:]
-		}
-	}
-}
-
-// mask is the coverage of a cell's pixels by the glyph CellGlyph gives it, a row
-// every wide bytes, nil for a blank glyph
-func (r *Raster) mask(ch rune, attrs terminal.Attr) (mask []byte, wide int) {
-	if attrs&(terminal.AttrWide|terminal.AttrSpacer) == 0 {
-		if style, i, ok := find(&r.faces, ch, attrs); ok {
-			return r.covered(&r.placed[style][i], r.faces[style], i, r.cw), r.cw
-		}
-	}
-	switch style, i := r.ink(ch, attrs, true); style {
-	case inkKept:
-		return r.shaded(i), r.cw
-	case inkAcross:
-		if mask = r.covered(&r.across, r.atlas, r.missing, 2*r.cw); mask != nil {
-			mask = mask[i*r.cw:]
-		}
-		return mask, 2 * r.cw
-	case inkNone:
-		return nil, r.cw
-	default:
-		return r.covered(&r.placed[style][i], r.faces[style], i, r.cw), r.cw
-	}
-}
-
-// shaded is the coverage of a cell by a slot, or by shares where that is unkept: those bytes at
-// the strike's own size, else scaled to the cell, a slot's once until scaled is full. A pixel
-// covered in part needs the levels an exact raster has not mixed, so its colors are mixed again.
-func (r *Raster) shaded(slot int) []byte {
-	if r.exact {
-		r.exact, r.mix[shades] = false, 0
-	}
-	size, n, glyph := r.size(), r.cw*r.ch, r.shares
-	if slot >= 0 {
-		glyph = r.kept[slot*size:]
-	}
-	if r.cw == r.atlas.Width && r.ch == r.atlas.Height {
-		return glyph[:size]
-	}
-	if slot >= 0 {
-		if slot >= len(r.fitted) {
-			r.fitted = slices.Grow(r.fitted, slot+1-len(r.fitted))[:slot+1]
-		}
-		if marked(r.fresh, slot) { // written since it was scaled
-			r.fresh[slot>>6] &^= 1 << (slot & 63)
-			r.fitted[slot] = 0
-		}
-		if at := r.fitted[slot]; at > 0 {
-			return r.scaled[at-1:][:n]
-		}
-	}
-	if len(r.scaled)+n > keptMost {
-		r.scaled = r.scaled[:0]
-		clear(r.fitted)
-	}
-	at := len(r.scaled)
-	mask := longer(r.scaled, n, keptMost)
-	r.scale(mask[at:], glyph[:size], r.atlas.Width, r.cw)
-	if r.scaled = mask[:at]; slot >= 0 {
-		r.scaled, r.fitted[slot] = mask, int32(at+1)
-	}
-	return mask[at:]
-}
-
-// covered is glyph i of a over a box cw wide, where place says masks holds it,
-// placed there the first time; nil for a blank one
-func (r *Raster) covered(place *int32, a *Atlas, i, cw int) []byte {
-	if *place == 0 {
-		*place = r.cover(a, i, cw)
-	}
-	if *place < 0 {
-		return nil
-	}
-	return r.masks[*place-1:][:cw*r.ch]
-}
-
-// cover adds glyph i of a, scaled over a box cw wide, to masks and returns where it
-// placed it, -1 for a blank glyph
-func (r *Raster) cover(a *Atlas, i, cw int) int32 {
-	glyph := a.glyph(i)
-	if blank(glyph) {
-		return -1
-	}
-	at := len(r.masks)
-	r.glyph = a.pixels(r.glyph[:0], glyph, shades)
-	r.masks = slices.Grow(r.masks, cw*r.ch)[:at+cw*r.ch]
-	r.scale(r.masks[at:], r.glyph, a.Width, cw)
-	return int32(at + 1)
-}
-
-// scale writes to mask the coverage of each pixel of a box cw wide and a cell high by
-// glyph, whose rows are width pixels of the strike's, in shades. Those pixels are
-// squares stretched over the box; lengths are whole numbers in units one of them is cw or
-// r.ch of and a box's pixel width or the strike's height.
-func (r *Raster) scale(mask, glyph []byte, width, cw int) {
-	height := r.atlas.Height
-	area := width * height
-	r.row = slices.Grow(r.row[:0], cw)[:cw]
-	for y := range r.ch {
-		clear(r.row)
-		for sy := y * height / r.ch; sy*r.ch < (y+1)*height; sy++ {
-			tall := min((y+1)*height, (sy+1)*r.ch) - max(y*height, sy*r.ch)
-			for sx, level := range glyph[sy*width:][:width] {
-				if level == 0 {
-					continue
-				}
-				for x := sx * cw / width; x*width < (sx+1)*cw; x++ {
-					r.row[x] += int(level) * tall * (min((x+1)*width, (sx+1)*cw) - max(x*width, sx*cw))
-				}
+				binary.LittleEndian.PutUint64(row, uint64(mix[uint8(four)])|uint64(mix[uint8(four>>8)])<<32)
+				binary.LittleEndian.PutUint64(row[8:], uint64(mix[uint8(four>>16)])|uint64(mix[four>>24])<<32)
 			}
 		}
-		for x, covered := range r.row {
-			mask[y*cw+x] = byte((covered + area/2) / area)
+		if len(levels) >= 2 && len(row) >= 8 {
+			binary.LittleEndian.PutUint64(row, uint64(mix[levels[0]])|uint64(mix[levels[1]])<<32)
+			levels, row = levels[2:], row[8:]
+		}
+		if len(levels) > 0 && len(row) >= 4 {
+			binary.LittleEndian.PutUint32(row, mix[levels[0]])
 		}
 	}
 }
@@ -634,7 +506,7 @@ type bar struct{ x, y, w, h int }
 // line draws a kind of line in the color fore over the cell at the start of pix
 func (r *Raster) line(pix []byte, stride, kind int, fore uint32) {
 	if r.lines[kind] == nil {
-		r.lines[kind] = lineBars(kind, r.cw, r.ch)
+		r.lines[kind] = lineBars(kind, r.atlas.Width, r.atlas.Height)
 	}
 	for _, b := range r.lines[kind] {
 		for y := b.y; y < b.y+b.h; y++ {
@@ -690,9 +562,9 @@ func lineBars(kind, w, h int) (bars []bar) {
 	return bars
 }
 
-// Probe is a frame of every glyph the strike's font has in every face, the color
-// rules and the styles the raster applies taken in turn, a pair in each and a rune no
-// strike holds, with the raster's pixels for it: the oracle a drawer is checked against,
+// Probe is a frame of every glyph the texture's font has in every face, the color
+// rules and the styles the raster applies taken in turn, a pair in each and a rune
+// the font lacks, with the raster's pixels for it: the oracle a drawer is checked against,
 // same frame, same pixels
 type Probe struct {
 	tex        *Texture
@@ -717,8 +589,8 @@ func NewProbe(tex *Texture, cols int) *Probe {
 			Attrs: attrs,
 		})
 	}
-	for face, strike := range tex.faces {
-		if strike == nil && tex.as[face] != face { // drawn as the regular is
+	for face, own := range tex.faces {
+		if own == nil && tex.as[face] != face { // drawn as the regular is
 			continue
 		}
 		bold, italic := terminal.Attr(face&1)*terminal.AttrBold, terminal.Attr(face>>1)*terminal.AttrItalic
@@ -729,10 +601,10 @@ func NewProbe(tex *Texture, cols int) *Probe {
 			add('一', style|bold|italic|terminal.AttrWide)
 			add(0, style|bold|italic|terminal.AttrSpacer)
 		}
-		// Blank, a wide rune on its own, which is U+FFFD, and one no strike holds come last
+		// Blank, a wide rune on its own, which is U+FFFD, and one the font lacks come last
 		var runes []rune
-		if strike != nil {
-			runes = strike.font.Runes()
+		if own != nil {
+			runes = own.font.Runes()
 		}
 		for i, r := range append(runes, ' ', '一', '\U000f0000') {
 			add(r, styles[i%len(styles)]|bold|italic)

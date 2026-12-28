@@ -14,7 +14,7 @@ import (
 // presenter shows a window's frames in it: a GPU draws their cells, GL draws the
 // raster's picture of each as a texture, or the X server copies that picture
 type presenter interface {
-	// cell takes the window's cell, w.cw by w.ch pixels, and the strike that draws it
+	// cell takes the window's cell, w.cw by w.ch pixels, and w.tex, which draws it
 	cell(w *Window)
 	// show brings the window to the newest frame posted, from what that changed:
 	// once a frame, as a move done twice is another
@@ -42,7 +42,7 @@ func newPresenter(w *Window) (presenter, error) {
 			if noGL = g.attach(w); noGL == nil {
 				// A renderer that names itself only with a surface may be the CPU's
 				if g.renderer = glGetString(glRenderer); !software(g.renderer) {
-					if d, err := newDrawer(g, w.font); err == nil {
+					if d, err := newDrawer(g, w); err == nil {
 						return d, nil
 					}
 				}
@@ -78,8 +78,7 @@ func software(renderer string) bool {
 	return strings.Contains(r, "llvmpipe") || strings.Contains(r, "softpipe") || strings.Contains(r, "swrast")
 }
 
-// ximage shows frames without GL: the raster draws the window's own cell in the
-// visual's channel order, the server moves the rows a frame moved and XPutImage
+// ximage shows frames without GL: the raster draws in the visual's channel order, the server moves the rows a frame moved and XPutImage
 // copies each run it drew, a frame waited on, so a slow link holds one of them and
 // never a queue
 type ximage struct {
@@ -140,12 +139,8 @@ func packed(dpy uintptr, v *xVisual, depth int32) int32 {
 	return img.bitsPerPixel
 }
 
-// cell has the raster draw the window's own cell, which the server copies and
-// never scales, in the visual's order
-func (x *ximage) cell(w *Window) {
-	w.raster.SetCell(w.cw, w.ch)
-	w.raster.SetBGRA(x.bgra)
-}
+// cell has the raster draw in the visual's order
+func (x *ximage) cell(w *Window) { w.raster.SetBGRA(x.bgra) }
 
 // show has the raster draw the newest frame posted, the server move the rows that
 // moved, and copies the runs it drew, or the frame whole where its pixels are new.
@@ -162,7 +157,7 @@ func (x *ximage) show(w *Window) {
 	if moved.By == 0 && len(drawn) == 0 {
 		return
 	}
-	_, rh := r.Cell()
+	rh := w.ch
 	if moved.By != 0 {
 		pw, ph := r.Bounds()
 		fx, fy := (winW-pw)/2, (winH-ph)/2
