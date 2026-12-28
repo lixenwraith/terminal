@@ -317,6 +317,11 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   it. A test puts a paint of the system's with `InvalidateRect` on a part. Unlike
   `InvalidateRect`'s it comes to a minimized window too (`IsIconic`), whose frame
   must wait: vif stops drawing on `Blocked`.
+- A change to `glyph` is timed over every load of `BenchmarkPresent`, `wide=new` among them: a scan
+  that divided once a pixel made new wide runes take three times as long on a desktop's CPU with
+  every other row level, and twice on a VM's. A mask is gone through by rows, eight bytes at once.
+- A benchmark of the window finishes what its setup drew before its timer starts: an unchanged
+  frame takes some 20 µs, and one wait for a refresh in 60 of them read as 140 more.
 - Where a loop over a cell's pixels in the raster is put by the linker moves 8x16 by 5 %: a change
   there is read over a few `-ldflags=-randlayout=N`, at 6x12 and 8x16, where a cell's overhead
   shows, with real letters each in colors of its own (`BenchmarkRasterFlush` draws one glyph).

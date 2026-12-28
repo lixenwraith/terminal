@@ -559,6 +559,36 @@ func BenchmarkTexture(b *testing.B) {
 	}
 }
 
+// BenchmarkTextureNew encodes 240x66 cells of pairs no frame still held has, and takes the slots
+// made for them: a face's glyph drawn, cut in two, kept and handed over, for each
+func BenchmarkTextureNew(b *testing.B) {
+	const w, h = 240, 66
+	f, frame := boxes(b), []byte(nil)
+	f.Fallback = []Face{faceFunc(func(mask []byte, runes []rune, _, _, _ int) bool {
+		for i := range mask {
+			mask[i] = byte(i*37 + int(runes[0]))
+		}
+		return true
+	})}
+	tex := NewTexture(f.Strike(24))
+	frames := make([][]terminal.Cell, 2+tex.Atlas().Most()/(w*h))
+	for i := range frames {
+		for k := range w * h / 2 {
+			r := rune(0x20000 + i*w*h/2 + k)
+			frames[i] = append(frames[i], terminal.Cell{Rune: r, Attrs: terminal.AttrWide}, terminal.Cell{Attrs: terminal.AttrSpacer})
+		}
+		tex.Frame(nil, frames[i], w, h, nil)
+	}
+	tex.Made()
+	b.ReportAllocs()
+	for i := 0; b.Loop(); i++ {
+		frame = tex.Frame(frame[:0], frames[i%len(frames)], w, h, nil)
+		if made := tex.Made(); len(made) < w*h*tex.size() {
+			b.Fatalf("%d bytes of slots made, want one of %d a cell", len(made), tex.size())
+		}
+	}
+}
+
 // TestACellFramePaintedFromTheTextureIsTheRastersPixels: each record's background, its slot in
 // its foreground and the lines it asks for give the raster's pixels for the probe and for a live
 // frame, the cursor over it in every shape, with faces and with none, at the art's size and at
@@ -1342,7 +1372,7 @@ func TestAFaceDrawsARuneTheFontLacksAsTheFontWould(t *testing.T) {
 				return false
 			}
 			for i, level := range levels(held, 'y', width, height) {
-				mask[i] = shares[level]
+				mask[i] = byte((int(level)*255 + shades/2) / shades)
 			}
 			return true
 		})}
@@ -1364,6 +1394,32 @@ func TestAFaceDrawsARuneTheFontLacksAsTheFontWould(t *testing.T) {
 		}
 		if !bytes.Equal(asked.Pix(), held.Pix()) {
 			t.Errorf("at %v a face's y is not the picture the font's is", size)
+		}
+	}
+}
+
+// TestAShareIsAShadeAndBack: every share of 255 is the shade nearest it, and every shade the
+// share nearest it, wherever in a mask of any length it lies and whatever lies beside it
+func TestAShareIsAShadeAndBack(t *testing.T) {
+	rng := rand.New(rand.NewPCG(1, 2))
+	for n := range 20 {
+		src, got := make([]byte, n), make([]byte, n)
+		for range 500 {
+			for _, c := range []struct {
+				name     string
+				from, to int
+				of       func(uint64) uint64
+			}{{"a share", 255, shades, toShades}, {"a shade", shades, 255, toShares}} {
+				for i := range src {
+					src[i] = byte(rng.IntN(c.from + 1))
+				}
+				eights(got, src, c.of)
+				for i, v := range src {
+					if want := (int(v)*c.to + c.from/2) / c.from; int(got[i]) != want {
+						t.Fatalf("%s of %d, byte %d of %v, becomes %d, want %d", c.name, v, i, src, got[i], want)
+					}
+				}
+			}
 		}
 	}
 }

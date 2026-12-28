@@ -462,7 +462,7 @@ func (g *glyphs) fill(style, i int) int {
 	case !room:
 		return loose
 	}
-	slot := g.slot(g.mask, coarse)
+	slot := g.slot(0, coarse)
 	g.own[style][i] = int32(slot + 1)
 	g.drawn++
 	return slot
@@ -503,14 +503,14 @@ func (g *glyphs) ask(w want) int {
 		if !drawn {
 			return noFace
 		}
-		g.mask = g.mask[:copy(g.mask, g.cut(w.part))]
+		g.cut(g.mask, w.part)
 		return loose
 	}
 	slot := noFace
 	for _, part := range both {
 		at := -1
 		if drawn {
-			at = g.slot(g.cut(part), 1)
+			at = g.slot(part, 1)
 			if part == w.part {
 				slot = at
 			}
@@ -535,57 +535,77 @@ func (g *glyphs) draw(w want) bool {
 	g.mask = slices.Grow(g.mask[:0], width*height)[:width*height]
 	for _, face := range g.fallback[w.style] {
 		if face.Cover(g.mask, g.runes, width, height, baseline(height)) {
-			for i, share := range g.mask {
-				g.mask[i] = byte((int(share)*shades + 127) / 255)
-			}
+			eights(g.mask, g.mask, toShades)
 			return true
 		}
 	}
 	return false
 }
 
-// cut is a part of the glyph in mask, in a slot's rows behind it
-func (g *glyphs) cut(part int) []byte {
-	w, h, n := g.atlas.Width, g.atlas.Height, len(g.mask)
-	if part == 0 {
-		return g.mask
+// cut writes the rows a slot has of a part of the glyph in mask to dst, which may be mask itself
+func (g *glyphs) cut(dst []byte, part int) {
+	w, stride := g.atlas.Width, len(g.mask)/g.atlas.Height
+	for y := range g.atlas.Height {
+		copy(dst[y*w:][:w], g.mask[y*stride+part/2*w:])
 	}
-	g.mask = slices.Grow(g.mask, w*h)
-	half := g.mask[n : n+w*h]
-	for y := range h {
-		copy(half[y*w:][:w], g.mask[2*y*w+part/2*w:])
-	}
-	return half
 }
 
-// slot puts a mask in the lowest slot given up, or else one more
-func (g *glyphs) slot(mask []byte, step int) int {
-	w, slot, n := g.atlas.Width, len(g.inks), len(g.free)-1
+// slot puts a part of the glyph in mask in the lowest slot given up, or else one more
+func (g *glyphs) slot(part, step int) int {
+	w, size, slot, n := g.atlas.Width, g.size(), len(g.inks), len(g.free)-1
 	if n >= 0 {
 		slot, g.free = int(g.free[n]), g.free[:n]
 	} else {
-		g.kept = longer(g.kept, g.size(), (g.fixed+g.most)*g.size())
+		g.kept = longer(g.kept, size, (g.fixed+g.most)*size)
 		g.inks = append(g.inks, inked{})
 	}
 	if slot>>6 == len(g.fresh) {
 		g.fresh = append(g.fresh, 0)
 	}
 	g.fresh[slot>>6] |= 1 << (slot & 63)
-	copy(g.kept[slot*g.size():], mask)
-	ink := inked{top: -1}
-	for i, level := range mask {
-		if level != 0 {
-			if ink.foot = i/w + 1; ink.top < 0 {
-				ink.top = i / w
-			}
-			if level != shades {
-				ink.step = step
-			}
+	rows, ink := g.kept[slot*size:][:size], inked{}
+	g.cut(rows, part)
+	for y := range g.atlas.Height {
+		row, any := rows[y*w:][:w], uint64(0)
+		for ; len(row) >= 8; row = row[8:] {
+			any |= binary.LittleEndian.Uint64(row)
+		}
+		for _, shade := range row {
+			any |= uint64(shade)
+		}
+		if any == 0 {
+			continue
+		}
+		if ink.foot == 0 {
+			ink.top = y
+		}
+		if ink.foot = y + 1; any&((shades-1)*ones) != 0 { // one of them neither clear nor whole
+			ink.step = step
 		}
 	}
-	ink.top = max(ink.top, 0)
 	g.inks[slot] = ink
 	return slot
+}
+
+// ones is 1 in each of eight bytes
+const ones = 0x0101010101010101
+
+// toShades is eight shares of 255 as shades, (share*shades + 127) / 255 each
+func toShades(x uint64) uint64 { return x>>2&(63*ones) + x>>1&ones }
+
+// toShares is eight shades as shares of 255, (shade*255 + shades/2) / shades each: four times
+// one, less 1 past the half
+func toShares(x uint64) uint64 { return x<<2 - (x+95*ones)>>7&ones }
+
+// eights writes to dst what each eight bytes of src become, the last of them alone
+func eights(dst, src []byte, of func(uint64) uint64) {
+	dst = dst[:len(src)]
+	for ; len(src) >= 8; dst, src = dst[8:], src[8:] {
+		binary.LittleEndian.PutUint64(dst, of(binary.LittleEndian.Uint64(src)))
+	}
+	for i, b := range src {
+		dst[i] = byte(of(uint64(b)))
+	}
 }
 
 // room reports whether n glyphs more can be held, once what the frame does not hold was given
@@ -665,21 +685,22 @@ func NewTexture(a *Atlas) *Texture {
 	t := &Texture{glyphs: newGlyphs(a)}
 	t.mask = make([]byte, 2*t.size())
 	for kind := range lineKinds {
-		slot := t.mask[:t.size()]
-		clear(slot)
+		t.mask = t.mask[:t.size()]
+		clear(t.mask)
 		for _, b := range lineBars(kind, a.Width, a.Height) {
 			for i := range b.w * b.h {
-				slot[(b.y+i/b.w)*a.Width+b.x+i%b.w] = shades
+				t.mask[(b.y+i/b.w)*a.Width+b.x+i%b.w] = shades
 			}
 		}
-		t.slot(slot, coarse)
+		t.slot(0, coarse)
 	}
 	if t.missing >= 0 && t.pen.draw(t.mask, a, t.missing, a.Width) {
-		t.box = t.slot(t.mask[:t.size()], coarse)
+		t.box = t.slot(0, coarse)
 		t.own[0][t.missing] = int32(t.box + 1)
+		t.mask = t.mask[:2*t.size()]
 		t.pen.draw(t.mask, a, t.missing, 2*a.Width)
-		for part := range 2 {
-			t.slot(t.cut(part+1), coarse)
+		for _, part := range pair {
+			t.slot(part, coarse)
 		}
 	}
 	t.fixed = len(t.inks)
@@ -700,18 +721,11 @@ func (t *Texture) Bytes() []byte {
 	return appendShares(appendWords(b, uint32(t.atlas.Width), uint32(t.atlas.Height), uint32(len(t.inks))), t.kept)
 }
 
-// shares is each shade as a share of 255
-var shares = func() (shares [shades + 1]byte) {
-	for shade := range shares {
-		shares[shade] = byte((shade*255 + shades/2) / shades)
-	}
-	return shares
-}()
-
+// appendShares appends a mask in shades as shares of 255
 func appendShares(dst, mask []byte) []byte {
-	for _, shade := range mask {
-		dst = append(dst, shares[shade])
-	}
+	n := len(dst)
+	dst = slices.Grow(dst, len(mask))[:n+len(mask)]
+	eights(dst[n:], mask, toShares)
 	return dst
 }
 
@@ -772,7 +786,11 @@ func (t *Texture) Made() (made []byte) {
 	size := t.size()
 	for slot := nextSet(t.fresh, 0); slot < len(t.fresh)<<6; {
 		if made == nil {
-			made = appendWords(made, uint32(len(t.inks)))
+			n := 0
+			for _, word := range t.fresh {
+				n += bits.OnesCount64(word)
+			}
+			made = appendWords(make([]byte, 0, 4+n*(8+size)), uint32(len(t.inks)))
 		}
 		first := slot
 		for slot < len(t.fresh)<<6 && marked(t.fresh, slot) {

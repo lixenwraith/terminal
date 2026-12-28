@@ -280,6 +280,7 @@ func BenchmarkPresent(b *testing.B) {
 						w.Flush(frame, cfg.Cols, cfg.Rows)
 						w.present()
 					}
+					finish() // or the first frame timed waits for these too
 					b.ResetTimer()
 					swapWait = 0
 					for i := range b.N {

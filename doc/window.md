@@ -267,6 +267,25 @@ v0.42.0 in turn nine times, on two cores of a VM, the medians, milliseconds.
   for 7.0. GDI moved a 12x24 picture there and stretched it, a quarter of the pixels; now each is
   the raster's, as at 12x24, which takes 10.8. A seventh changed there takes -30 %, and any other
   frame that drew cells moved by -27 to +10, the second copy's by -14 to +8.
+- Slots made for pairs no frame had brought, asked for, cut, kept and handed over: 20 ms for the
+  28,800 of a 4K screen, 25 before, and 4.9 for a quarter of them, 5.4 before.
+
+A frame by GL's cells on a desktop, a GeForce GTX 1060 by NVIDIA's driver under GNOME's XWayland
+at 120 Hz: v0.42.0, v0.43.0 and a second copy of v0.42.0 in turn nine times, milliseconds ahead of
+the swap, the median frame less its median swap.
+
+```
+                     v0.42.0                         v0.43.0
+                     14%    100%   scrolled   kept   14%    100%   scrolled   kept
+1920x1080 12x24      1.35   1.73   1.95       2.80   1.16   1.65   1.77       2.98
+3840x2160 12x24      2.08   2.90   2.99       4.92   2.05   3.18   2.77       4.91
+3840x2160 24x48      1.43   2.04   1.71              1.30   1.77   1.86
+1908x1080 18x36      1.22   1.58   1.59              1.03   1.50   1.51
+3834x2160 18x36      1.78   2.50   2.52              1.43   2.46   2.36
+```
+
+- They moved by -0.35 to +0.28, the second copy's by -0.20 to +0.49; `kept` is wide runes drawn
+  before. With its swap each is one refresh, 8.2 to 8.5 ms, in all three.
 
 The first frame of a size, `BenchmarkZoom`: 240x66 cells, two cores, milliseconds, by the
 server's copy and by GL's cells on the CPU's renderer.
