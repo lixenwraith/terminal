@@ -384,8 +384,9 @@ focus comes in.
 - Affected files: `window/gl.go` (`cellSource`, `paint`), `doc/window.md`
 
 Ahead of the swap `BenchmarkCursor`'s rows took 0.03 to 0.28 ms more by v0.44.0 than by v0.43.0,
-none past chance in 18 runs of 60 frames. Closes with rows of 600 frames, a second copy of v0.43.0
-beside them: the lean gone, or its cause found.
+none past chance in 18 runs of 60 frames. Closes with the swaps left out
+(`WINDOW_BENCH_NO_SWAP=1`) and a second copy of v0.43.0 beside them: the lean gone, or its cause
+found and mended.
 
 ## Which terminals keep a cursor's color is not known
 

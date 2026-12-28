@@ -485,6 +485,9 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   corner is dragged by the manager itself on `_NET_WM_MOVERESIZE`, direction 4, sent by a
   client that has just let go of the pointer with `xdotool`'s button still down.
 - A window at rest is timed by scratch's `render-eval/idlewin`.
+- A small cost under a compositor is timed with the swaps left out, `WINDOW_BENCH_NO_SWAP=1`: with
+  them a frame of 1 ms wakes from a wait of 7, on clocks that fell meanwhile, and swings by half.
+  The thread's own part is counted by cachegrind with `glDrawArrays`, `glClear` and the swap stubbed.
 - A benchmark new in a release runs on the one before from a copy of its test file with the rows
   that name what is new cut by `sed`, which a table of a row a line allows.
 - On Xvfb with no manager a window is told that it lost the focus only once it had it: `xdotool

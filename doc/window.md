@@ -424,8 +424,9 @@ hollow in a color               1.20                1.18
   0.28 ms at 1080p and 0.03 to 0.11 at 4K, which is not settled. The rows do not lay it to the
   draw: with a seventh of the cells changed, the same draw and more to upload, a frame took 1.09
   for 1.13, less than v0.44.0's own of one cell.
-- Nor to the window's thread: with nothing drawn it takes 16.4 us for 15.4 on a VM, a copy of
-  v0.43.0 the same 15.4, and under a cursor that moved 21.7 for 19.4.
+- The window's thread took more by v0.44.0 as measured there, 16.4 us for 15.4 with nothing drawn
+  and 21.7 for 19.4 under a cursor that moved: it told the shader of the cursor's line at each
+  frame. Told as that changes, it takes 111,000 instructions a frame as before, within 0.5 %.
 
 ## Measured
 

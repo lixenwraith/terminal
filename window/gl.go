@@ -631,10 +631,16 @@ type drawer struct {
 	planes     [texMask][]byte  // the frame held, a cell four bytes in each; nil at texUnder for no color yet
 	cols, rows int              // its size
 	whole      bool             // the planes' textures are not of that size
-	ink        [3]float32       // the color of the cursor's line, below 0 for its cell's foreground
-	over       [2]int           // the slots of that line, a pair's right half's the second
+	line, sent cursorLine       // the cursor's, and as the shader has it
 	limit      int32            // the pixels a side a texture holds
 	at         [uniforms]int32  // where the shader's uniforms are
+}
+
+// cursorLine is the color of the cursor's line, below 0 for its cell's foreground, and its slots
+// in the mask, a pair's right half's the second
+type cursorLine struct {
+	ink  [3]float32
+	over [2]int
 }
 
 // The textures by their unit. A cell's foreground and background are a record's of
@@ -781,6 +787,7 @@ func (d *drawer) cell(w *Window) {
 	d.put(0, int(binary.LittleEndian.Uint32(mask[8:])), mask[12:])
 	glUniform2f(d.at[uCell], float32(d.cw), float32(d.ch))
 	glUniform3f(d.at[uSheet], float32(width), float32(height), float32(d.per))
+	d.sent = cursorLine{}
 }
 
 // put uploads n slots from first on, their rows one below another in pix, to where the
@@ -865,7 +872,7 @@ func (d *drawer) take(frame []byte) bool {
 		le.PutUint32(d.planes[texSlot][4*i:], le.Uint32(rec[4:])+1)
 		if line := int(rec[11] >> 6); line != 0 { // the cursor's
 			half := int(rec[15] >> 5 & 3)
-			d.over[half/2] = 4 + line + half
+			d.line.over[half/2] = 4 + line + half
 		}
 		if len(under) >= 8 && int(le.Uint32(under)) == i {
 			d.planes[texSlot][4*i+3] = 0xff
@@ -873,10 +880,10 @@ func (d *drawer) take(frame []byte) bool {
 			under = under[8:]
 		}
 	}
-	d.ink = [3]float32{-1}
+	d.line.ink = [3]float32{-1}
 	for ; len(under) >= 8; under = under[8:] { // the colors that are no cell's, one unknown passed over
 		if le.Uint32(under) == cursorInk {
-			d.ink = [3]float32{float32(under[6]), float32(under[5]), float32(under[4])}
+			d.line.ink = [3]float32{float32(under[6]), float32(under[5]), float32(under[4])}
 		}
 	}
 	if d.whole {
@@ -925,9 +932,12 @@ func (d *drawer) paint(w *Window) bool {
 		x, y := (w.winW-fw)/2, (w.winH-fh)/2
 		glViewport(int32(x), int32(w.winH-y-fh), int32(fw), int32(fh))
 		glUniform2f(d.at[uGrid], float32(d.cols), float32(d.rows))
-		glUniform3f(d.at[uInk], d.ink[0], d.ink[1], d.ink[2])
-		for i, slot := range d.over {
-			glUniform2f(d.at[uOver+i], float32(slot/d.per*d.cw), float32(slot%d.per*d.ch))
+		if d.sent != d.line {
+			d.sent = d.line
+			glUniform3f(d.at[uInk], d.line.ink[0], d.line.ink[1], d.line.ink[2])
+			for i, slot := range d.line.over {
+				glUniform2f(d.at[uOver+i], float32(slot/d.per*d.cw), float32(slot%d.per*d.ch))
+			}
 		}
 		glDrawArrays(glTriangleStrip, 0, 4)
 	}

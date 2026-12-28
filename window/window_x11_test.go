@@ -1585,7 +1585,7 @@ func TestACellAtItsLargestIsShown(t *testing.T) {
 						plane[y] = append(plane[y], terminal.Extra{Under: color.RGB{R: uint8(i), B: uint8(255 - i)}, Kind: terminal.UnderRGB})
 					}
 				}
-				w.SetCursor(terminal.Cursor{X: size[0] / 2, Y: size[1] / 2, Visible: true})
+				w.SetCursor(terminal.Cursor{X: size[0] / 2, Y: size[1] / 2, Visible: true, Shape: terminal.CursorBar})
 				w.FlushExtras(before, plane, size[0], size[1])
 				w.present()
 				w.SetCell(1000)
@@ -1969,6 +1969,7 @@ func TestAResizeAndALostContextLeaveTheCellsWhole(t *testing.T) {
 		w.present()
 		held(k, rows)
 	}
+	w.SetCursor(terminal.Cursor{X: 4, Y: 1, Visible: true, Shape: terminal.CursorHollow, Color: color.RGB{G: 9, B: 250}, Colored: true})
 	show(0, cols, cfg.Rows)
 	// A manager sizes the window by whole cells, with no margin around them
 	width, height := w.winW, w.winH
@@ -2552,8 +2553,9 @@ func context(p presenter) *gpu {
 
 // benchWindow opens the window a benchmark draws in, showing frames by the
 // presenter named and never waiting on the display's refresh, and how a frame is
-// finished: on the GPU, or held by the server, the copy's own wait. Under a
-// compositor the swap still waits, which swapWait keeps apart.
+// finished: on the GPU, or held by the server, the copy's own wait. Under a compositor
+// the swap still waits, which swapWait keeps apart, and WINDOW_BENCH_NO_SWAP=1 leaves
+// it out: a frame is drawn and finished, and shown nowhere.
 func benchWindow(b *testing.B, cfg Config, with string) (*Window, func()) {
 	if os.Getenv("DISPLAY") == "" {
 		b.Skip("no X display")
@@ -2571,6 +2573,9 @@ func benchWindow(b *testing.B, cfg Config, with string) (*Window, func()) {
 		b.Cleanup(func() { eglSwapBuffers = swap })
 		eglSwapBuffers = func(dpy, surface uintptr) uint32 {
 			glFinish()
+			if os.Getenv("WINDOW_BENCH_NO_SWAP") != "" {
+				return 1
+			}
 			defer func(from time.Time) { swapWait += time.Since(from) }(time.Now())
 			return swap(dpy, surface)
 		}
