@@ -286,6 +286,10 @@ the swap, the median frame less its median swap.
 
 - They moved by -0.35 to +0.28, the second copy's by -0.20 to +0.49; `kept` is wide runes drawn
   before. With its swap each is one refresh, 8.2 to 8.5 ms, in all three.
+- A frame of wide runes no frame had brought takes 8.6 ms for 10.1 at 1080p and 32.6 for 39.8 at
+  4K, its swap 0.2 of that.
+- One that changed nothing takes 4 to 44 µs, and moved by -1.4 to +2.8 %, within what a row
+  varies by itself.
 
 The first frame of a size, `BenchmarkZoom`: 240x66 cells, two cores, milliseconds, by the
 server's copy and by GL's cells on the CPU's renderer.
@@ -301,6 +305,8 @@ line of 24    15.4         58            14.8      55           105           55
 - 90 letters are 0.6 ms of it, some 6 µs each. The most a frame can ask for is every glyph the
   font has, 6,842 of Hack's four styles, 32 to 48 ms once; a larger cell takes longer each and a
   screen holds fewer.
+- On that desktop, by its GPU, 90 letters are shown at the next refresh at each of the three, the
+  size drawn before or not, 7.8 to 8.2 ms. Every glyph takes 53, 58 and 65 ms, once.
 - A size come back to is the frame alone. v0.42.0's letters took 5.8, 12.2 and 17.8 ms by the
   copy, at 18 the stretching each time, and 20, 57 and 79 by GL, whose mask had every glyph.
 - A window of 80x24 opens and shows its first frame in 47.9 ms by the copy, 48.6 before, and in
