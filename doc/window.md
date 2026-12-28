@@ -130,12 +130,13 @@ It may be called at any rate, so a program may have the color change as the curs
 What a terminal makes of it: set by OSC 12, `ESC ] 12 ; # rrggbb ESC \`, and given back by OSC 112
 where the program sets none, and by `Fini`, `Suspend`, `EmergencyReset` and the guard.
 
-- Known, by running each: xterm 390 takes both, for a block and a bar, and tmux 3.4 passes both
-  to it, a pane's color its own. GNU screen 4.9.1 ignores both and shows no stray text.
+- Known, by running each with a block and a bar: xterm 390, kitty 0.32.2, Alacritty 0.13.2 and
+  VTE 0.76 take both, and tmux 3.4 passes both on, a pane's color its own. GNU screen 4.9.1 and
+  Konsole 23.08 ignore both and show no stray text.
 - 112 gives back the color the terminal's settings have, not one another program set before by 12.
-- A terminal that takes 12 and not 112 keeps the program's last color once it ends. Which do is not
-  known. Konsole takes 12 since September 2024; that it takes 112 was not seen, nor the first
-  release with either.
+- A terminal that takes 12 and not 112 keeps the program's last color once it ends. None was met.
+  Konsole has 12 in its source since September 2024, after the release run here: whether its
+  releases since take 112 is not known, nor what foot, WezTerm, iTerm2 and Windows Terminal do.
 - Of a text console, whose cursor is its own, nothing is asked, nor by a program under `NO_COLOR`.
 
 A second color, a letter's under a block or another, comes beside this one:

@@ -378,6 +378,24 @@ where that one has no server or its server goes: one started later, or started
 again, is read by the next window alone. Closes with the one named tried again as
 focus comes in.
 
+## The cursor's color is not measured on a GPU
+
+- Priority: P2
+- Affected files: `window/gl.go` (`cellSource`), `doc/window.md`
+
+A pixel under a cursor's line looks its mask up once where it tested two bits, and takes the
+line's color from a uniform. It was timed on Mesa's software GL alone. Closes with
+`BenchmarkCursor` on a GPU, of v0.43.0 and of v0.44.0, in `doc/window.md`.
+
+## Which terminals keep a cursor's color is not known
+
+- Priority: P3
+- Affected files: `doc/window.md`, `terminal.go` (`SetCursorColor`)
+
+A terminal that takes OSC 12 and not 112 keeps a program's last color once that ends. Closes with
+a color set and given back in Konsole from 24.12 on, foot, WezTerm, iTerm2 and Windows Terminal,
+and where one keeps it, a program told how to ask for none.
+
 ## `NoRefreshWait` is not measured on a GPU
 
 - Priority: P1

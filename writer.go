@@ -38,12 +38,11 @@ func (t *termImpl) writeLoop() {
 	}
 }
 
-// drain writes what is queued until nothing is, and draws a frame held while a
-// write was out, or sends the cursor's color that waited so, once it no longer waits: that write returned, the pace lets it go
-// and no suspend holds it. One the pace holds has the writer look again at its
-// deadline, which answers move. The write runs without mu, so whoever draws
-// meanwhile finds writeSince set and holds its frame instead of waiting. A write that
-// fails is the last: the terminal is gone, and what was held or queued for it with it.
+// drain writes what is queued until nothing is. Once a write that was out returned, the
+// pace lets it go and no suspend holds it, it draws a frame held meanwhile, or sends the
+// cursor's color; one the pace holds has the writer look again at its deadline, which
+// answers move. The write runs without mu, so whoever draws meanwhile finds writeSince set
+// and holds its frame. A write that fails is the last, and what was held goes with it.
 func (t *termImpl) drain() {
 	t.mu.Lock()
 	for {

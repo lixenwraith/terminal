@@ -1673,9 +1673,11 @@ func TestAGPUDrawsACellAsTheRasterDoes(t *testing.T) {
 				continue
 			}
 			for i, shape := range []terminal.CursorShape{terminal.CursorBlock, terminal.CursorUnderline, terminal.CursorBar, terminal.CursorHollow} {
-				frame[i*cols+cols/2].Fg = frame[i*cols+cols/2].Bg
+				row := frame[i*cols:][:cols]
+				row[cols/2].Fg = row[cols/2].Bg
+				row[0], row[1] = terminal.Cell{Rune: '一', Fg: color.RGB{G: 200}, Attrs: terminal.AttrWide}, terminal.Cell{Attrs: terminal.AttrSpacer}
 				w.Flush(frame, cols, len(frame)/cols)
-				for _, x := range []int{0, 3, cols - 1 - i, cols / 2} { // a pair's left half, another's right, a glyph
+				for _, x := range []int{0, 3, cols - 1 - i, cols / 2} { // a pair, two glyphs, a cell of one color
 					for _, colored := range []bool{false, true} {
 						w.SetCursor(terminal.Cursor{X: x, Y: i, Visible: true, Shape: shape, Color: color.RGB{R: 250, B: 9}, Colored: colored})
 						w.present()

@@ -2460,7 +2460,7 @@ func TestColorsAtAnyRateAreNoFlood(t *testing.T) {
 		term.SetCursorVisible(true)
 		sent(time.Second)
 		last := set(10000)
-		if got := sent(colorWait); strings.Count(got, "]12;") > int(time.Second/colorWait)+1 || !strings.HasSuffix(got, last) {
+		if got := sent(colorWait); strings.Count(got, "]12;") > 63 || !strings.HasSuffix(got, last) {
 			t.Errorf("10000 colors in a second sent %d of them, the last in %q; want it %q", strings.Count(got, "]12;"), got[max(0, len(got)-20):], last)
 		}
 		set(1)

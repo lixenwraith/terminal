@@ -42,7 +42,7 @@ const (
 	CursorHollow
 )
 
-// known is s, or CursorDefault for a number that is none's
+// known is s, or CursorDefault for a number no shape has
 func (s CursorShape) known() CursorShape {
 	if s > CursorHollow {
 		return CursorDefault
@@ -150,11 +150,11 @@ func (s CursorShape) over(ink uint32, fg, bg color.RGB) (color.RGB, color.RGB) {
 	return own, letter
 }
 
-// nearMost is how far apart, as color.RedmeanDistance has it, two colors are too near to
-// tell: some more than black and #404040
+// nearMost is the color.RedmeanDistance under which two colors are too near to tell: that
+// of black and #404040 is the last such of grays
 const nearMost = 9 << 12
 
-// apart is c, but where c is too near ground to tell white, or black on a light ground
+// apart is c, or where that is too near ground to tell white, and black on a light ground
 func apart(c, ground color.RGB) color.RGB {
 	switch {
 	case color.RedmeanDistance(c, ground) >= nearMost:
@@ -344,8 +344,8 @@ func (c *Cursor) colored(rgb color.RGB, on bool) {
 }
 
 // A cursor that blinks is shown and hidden in turn, blinkTime each from its last
-// change but of color on, and rests shown once blinkMost have passed, some 15 seconds, so a
-// screen left alone takes no wakeups
+// change but of color on, and rests shown once blinkMost have passed, some 15
+// seconds, so a screen left alone takes no wakeups
 const (
 	blinkTime = 530 * time.Millisecond
 	blinkMost = 28
