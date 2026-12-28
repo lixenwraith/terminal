@@ -173,22 +173,22 @@ offset  size  field
               background as 0xRRGGBB, the top byte of each its attributes
 ..      8*u   for each of those cells whose underline has a color of its own,
               in the same order, two words: its index and that color as
-              0xRRGGBB; u is what the frame's length leaves
+              0xRRGGBB
 ..      8     0xfffffffe and a color, where the cursor over the frame is a
               line in one that is not its cell's foreground, whether or not
               a record holds it
 ```
 
-No cell's index is as high as 0xf0000000. A drawer passes over a pair of words that starts so
-and that it does not know, but for 0xffffffff: `android.View.Take` puts the slots its frame
-made behind the pairs, where it made any, that word and what `Made` gave.
+Pairs run to the frame's end. No cell's index is as high as 0xf0000000: a drawer passes over a
+pair whose first word is and that it does not know, but for 0xffffffff, where the pairs end, as
+`android.View.Take` puts that word and what `Made` gave behind a frame that made slots.
 
 The attributes are `terminal.Attr`'s own bits, its low byte over the foreground
 and its high one over the background, so the top byte is no alpha: a drawer that
 takes a color as ARGB makes it 0xff. Reverse and dim are in the colors, so their
 bits are clear, as every bit not named here is. Two of those a cell's colors take
 stand here for the cursor, which `Frames` draws over the record of its cell, or
-both of a wide rune's: a line of its own is a bit, a block the two colors swapped:
+both of a wide rune's: a line of its own is a bit, a block the record's two colors:
 
 ```
 over the foreground        over the background
@@ -235,7 +235,7 @@ to 24x48 for Hack's family. A pixel mixes the two colors as they are sent, by it
 ## Lines
 
 An underline, a strikethrough and the cursor's lines are drawn in code, on whole
-pixels, and all but the cursor's bar join from cell to cell. An underline of a color of
+pixels, and all but the cursor's bar and hollow block join from cell to cell. An underline of a color of
 its own (`Raster.FlushExtras`) keeps it whatever reverse and dim make of the cell's, and
 the other lines lie over it in the foreground. In a cell `w` by `h`,
 every division whole, a line is `thick = max(1, (h+8)/16)` rows and lies in the
@@ -253,8 +253,9 @@ every division whole, a line is `thick = max(1, (h+8)/16)` rows and lies in the
   first `max(1, (w+4)/8)` columns; the hollow block is `thick` along each edge of its cell,
   or of its pair
 
-The cursor is in its cell's two colors, a block swapping them, but where they are too near each
-other to tell, white, or black over a light background (`terminal.Cursor.Colors`).
+The cursor is in a color of its own or in its cell's two, a block swapping them, but where they
+are too near each other to tell, white, or black over a light background
+(`terminal.Cursor.Colors`).
 
 `web/page.js` draws them by the same rule, which a test holds to these pixels.
 

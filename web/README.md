@@ -289,10 +289,10 @@ and background as `0xRRGGBB`, the top byte of each the cell's attributes,
 0x40 and 0x80 over the foreground are together the cursor's hollow block. Reverse, dim
 and a block cursor are in the colors, and any other bit is clear. A wide rune is two
 records, the rune in both, and a cursor is over both but as a bar, which is over the
-first. Behind the records, for each whose underline has a
-color of its own and in their order, come two words: the cell's index and the color as
-`0xRRGGBB`; and behind those `0xfffffffe` and the color of the cursor's line, in each frame
-it lies over in one that is not its cell's foreground. Each frame is answered with `drawn`; Go sends the next after it.
+first. Behind the records, for each whose underline has a color of its own and in their
+order, come two words: the cell's index and the color as `0xRRGGBB`; and behind those
+`0xfffffffe` and the color of the cursor's line, in each frame it lies over in one that is
+not its cell's foreground. Each frame is answered with `drawn`; Go sends the next after it.
 
 The glyphs beside a frame, which a program of the page's own script may give too, in the
 frame message's `glyphs`, are little-endian: the cell's width and height, a word each, then

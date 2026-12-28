@@ -1679,7 +1679,7 @@ func TestAGPUDrawsACellAsTheRasterDoes(t *testing.T) {
 				w.Flush(frame, cols, len(frame)/cols)
 				for _, x := range []int{0, 3, cols - 1 - i, cols / 2} { // a pair, two glyphs, a cell of one color
 					for _, colored := range []bool{false, true} {
-						w.SetCursor(terminal.Cursor{X: x, Y: i, Visible: true, Shape: shape, Color: color.RGB{R: 250, B: 9}, Colored: colored})
+						w.SetCursor(terminal.Cursor{X: x, Y: i, Visible: true, Shape: shape, Color: color.RGB{G: 9, B: 250}, Colored: colored})
 						w.present()
 						holds(t, w, frame, cols, len(frame)/cols, page, image.Rectangle{})
 					}

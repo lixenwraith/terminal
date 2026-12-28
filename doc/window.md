@@ -361,6 +361,41 @@ line of 24    15.4         58            14.8      55           105           55
   0.12 at one that was, and 0.03 before, and some 100 KB handed over for 24. The drawer paints
   the view's own pixels, 1.8 times those of 12x24 cells at 16x32.
 
+## The cursor, measured
+
+A frame under a cursor over a screen of letters, `BenchmarkCursor` on Xvfb: v0.43.0, v0.44.0 and a
+second copy of v0.43.0 in turn nine times, on two cores of a VM, the medians, milliseconds.
+
+```
+                       GL's cells                            the server's copy
+                       1920x1080         3840x2160           1920x1080         3840x2160
+                       v0.43.0  v0.44.0  v0.43.0  v0.44.0    v0.43.0  v0.44.0  v0.43.0  v0.44.0
+the cursor alone changed
+a block, moved         21.5     20.8     83.8     87.6       0.084    0.083    0.179    0.184
+a bar, moved           21.6     21.0     84.0     81.9       0.084    0.083    0.172    0.184
+a block, recolored              20.8              85.1                0.083             0.179
+a bar, recolored                20.8              82.5                0.084             0.177
+a cell elsewhere changed
+no cursor              21.2     21.5     85.1     85.5       0.084    0.088    0.182    0.181
+a block                21.4     20.9     83.5     89.7       0.085    0.084    0.200    0.194
+an underline           21.6     21.3     86.5     87.3       0.083    0.086    0.188    0.189
+a bar                  22.4     21.2     87.2     84.4       0.085    0.086    0.193    0.189
+a bar in a color                21.0              84.5                0.085             0.183
+hollow                          21.5              81.6                0.087             0.192
+hollow in a color               21.4              85.3                0.083             0.187
+```
+
+- A cursor in another color is one that moved, by either. The rows v0.43.0 has moved by -5.3 to
+  +7.3 % by GL and by -3.1 to +7.1 by the copy, its second copy's by -5.9 to +4.6 and -8.1 to +3.6.
+- GL draws on the CPU here, every pixel whatever changed. A pixel looks up the mask for the cursor
+  once where it did for an underline and for a bar, at a place set once a frame: 160 million
+  instructions a frame of 1920x1080 for 164, counted by cachegrind on one thread. With that place
+  worked out at each pixel it took 177, and about 1 % more time. A GPU's figures are owed.
+- `BenchmarkPresent`, seven rounds: the rows that change cells moved by -7.2 to +2.1 %, the second
+  copy's by -9.9 to +4.3, their means by -2.3 and -0.7. A frame that changed nothing, of 3,000 a
+  run, moved by +0.1 to +2.1 %, and by -1.2 to +2.4.
+- A page's draw of 1920x1080 by Chromium's software GL takes 36.3 ms, 36.0 before.
+
 ## Measured
 
 `BenchmarkPresent` on a desktop, a GeForce GTX 1060 by NVIDIA's driver 580

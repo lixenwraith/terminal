@@ -383,9 +383,9 @@ focus comes in.
 - Priority: P2
 - Affected files: `window/gl.go` (`cellSource`), `doc/window.md`
 
-A pixel under a cursor's line looks its mask up once where it tested two bits, and takes the
-line's color from a uniform. It was timed on Mesa's software GL alone. Closes with
-`BenchmarkCursor` on a GPU, of v0.43.0 and of v0.44.0, in `doc/window.md`.
+A pixel looks the mask up once for the cursor's line, at a place and in a color set once a frame,
+where v0.43.0 did twice. It was timed on Mesa's software GL alone. Closes with `BenchmarkCursor`
+on a GPU, of v0.43.0 and of v0.44.0, in `doc/window.md`.
 
 ## Which terminals keep a cursor's color is not known
 

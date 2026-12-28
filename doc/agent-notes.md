@@ -33,6 +33,9 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   requires no untagged version, which would be fetched and fail, and names the
   root's `go 1.27.4`: `go 1.27` makes an older installed Go select go1.27.0,
   which the root refuses.
+- Once `modsync.sh` has moved `window/go.mod`, a workspace of another repository that uses
+  `window/` needs the `replace` too, or its next build asks the proxy for the untagged root:
+  `GOPROXY=off` on each such command makes that an error.
 - `go get` or `go mod tidy` in `termbench/` under a `replace` of the untagged
   root drops the root's lines from `go.sum`: put its two lines back where they
   sorted, from the hash above.
