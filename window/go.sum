@@ -2,7 +2,7 @@ github.com/ebitengine/purego v0.11.3 h1:OB+JLpdm7ioymhyA+6s5kbb/uOuYycAgL8NNTFc5
 github.com/ebitengine/purego v0.11.3/go.mod h1:DCHPP08djqhNSoTfImcnHYQRZmd0qhakvrozqaEYhGQ=
 github.com/lixenwraith/color v0.3.0 h1:i5PwavfyiU+2Kg8KkML/nK/N1T8pZQXWqqfYqrBWx/k=
 github.com/lixenwraith/color v0.3.0/go.mod h1:L/I3Vxp6pqslAIzWyZGgKCm2lyStHCA4vKaUoMUm7bU=
-github.com/lixenwraith/terminal v0.44.0 h1:3PIHtiDZM2oaHdxL1eIwg6m4rD1881dTY6ZfEw2Zsyc=
+github.com/lixenwraith/terminal v0.44.0 h1:44AQpk9wN7KaJ+CNxeJQzDFkQFxEMxcyGS51iT9035o=
 github.com/lixenwraith/terminal v0.44.0/go.mod h1:8aoQO+5quZpobyIXv0/at8QGUYK3wIKpg1gPmpC8GOE=
 golang.org/x/sys v0.51.0 h1:GiQbI5SIsPK6ijvHbEJTccHfVpu1NeUOzk2I0ojkU/s=
 golang.org/x/sys v0.51.0/go.mod h1:hNLxWAXmnKAxqDtdwIYC4bM9oQPEecfsnNMuSxOs3og=
