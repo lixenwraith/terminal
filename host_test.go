@@ -2,6 +2,7 @@ package terminal
 
 import (
 	"fmt"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"testing"
@@ -60,6 +61,35 @@ func TestTheCursorCallsReachTheHostAsTheWholeCursor(t *testing.T) {
 	}
 	if !slices.Equal(h.cursors, want) {
 		t.Fatalf("the host was handed %+v, want %+v", h.cursors, want)
+	}
+}
+
+// A cursor is in its cell's own two colors where they can be told apart, as either half of
+// a pair is where the first can, and in white or black where not: over any cell it differs
+// from the ground, and a block's letter from the block
+func TestACursorCanBeToldFromItsCell(t *testing.T) {
+	rng := rand.New(rand.NewPCG(1, 2))
+	near := func(a, b color.RGB) bool { return color.RedmeanDistance(a, b) < nearMost }
+	random := func() color.RGB { return unpack(rng.Uint32()) }
+	for range 100000 {
+		bg := random()
+		fg := color.RGB{R: bg.R + uint8(rng.IntN(60)), G: bg.G - uint8(rng.IntN(60)), B: bg.B}
+		if rng.IntN(2) == 0 {
+			fg = random()
+		}
+		cell, spacer := Cell{Fg: fg, Bg: bg}, Cell{Fg: random(), Bg: random()}
+		for shape := range CursorBar + 1 {
+			c := Cursor{Shape: shape}
+			ink, letter := c.Colors(cell, cell)
+			block := shape.steady() == CursorBlock
+			if near(ink, bg) || block && near(letter, ink) || !block && letter != fg || block && letter != bg {
+				t.Fatalf("shape %d over %v on %v is in %v, its letter in %v", shape, fg, bg, ink, letter)
+			}
+			other, _ := c.Colors(cell, spacer)
+			if !near(fg, bg) && (ink != fg || other != spacer.Fg) || near(fg, bg) && other != ink {
+				t.Fatalf("shape %d over %v on %v is in %v, and in %v over the other half, %v", shape, fg, bg, ink, other, spacer.Fg)
+			}
+		}
 	}
 }
 

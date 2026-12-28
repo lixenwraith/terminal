@@ -444,18 +444,6 @@ Windows.
 an `android.View` with `Config.Raster` draws every underline in the text's color. Closes
 with the encoder handed them.
 
-## A host's cursor is in its cell's own colors
-
-- Priority: P3
-- Affected files: `frames.go` (`overlay`), `glyph/raster.go` (`drawCursor`)
-
-A host draws the cursor's lines in the cell's foreground and its block as the two
-colors swapped, so over a blank whose foreground a program left zero a bar is
-black, and over a cell of one color none of the three shows. A terminal has a
-color of its own for it. Closes with the cursor in white or black where the cell's
-two colors are too near each other to tell, by one rule for the raster and the
-records.
-
 ## liblxt's calls are not all safe from any thread
 
 - Priority: P2

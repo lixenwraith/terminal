@@ -631,6 +631,7 @@ type drawer struct {
 	planes     [texMask][]byte  // the frame held, a cell four bytes in each; nil at texUnder for no color yet
 	cols, rows int              // its size
 	whole      bool             // the planes' textures are not of that size
+	ink        [3]float32       // the color of the cursor's line, below 0 for its cell's foreground
 	limit      int32            // the pixels a side a texture holds
 	at         [uniforms]int32  // where the shader's uniforms are
 }
@@ -653,12 +654,16 @@ const (
 	uGrid = iota
 	uCell
 	uSheet
+	uInk
 	uniforms
 )
 
+// cursorInk is where a cell's index would be behind a frame's records: the cursor's color follows
+const cursorInk = 0xfffffffe
+
 var (
 	samplerNames = [textures]string{"fore\x00", "back\x00", "slots\x00", "under\x00", "mask\x00"}
-	uniformNames = [uniforms]string{"grid\x00", "cell\x00", "sheet\x00"}
+	uniformNames = [uniforms]string{"grid\x00", "cell\x00", "sheet\x00", "ink\x00"}
 )
 
 // A pixel is the window's, counted from the frame's corner, and no glyph is scaled. Every
@@ -672,7 +677,7 @@ precision highp sampler2D;
 varying vec2 uv;
 uniform sampler2D fore, back, slots, under, mask;
 uniform vec2 grid, cell;
-uniform vec3 sheet;
+uniform vec3 sheet, ink;
 
 // How much of pixel at of a cell a slot covers, in 64ths: a texel is the nearest share of 255
 float level(float slot, vec2 at) {
@@ -691,17 +696,19 @@ void main() {
 	vec4 f = floor(texture2D(fore, its) * 255.0 + 0.5), b = floor(texture2D(back, its) * 255.0 + 0.5);
 	vec4 s = floor(texture2D(slots, its) * 255.0 + 0.5);
 	float slot = dot(s.rgb, vec3(1.0, 256.0, 65536.0)) - 1.0;
-	float m = 0.0, line = 0.0;
+	float m = 0.0;
 	if (slot >= 0.0) m = level(slot, at);
 	vec3 rgb = floor(((64.0 - m) * b.bgr + m * f.bgr + 32.5) / 64.0);
 	if (flag(f.a, 8.0) > 0.0 && level(mod(floor(b.a / 8.0), 4.0), at) > 0.0) {
 		if (s.a > 0.0) rgb = floor(texture2D(under, its).bgr * 255.0 + 0.5);
 		else rgb = f.bgr;
 	}
-	if (flag(b.a, 4.0) > 0.0) line += level(4.0, at);
-	if (flag(f.a, 64.0) > 0.0) line += level(5.0, at);
-	if (flag(f.a, 128.0) > 0.0) line += level(6.0, at);
-	if (line > 0.0) rgb = f.bgr;
+	if (flag(b.a, 4.0) > 0.0 && level(4.0, at) > 0.0) rgb = f.bgr;
+	float over = floor(f.a / 64.0); // the cursor's line, 0 for none
+	if (over > 0.0 && level(4.0 + over, at) > 0.0) {
+		if (ink.r < 0.0) rgb = f.bgr;
+		else rgb = ink;
+	}
 	gl_FragColor = vec4(rgb / 255.0, 1.0);
 }` + "\x00"
 
@@ -856,6 +863,12 @@ func (d *drawer) take(frame []byte) bool {
 			under = under[8:]
 		}
 	}
+	d.ink = [3]float32{-1}
+	for ; len(under) >= 8; under = under[8:] { // the colors that are no cell's, one unknown passed over
+		if le.Uint32(under) == cursorInk {
+			d.ink = [3]float32{float32(under[6]), float32(under[5]), float32(under[4])}
+		}
+	}
 	if d.whole {
 		first, last = 0, rows
 	}
@@ -902,6 +915,7 @@ func (d *drawer) paint(w *Window) bool {
 		x, y := (w.winW-fw)/2, (w.winH-fh)/2
 		glViewport(int32(x), int32(w.winH-y-fh), int32(fw), int32(fh))
 		glUniform2f(d.at[uGrid], float32(d.cols), float32(d.rows))
+		glUniform3f(d.at[uInk], d.ink[0], d.ink[1], d.ink[2])
 		glDrawArrays(glTriangleStrip, 0, 4)
 	}
 	return d.swap(w)

@@ -44,7 +44,7 @@
        colors, glyph slot, lines and underline's own color, and mixes the colors by their
        masks, rasterized at the cell's device size: pixel for pixel at any zoom. A frame is
        the cells changed since the last (terminal.RuneFrame): index, rune, foreground and
-       background, each color under a byte of the attributes, then the underlines' own. */
+       background, each color under a byte of the attributes, then the lines' own. */
     const VERTEX = `
 attribute vec2 a_pos;
 uniform vec4 u_quad;
@@ -67,6 +67,7 @@ uniform sampler2D u_mask;
 uniform vec2 u_grid;
 uniform vec4 u_src;
 uniform vec2 u_slots;
+uniform vec4 u_ink;
 varying vec2 v_uv;
 float mask(float slot, vec2 at) {
     return texture2D(u_mask, (vec2(mod(slot, u_slots.x), floor(slot / u_slots.x)) + at) / u_slots).a;
@@ -91,11 +92,10 @@ void main() {
         if (lines >= 64.0) under = texture2D(u_under, cuv).rgb;
         rgb = mix(rgb, under, mask(mod(lines, 8.0), fract(pos)));
     }
-    m = 0.0;
-    if (mod(lines, 64.0) >= 32.0) m = mask(7.0, fract(pos));
-    if (mod(lines, 32.0) >= 16.0) m = max(m, mask(6.0, fract(pos)));
-    if (mod(lines, 16.0) >= 8.0) m = max(m, mask(5.0, fract(pos)));
-    gl_FragColor = vec4(mix(rgb, fg.rgb, m), 1.0);
+    if (mod(lines, 16.0) >= 8.0) rgb = mix(rgb, fg.rgb, mask(5.0, fract(pos)));
+    float over = mod(floor(lines / 16.0), 4.0);
+    if (over > 0.0) rgb = mix(rgb, mix(fg.rgb, u_ink.rgb, u_ink.a), mask(5.0 + over, fract(pos)));
+    gl_FragColor = vec4(rgb, 1.0);
 }`;
 
     /* The glyphs are the page's: a rune takes the next slot in the first frame that
@@ -110,6 +110,8 @@ void main() {
     const LINES = 7, STRUCK = 8, OWN = 64;
     // A record's attributes, as Go's Attr has them, and the cursor over its cell
     const BOLD = 1, ITALIC = 4, UNDERLINE = 8, CURSOR = 6, STRIKETHROUGH = 0x400, SHAPE = 11, WIDE = 0x2000, SPACER = 0x4000;
+    // Where a cell's index would be behind a frame's records: the cursor's color follows
+    const INK = 0xfffffffe;
     // A glyph's key is its code point, or from CLUSTERS on a cluster's number, and STYLE
     // times what it is drawn in: 1 bold, 2 italic, and of a pair's two cells 4 the left
     // and 8 the right
@@ -307,8 +309,8 @@ void main() {
     }
 
     // applyFrame takes a frame into a drawer's cell arrays: the cells changed since the
-    // one held, or all after a resize, and their underlines' own colors, which come behind
-    // them in the same order; it returns the changed indices
+    // one held, or all after a resize, their underlines' own colors, which come behind them in
+    // the same order, and that of the cursor's line; it returns the changed indices
     function applyFrame(d, data) {
         const w = new Uint32Array(data.buffer, data.byteOffset, data.byteLength >> 2);
         const cols = w[0], rows = w[1], n = w[2];
@@ -322,7 +324,8 @@ void main() {
             d.resized();
         }
         const fg = d.fg, bg = d.bg, changed = new Uint32Array(n);
-        for (let i = 0, at = 3, own = 3 + 4 * n; i < n; i++, at += 4) {
+        let own = 3 + 4 * n;
+        for (let i = 0, at = 3; i < n; i++, at += 4) {
             const idx = w[at], o = idx * 4, f = w[at + 2], b = w[at + 3], attrs = f >>> 24 | b >>> 24 << 8;
             const slot = slotOf(w[at + 1], attrs) + 1;
             d.lines[idx] = (attrs & UNDERLINE ? 1 + (attrs >> SHAPE & 3) : 0) | (attrs & STRIKETHROUGH ? STRUCK : 0) |
@@ -336,6 +339,11 @@ void main() {
             fg[o] = f >>> 16 & 255; fg[o + 1] = f >>> 8 & 255; fg[o + 2] = f & 255; fg[o + 3] = slot & 255;
             bg[o] = b >>> 16 & 255; bg[o + 1] = b >>> 8 & 255; bg[o + 2] = b & 255; bg[o + 3] = slot >>> 8 & 255;
             changed[i] = idx;
+        }
+        d.ink = null;
+        for (; own + 1 < w.length; own += 2) {   // the colors that are no cell's, one unknown passed over
+            const c = w[own + 1];
+            if (w[own] === INK) d.ink = [c >>> 16 & 255, c >>> 8 & 255, c & 255];
         }
         return changed;
     }
@@ -382,6 +390,7 @@ void main() {
         this.fg = null; this.bg = null; // its cells: RGB and a byte of the slot each
         this.lines = null;              // and the lines over them
         this.under = null;              // an underline's own color, null while none has one
+        this.ink = null;                // that of the cursor's line, null for its cell's
         this.dirty = false;
         this.lost = false;
         canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); this.lost = true; });
@@ -419,7 +428,7 @@ void main() {
         gl.enableVertexAttribArray(pos);
         gl.vertexAttribPointer(pos, 2, gl.FLOAT, false, 0, 0);
         this.u = {};
-        for (const name of ['u_quad', 'u_grid', 'u_src', 'u_slots', 'u_fg', 'u_bg', 'u_mask', 'u_lines', 'u_under']) {
+        for (const name of ['u_quad', 'u_grid', 'u_src', 'u_slots', 'u_fg', 'u_bg', 'u_mask', 'u_lines', 'u_under', 'u_ink']) {
             this.u[name] = gl.getUniformLocation(program, name);
         }
         this.tex = {};
@@ -487,6 +496,8 @@ void main() {
                 gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, this.cols, this.rows, 0, gl.RGBA, gl.UNSIGNED_BYTE, this.under);
             }
             gl.uniform2f(this.u.u_grid, this.cols, this.rows);
+            const ink = this.ink || [0, 0, 0];
+            gl.uniform4f(this.u.u_ink, ink[0] / 255, ink[1] / 255, ink[2] / 255, this.ink ? 1 : 0);
             this.dirty = false;
         }
         const [fw, fh] = this.frame(), [ox, oy] = this.origin();
@@ -510,7 +521,7 @@ void main() {
         if (!this.ctx) throw new Error('Canvas 2D is unavailable');
         this.cw = 0; this.ch = 0;
         this.cols = 0; this.rows = 0;
-        this.fg = null; this.bg = null; this.lines = null; this.under = null;
+        this.fg = null; this.bg = null; this.lines = null; this.under = null; this.ink = null;
         this.masked = false;
         this.lost = false;
         this.picture = document.createElement('canvas');
@@ -558,7 +569,9 @@ void main() {
         const slot = fg[o + 3] + bg[o + 3] * 256 - 1;
         if (slot >= 0) this.tint(slot, fg, o, x, y);
         if (lines & STRUCK - 1) this.tint(lines & STRUCK - 1, lines & OWN ? this.under : fg, o, x, y);
-        for (let i = 0; i < 3; i++) if (lines & STRUCK << i) this.tint(5 + i, fg, o, x, y);
+        if (lines & STRUCK) this.tint(5, fg, o, x, y);
+        const over = lines >> 4 & 3;   // the cursor's line
+        if (over) this.tint(5 + over, this.ink || fg, this.ink ? 0 : o, x, y);
     };
 
     // tint paints a slot of the mask at x, y in the color of the cell at o

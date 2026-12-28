@@ -660,6 +660,46 @@ func TestACellFramePaintedFromTheTextureIsTheRastersPixels(t *testing.T) {
 	}
 }
 
+// TestACursorInRecordsIsTheRasters: whatever cells and cursors come and go, cells of one color
+// and wide runes among them, the records of a texture's frames painted are the picture of a
+// raster that drew the frames before, and of one that drew none
+func TestACursorInRecordsIsTheRasters(t *testing.T) {
+	const cols, rows = 7, 2
+	f := family(t)
+	rng := rand.New(rand.NewPCG(5, 6))
+	colors := []color.RGB{{}, {R: 9, G: 9, B: 9}, {R: 0xc0, G: 0xc0, B: 0xc0}, {R: 0xff, G: 0xff, B: 0xf0}, {R: 200}, {B: 90}}
+	tex := NewTexture(f.Strike(18))
+	d, frames, live := newDrawer(t, tex), terminal.NewFrames(tex.Frame), NewRaster(f.Strike(18))
+	cells := make([]terminal.Cell, cols*rows)
+	for step := range 4000 {
+		for range rng.IntN(4) {
+			i, c := rng.IntN(len(cells)-1), terminal.Cell{Rune: 'x', Fg: colors[rng.IntN(6)], Bg: colors[rng.IntN(6)], Attrs: terminal.Attr(rng.Uint32()) & terminal.AttrStyle}
+			if cells[i] = c; rng.IntN(3) == 0 {
+				cells[i].Rune, cells[i].Attrs = '一', c.Attrs|terminal.AttrWide
+				cells[i+1] = terminal.Cell{Fg: colors[rng.IntN(6)], Bg: c.Bg, Attrs: terminal.AttrSpacer}
+			}
+		}
+		cursor := terminal.Cursor{X: rng.IntN(cols), Y: rng.IntN(rows), Visible: rng.IntN(5) > 0, Shape: terminal.CursorShape(rng.IntN(7))}
+		if rng.IntN(3) == 0 {
+			cursor = live.cursor
+		}
+		live.SetCursor(cursor)
+		frames.SetCursor(cursor)
+		live.Flush(cells, cols, rows)
+		frames.Flush(cells, cols, rows)
+		if frame := frames.Take(); frame != nil {
+			d.take(tex.Made(), frame)
+		}
+		anew := NewRaster(f.Strike(18))
+		anew.SetCursor(cursor)
+		anew.Flush(cells, cols, rows)
+		if !bytes.Equal(live.Pix(), anew.Pix()) || !bytes.Equal(d.pixels(), anew.Pix()) {
+			t.Fatalf("step %d: under %+v the raster's picture is a new one's %v, the records' %v", step, cursor,
+				bytes.Equal(live.Pix(), anew.Pix()), bytes.Equal(d.pixels(), anew.Pix()))
+		}
+	}
+}
+
 // TestAFrameNamesASlotForEachGlyphItBrings: a texture's frame is byte for byte a
 // terminal.CellFrame whose ids are the slots a drawer that knows no other counts: one for each
 // glyph with ink as the frames first name it, in the cells' order, behind the fixed ones; Made
@@ -1232,9 +1272,11 @@ type drawer struct {
 	mask       []byte // a slot below the last
 	handed     []bool
 	cols, rows int
-	cells      [][3]uint32 // a cell's slot, foreground and background
-	under      map[int]uint32
+	cells      [][3]uint32    // a cell's slot, foreground and background
+	under      map[int]uint32 // its underline's color, and at cursorInk that of the cursor's line
 }
+
+const cursorInk = 0xfffffffe
 
 func word(b []byte, i int) uint32 { return binary.LittleEndian.Uint32(b[4*i:]) }
 
@@ -1284,6 +1326,7 @@ func (d *drawer) take(made, frame []byte) (changed []int) {
 		d.cells[i], changed = c, append(changed, i)
 		delete(d.under, i)
 	}
+	delete(d.under, cursorInk)
 	for at := 3 + 4*n; at < len(frame)/4; at += 2 {
 		d.under[int(word(frame, at))] = word(frame, at+1)
 	}
@@ -1321,10 +1364,15 @@ func (d *drawer) pixels() []byte {
 			}
 			over(int(attrs&terminal.AttrUnderlineShape>>11), line)
 		}
-		for bit, slot := range map[terminal.Attr]int{terminal.AttrStrikethrough: 4, 0x40: 5, 0x80: 6} { // the cursor's
-			if attrs&bit != 0 {
-				over(slot, fg)
+		if attrs&terminal.AttrStrikethrough != 0 {
+			over(4, fg)
+		}
+		if line := int(attrs >> 6 & 3); line != 0 { // the cursor's
+			ink, ok := d.under[cursorInk]
+			if !ok {
+				ink = fg
 			}
+			over(4+line, ink)
 		}
 	}
 	return pix

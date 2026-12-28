@@ -33,8 +33,11 @@ type Raster struct {
 }
 
 // overlay is the cursor as a picture has it: over the cells from the first up to
-// the second, none where they are one, as a kind of line or a block
-type overlay struct{ from, to, kind int }
+// the second, none where they are one, as a kind of line or a block, in the first's ink
+type overlay struct {
+	from, to, kind int
+	ink            color.RGB
+}
 
 // mark adds the cells, by cells further on, to those of n that m marks
 func (o overlay) mark(m []uint64, by, n int) {
@@ -234,13 +237,14 @@ func (r *Raster) overlay(cells []terminal.Cell) overlay {
 	if from == to {
 		return overlay{}
 	}
+	ink, _ := r.cursor.Colors(cells[from], cells[from])
 	switch r.cursor.Shape {
 	case terminal.CursorUnderline, terminal.CursorUnderlineBlink:
-		return overlay{from, to, lineCursor}
+		return overlay{from, to, lineCursor, ink}
 	case terminal.CursorBar, terminal.CursorBarBlink:
-		return overlay{from, to, lineBar}
+		return overlay{from, to, lineBar, ink}
 	}
-	return overlay{from, to, cursorBlock}
+	return overlay{from, to, cursorBlock, ink}
 }
 
 // drawCursor draws the cursor over its cells, which a row drawn may have drawn
@@ -248,16 +252,16 @@ func (r *Raster) overlay(cells []terminal.Cell) overlay {
 func (r *Raster) drawCursor(cells []terminal.Cell) {
 	for i := r.over.from; i < r.over.to; i++ {
 		x, y := i%r.cols, i/r.cols
-		fg, bg := terminal.CellColors(cells[i])
+		ink, letter := r.cursor.Colors(cells[r.over.from], cells[i])
 		if r.over.kind == cursorBlock {
-			r.paint(cells[y*r.cols:(y+1)*r.cols], x, y, bg, fg)
+			r.paint(cells[y*r.cols:(y+1)*r.cols], x, y, letter, ink)
 			continue
 		}
 		if r.bgra {
-			fg.R, fg.B = fg.B, fg.R
+			ink.R, ink.B = ink.B, ink.R
 		}
 		stride := r.cols * r.atlas.Width * 4
-		r.line(r.pix[y*r.atlas.Height*stride+x*r.atlas.Width*4:], stride, r.over.kind, pixel(fg))
+		r.line(r.pix[y*r.atlas.Height*stride+x*r.atlas.Width*4:], stride, r.over.kind, pixel(ink))
 	}
 }
 

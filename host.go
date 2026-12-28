@@ -57,7 +57,7 @@ func (s CursorShape) steady() CursorShape { return max(s+s&1, CursorBlock) }
 // Cursor is a Terminal's cursor as a host draws it while Visible, over the cell at
 // X, Y: CursorBlock is the cell in reverse video, as a terminal draws its block,
 // CursorUnderline a line at its foot and CursorBar one down its left edge, both in
-// its foreground. It lies beside a frame's cells: to those a frame changes a host
+// its foreground, but as Colors has it. It lies beside a frame's cells: to those a frame changes a host
 // adds the cells it drew the cursor over and those it is over now.
 type Cursor struct {
 	X, Y    int
@@ -83,6 +83,57 @@ func (c Cursor) Over(cells []Cell, width, height int) (from, to int) {
 		to = from + 1
 	}
 	return at + from, at + to
+}
+
+// Colors is what the cursor is drawn in over cell, first being the first of those Over
+// gives: its line, or its block's ground and the letter there. They are the cell's own two,
+// but where first has them too near each other to tell: there the cursor is white, or black
+// over a light ground.
+func (c Cursor) Colors(first, cell Cell) (ink, letter color.RGB) {
+	fg, bg := CellColors(cell)
+	return c.Shape.over(c.ink(first), fg, bg)
+}
+
+// ownColor marks a color as one that is there, black among them
+const ownColor = 1 << 24
+
+// ink is the one color the cursor has over all its cells, the first of them first: RGB under
+// ownColor, and 0 where it is in each one's foreground
+func (c Cursor) ink(first Cell) uint32 {
+	fg, bg := CellColors(first)
+	if ink := apart(fg, bg); ink != fg {
+		return ownColor | rgb(ink)
+	}
+	return 0
+}
+
+// over is a cursor of ink as s over a cell of fg on bg: its color, and the letter's there
+func (s CursorShape) over(ink uint32, fg, bg color.RGB) (color.RGB, color.RGB) {
+	own, letter := fg, fg
+	if ink != 0 {
+		own = unpack(ink)
+	}
+	if s.steady() == CursorBlock {
+		if letter = bg; ink != 0 {
+			letter = apart(bg, own)
+		}
+	}
+	return own, letter
+}
+
+// nearMost is how far apart, as color.RedmeanDistance has it, two colors are too near to
+// tell: some more than black and #404040
+const nearMost = 9 << 12
+
+// apart is c, but where c is too near ground to tell white, or black on a light ground
+func apart(c, ground color.RGB) color.RGB {
+	switch {
+	case color.RedmeanDistance(c, ground) >= nearMost:
+		return c
+	case color.Luma(ground) < 128:
+		return color.RGB{R: 0xff, G: 0xff, B: 0xff}
+	}
+	return color.RGB{}
 }
 
 // hostTerm is a Host as a Terminal: Size, ColorMode, Blocked, Flush, Sync and

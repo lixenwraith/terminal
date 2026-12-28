@@ -1646,8 +1646,8 @@ func (s *taker) release()       {}
 
 // TestAGPUDrawsACellAsTheRasterDoes: the probe's cells, every glyph of each face and of
 // those read at run time under each color rule and line, a pair among them, and the
-// cursor in each shape over a pair and a glyph, are the raster's pixels at cells from the
-// smallest to twice the font's own, and at one of an odd height
+// cursor in each shape over a pair, a glyph and one its own ground's color, are the raster's
+// pixels at cells from the smallest to twice the font's own, and at one of an odd height
 func TestAGPUDrawsACellAsTheRasterDoes(t *testing.T) {
 	screen(t)
 	runtime.LockOSThread()
@@ -1672,7 +1672,9 @@ func TestAGPUDrawsACellAsTheRasterDoes(t *testing.T) {
 				continue
 			}
 			for i, shape := range []terminal.CursorShape{terminal.CursorBlock, terminal.CursorUnderline, terminal.CursorBar} {
-				for _, x := range []int{0, 3, cols - 1 - i} { // a pair's left half, another's right, a glyph
+				frame[i*cols+cols/2].Fg = frame[i*cols+cols/2].Bg
+				w.Flush(frame, cols, len(frame)/cols)
+				for _, x := range []int{0, 3, cols - 1 - i, cols / 2} { // a pair's left half, another's right, a glyph
 					w.SetCursor(terminal.Cursor{X: x, Y: i, Visible: true, Shape: shape})
 					w.present()
 					holds(t, w, frame, cols, len(frame)/cols, page, image.Rectangle{})

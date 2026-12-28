@@ -298,9 +298,11 @@ type phone struct {
 	mask       []byte
 	handed     []bool
 	cols, rows int
-	cells      [][3]uint32 // a cell's slot, foreground and background
-	under      map[int]uint32
+	cells      [][3]uint32    // a cell's slot, foreground and background
+	under      map[int]uint32 // its underline's color, and at cursorInk that of the cursor's line
 }
+
+const cursorInk = 0xfffffffe
 
 func word(b []byte, i int) uint32 { return binary.LittleEndian.Uint32(b[4*i:]) }
 
@@ -350,6 +352,10 @@ func (p *phone) take(frame []byte) (changed, slots int) {
 			delete(p.under, i)
 		}
 	}
+	delete(p.under, cursorInk)
+	if ink, ok := own[cursorInk]; ok {
+		p.under[cursorInk] = ink
+	}
 	return n, slots
 }
 
@@ -382,10 +388,15 @@ func (p *phone) pixels() []byte {
 			}
 			over(int(bg>>27&3), line)
 		}
-		for bit, slot := range map[uint32]int{bg >> 24 & 0x04: 4, fg >> 24 & 0x40: 5, fg >> 24 & 0x80: 6} {
-			if bit != 0 {
-				over(slot, fg)
+		if bg>>24&0x04 != 0 {
+			over(4, fg)
+		}
+		if line := int(fg >> 30); line != 0 { // the cursor's
+			ink, ok := p.under[cursorInk]
+			if !ok {
+				ink = fg
 			}
+			over(4+line, ink)
 		}
 	}
 	return pix
@@ -423,6 +434,9 @@ type player struct {
 func (p *player) change(i int) {
 	c := terminal.Cell{Rune: 'a' + p.rng.Int32N(26), Fg: color.RGB{R: uint8(p.rng.Uint32()), G: 180}, Bg: color.RGB{B: uint8(p.rng.Uint32())},
 		Attrs: terminal.Attr(p.rng.Uint32()&p.rng.Uint32()) & terminal.AttrStyle}
+	if p.rng.IntN(4) == 0 { // of one color, where a cursor is in another
+		c.Fg = c.Bg
+	}
 	switch kind := p.rng.IntN(5); {
 	case kind == 0:
 		c.Rune = []rune{uninked, 'ꙮ', uninked + 1 + p.rng.Int32N(60000)}[p.rng.IntN(3)]

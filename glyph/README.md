@@ -173,10 +173,14 @@ offset  size  field
 ..      8*u   for each of those cells whose underline has a color of its own,
               in the same order, two words: its index and that color as
               0xRRGGBB; u is what the frame's length leaves
+..      8     0xfffffffe and a color, where the cursor over the frame is a
+              line in one that is not its cell's foreground, whether or not
+              a record holds it
 ```
 
-`android.View.Take` puts the slots its frame made behind that, where it made any: the
-word 0xffffffff, which is no cell's index, and what `Made` gave.
+No cell's index is as high as 0xf0000000. A drawer passes over a pair of words that starts so
+and that it does not know, but for 0xffffffff: `android.View.Take` puts the slots its frame
+made behind the pairs, where it made any, that word and what `Made` gave.
 
 The attributes are `terminal.Attr`'s own bits, its low byte over the foreground
 and its high one over the background, so the top byte is no alpha: a drawer that
@@ -198,8 +202,8 @@ over the foreground        over the background
 
 A drawer paints the background, then the slot in the foreground, which is the
 glyph in its face already, then the lines over it: the slot of the underline's
-shape, 0 to 3, in its own color where the frame gives it one, then in the foreground
-slot 4 and the cursor's, 5 and 6. A wide rune is two records, a
+shape, 0 to 3, in its own color where the frame gives it one, then slot 4 in the foreground,
+then the cursor's, 5 or 6, in the color the frame gives that or in the foreground. A wide rune is two records, a
 change to either half sending both, each with a slot of its own half, painted as any
 other: `Texture.Frame` clears the two bits, 0x20 and 0x40 over the background, by which
 `terminal.CellFrame` marks the halves. A blink is drawn steady here, its bit there for a
@@ -242,6 +246,9 @@ every division whole, a line is `thick = max(1, (h+8)/16)` rows and lies in the
 - a strikethrough: from row `(h*11/10 - thick)/2`
 - the cursor's: an underline of the last `max(1, (h+4)/8)` rows, and a bar of the
   first `max(1, (w+4)/8)` columns
+
+The cursor is in its cell's two colors, a block swapping them, but where they are too near each
+other to tell, white, or black over a light background (`terminal.Cursor.Colors`).
 
 `web/page.js` draws them by the same rule, which a test holds to these pixels.
 
