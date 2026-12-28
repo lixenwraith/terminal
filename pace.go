@@ -163,7 +163,7 @@ func (t *termImpl) paceAnswer() {
 	now := time.Now()
 	t.pace.answer(now)
 	t.answerLocked()
-	if t.holding && !t.pace.holds(now) {
+	if (t.holding || t.colorHeld) && !t.pace.holds(now) {
 		select {
 		case t.wake <- struct{}{}:
 		default:
@@ -171,10 +171,10 @@ func (t *termImpl) paceAnswer() {
 	}
 }
 
-// paceWakeLocked has the writer look again at the pace's deadline, a frame being
-// held for answers that may not come. Caller MUST hold mu.
+// paceWakeLocked has the writer look again at the pace's deadline, a frame or the
+// cursor's color being held for answers that may not come. Caller MUST hold mu.
 func (t *termImpl) paceWakeLocked() {
-	wait := time.Until(t.pace.deadline())
+	wait := time.Until(t.pace.deadline()) + 1 // past it, where nothing is held
 	if t.paceTimer == nil {
 		t.paceTimer = time.AfterFunc(wait, func() {
 			select {

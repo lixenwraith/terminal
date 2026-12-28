@@ -17,6 +17,11 @@ var (
 	csiCursorShow = []byte("\x1b[?25h")
 	csiCursorPos  = []byte("\x1b[") // followed by row;colH
 
+	// The cursor's color (OSC 12), up to the digits that ST ends, and the terminal's own
+	// again (OSC 112)
+	oscCursorColor = []byte("\x1b]12;#")
+	oscCursorOwn   = []byte("\x1b]112\x1b\\")
+
 	// A title (OSC 0, the window's and its icon's) and a copy (OSC 52), up to the
 	// text that ends in ST, and the terminal's own stack of titles (XTWINOPS)
 	oscTitle     = []byte("\x1b]0;")
@@ -131,6 +136,18 @@ func appendCursorPos(b []byte, x, y int) []byte {
 // terminal's own
 func appendCursorShape(b []byte, shape CursorShape) []byte {
 	return append(append(b, csi...), '0'+byte(shape), ' ', 'q')
+}
+
+// appendCursorColor appends the cursor's color as Cursor.color has it, 0 the terminal's own
+func appendCursorColor(b []byte, ink uint32) []byte {
+	if ink == 0 {
+		return append(b, oscCursorOwn...)
+	}
+	b = append(b, oscCursorColor...)
+	for shift := 20; shift >= 0; shift -= 4 {
+		b = append(b, "0123456789abcdef"[ink>>shift&0xf])
+	}
+	return append(b, st...)
 }
 
 // appendTitle appends title, which holds text alone, as the terminal's

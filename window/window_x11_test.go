@@ -1646,8 +1646,9 @@ func (s *taker) release()       {}
 
 // TestAGPUDrawsACellAsTheRasterDoes: the probe's cells, every glyph of each face and of
 // those read at run time under each color rule and line, a pair among them, and the
-// cursor in each shape over a pair, a glyph and one its own ground's color, are the raster's
-// pixels at cells from the smallest to twice the font's own, and at one of an odd height
+// cursor in each shape over a pair, a glyph and one its own ground's color, in a color and in
+// none, are the raster's pixels at cells from the smallest to twice the font's own, and at one
+// of an odd height
 func TestAGPUDrawsACellAsTheRasterDoes(t *testing.T) {
 	screen(t)
 	runtime.LockOSThread()
@@ -1675,9 +1676,11 @@ func TestAGPUDrawsACellAsTheRasterDoes(t *testing.T) {
 				frame[i*cols+cols/2].Fg = frame[i*cols+cols/2].Bg
 				w.Flush(frame, cols, len(frame)/cols)
 				for _, x := range []int{0, 3, cols - 1 - i, cols / 2} { // a pair's left half, another's right, a glyph
-					w.SetCursor(terminal.Cursor{X: x, Y: i, Visible: true, Shape: shape})
-					w.present()
-					holds(t, w, frame, cols, len(frame)/cols, page, image.Rectangle{})
+					for _, colored := range []bool{false, true} {
+						w.SetCursor(terminal.Cursor{X: x, Y: i, Visible: true, Shape: shape, Color: color.RGB{R: 250, B: 9}, Colored: colored})
+						w.present()
+						holds(t, w, frame, cols, len(frame)/cols, page, image.Rectangle{})
+					}
 				}
 			}
 		}
@@ -1688,8 +1691,8 @@ func TestAGPUDrawsACellAsTheRasterDoes(t *testing.T) {
 }
 
 // TestTheCellsTakeTheRowsAFrameChanged: a frame's changed rows of cells are
-// uploaded, a row a plane and no other, with the rows the cursor left and came to;
-// a frame that changed nothing uploads and draws nothing
+// uploaded, a row a plane and no other, with the rows the cursor left and came to, or
+// was colored on; a frame that changed nothing uploads and draws nothing
 func TestTheCellsTakeTheRowsAFrameChanged(t *testing.T) {
 	screen(t)
 	runtime.LockOSThread()
@@ -1735,6 +1738,14 @@ func TestTheCellsTakeTheRowsAFrameChanged(t *testing.T) {
 	show("the cursor", 1, 7, 1, 7, 1, 7, 1)
 	w.SetCursor(terminal.Cursor{X: 1, Y: 1, Visible: true})
 	show("the cursor moved", 1, 1, 1, 1, 1, 1, 1, 7, 1, 7, 1, 7, 1)
+	for _, shape := range []terminal.CursorShape{terminal.CursorBar, terminal.CursorBlock} {
+		w.SetCursor(terminal.Cursor{X: 1, Y: 1, Visible: true, Shape: shape})
+		show("the cursor in another shape", 1, 1, 1, 1, 1, 1, 1)
+		w.SetCursor(terminal.Cursor{X: 1, Y: 1, Visible: true, Shape: shape, Color: color.RGB{R: 1}, Colored: true})
+		show("the cursor in a color", 1, 1, 1, 1, 1, 1, 1)
+		w.SetCursor(terminal.Cursor{X: 1, Y: 1, Visible: true, Shape: shape, Color: color.RGB{R: 99}, Colored: true})
+		show("and in another", 1, 1, 1, 1, 1, 1, 1)
+	}
 	p.step(4)
 	show("rows moved up by one", 1, 0, 9, 0, 9, 0, 9)
 }

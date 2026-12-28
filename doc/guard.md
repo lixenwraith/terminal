@@ -41,8 +41,8 @@ for one and what it costs. Linux and FreeBSD have it; elsewhere the ask fails.
    then, and stays.
 2. A console's keyboard.
 3. In one write, what the terminal has yet to read dropped first (a frame cut short,
-   answers on their way): the modes off, the title and the cursor's shape as they were,
-   the main screen, and a crash's text on it. A program that leads its terminal's
+   answers on their way): the modes off, the title and the cursor's shape and color as they
+   were, the main screen, and a crash's text on it. A program that leads its terminal's
    session takes the terminal with it, so there this goes first.
 
 A crash's text is text alone on its way to a terminal, as a title is: a panic's value may

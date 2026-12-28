@@ -39,7 +39,7 @@ func (t *termImpl) writeLoop() {
 }
 
 // drain writes what is queued until nothing is, and draws a frame held while a
-// write was out once it no longer waits: that write returned, the pace lets it go
+// write was out, or sends the cursor's color that waited so, once it no longer waits: that write returned, the pace lets it go
 // and no suspend holds it. One the pace holds has the writer look again at its
 // deadline, which answers move. The write runs without mu, so whoever draws
 // meanwhile finds writeSince set and holds its frame instead of waiting. A write that
@@ -50,7 +50,11 @@ func (t *termImpl) drain() {
 		if len(t.queued) == 0 {
 			if waits, paced := t.waitsLocked(); !waits {
 				t.releaseLocked()
-			} else if paced && t.holding {
+				if t.colorHeld { // sent already where a frame was held
+					t.colorHeld = false
+					t.cursorLocked()
+				}
+			} else if paced && (t.holding || t.colorHeld) {
 				t.paceWakeLocked()
 			}
 		}

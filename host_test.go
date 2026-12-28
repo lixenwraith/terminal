@@ -51,11 +51,14 @@ func TestTheCursorCallsReachTheHostAsTheWholeCursor(t *testing.T) {
 	term.MoveCursor(-4, 9)
 	term.SetCursorShape(CursorBar)
 	term.SetCursorVisible(false)
+	term.SetCursorColor(color.RGB{G: 7}, true)
+	term.SetCursorColor(color.RGB{G: 8}, false)
 	term.Fini()
 	term.MoveCursor(2, 0)
 	term.SetCursorVisible(true)
 	want := []Cursor{{X: 1, Y: 1}, {X: 1, Y: 1, Visible: true}, {X: 0, Y: 1, Visible: true},
-		{X: 0, Y: 1, Visible: true, Shape: CursorBar}, {X: 0, Y: 1, Shape: CursorBar}}
+		{X: 0, Y: 1, Visible: true, Shape: CursorBar}, {X: 0, Y: 1, Shape: CursorBar},
+		{X: 0, Y: 1, Shape: CursorBar, Color: color.RGB{G: 7}, Colored: true}, {X: 0, Y: 1, Shape: CursorBar}}
 	for i := range 3 { // the host's own
 		want[i].Shape = CursorBlock
 	}
@@ -66,7 +69,7 @@ func TestTheCursorCallsReachTheHostAsTheWholeCursor(t *testing.T) {
 
 // A cursor is in its cell's own two colors where they can be told apart, as either half of
 // a pair is where the first can, and in white or black where not: over any cell it differs
-// from the ground, and a block's letter from the block
+// from the ground, and a block's letter from the block. One with a color is in that
 func TestACursorCanBeToldFromItsCell(t *testing.T) {
 	rng := rand.New(rand.NewPCG(1, 2))
 	near := func(a, b color.RGB) bool { return color.RedmeanDistance(a, b) < nearMost }
@@ -79,6 +82,10 @@ func TestACursorCanBeToldFromItsCell(t *testing.T) {
 		}
 		cell, spacer := Cell{Fg: fg, Bg: bg}, Cell{Fg: random(), Bg: random()}
 		for shape := range CursorHollow + 1 {
+			own := Cursor{Shape: shape, Color: fg, Colored: true}
+			if ink, letter := own.Colors(spacer, cell); ink != fg || shape.steady() == CursorBlock && near(letter, ink) {
+				t.Fatalf("shape %d of %v over %v is in %v, its letter in %v", shape, fg, bg, ink, letter)
+			}
 			c := Cursor{Shape: shape}
 			ink, letter := c.Colors(cell, cell)
 			block := shape.steady() == CursorBlock
@@ -132,6 +139,14 @@ func TestOnlyAShownCursorsBlinkWakesAHost(t *testing.T) {
 		if each := shown(blinkTime * 5 / 2); !slices.Equal(each, []bool{true, false, true}) {
 			t.Errorf("a blink showed the cursor %v in its first two turns and a half", each)
 		}
+		time.Sleep(blinkTime) // hidden now, as a color leaves it
+		shown(0)
+		term.SetCursorColor(color.RGB{R: 9}, true)
+		if each := shown(blinkTime); !slices.Equal(each, []bool{false, true}) {
+			t.Errorf("a color in a blink's hidden half showed the cursor %v, want its turn kept", each)
+		}
+		term.SetCursorColor(color.RGB{}, false)
+		shown(0)
 		time.Sleep(blinkTime) // hidden now
 		term.MoveCursor(1, 0)
 		if each := shown(blinkTime / 2); !slices.Equal(each, []bool{false, true}) {

@@ -477,7 +477,8 @@ func (p *player) step() {
 		p.v.SetCluster(n, p.names[n])
 	}
 	if p.rng.IntN(3) == 0 {
-		p.cursor = terminal.Cursor{X: p.rng.IntN(p.cols), Y: p.rng.IntN(p.rows), Visible: true, Shape: terminal.CursorShape(p.rng.IntN(9))}
+		p.cursor = terminal.Cursor{X: p.rng.IntN(p.cols), Y: p.rng.IntN(p.rows), Visible: true, Shape: terminal.CursorShape(p.rng.IntN(9)),
+			Color: color.RGB{G: uint8(p.rng.Uint32())}, Colored: p.rng.IntN(2) == 0}
 		p.v.SetCursor(p.cursor)
 	}
 	p.v.FlushExtras(p.cells, p.plane, p.cols, p.rows)

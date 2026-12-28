@@ -73,6 +73,22 @@ type Cursor struct {
 	X, Y    int
 	Visible bool
 	Shape   CursorShape
+	Color   color.RGB // its own, where Colored
+	Colored bool
+}
+
+// color is the cursor's own, RGB under ownColor, and 0 for none
+func (c Cursor) color() uint32 {
+	if c.Colored {
+		return ownColor | rgb(c.Color)
+	}
+	return 0
+}
+
+// recolored reports whether c is was but for its color
+func (c Cursor) recolored(was Cursor) bool {
+	was.Color, was.Colored = c.Color, c.Colored
+	return c == was
 }
 
 // Over is the cells of a frame of width by height cells the cursor is drawn over,
@@ -96,9 +112,9 @@ func (c Cursor) Over(cells []Cell, width, height int) (from, to int) {
 }
 
 // Colors is what the cursor is drawn in over cell, first being the first of those Over
-// gives: its line, or its block's ground and the letter there. They are the cell's own two,
-// but where first has them too near each other to tell: there the cursor is white, or black
-// over a light ground.
+// gives: its line, or its block's ground and the letter there. With no color of its own they
+// are the cell's two, but where first has those too near each other to tell: there it is white,
+// or black over a light ground, as a letter is that its block's color would hide.
 func (c Cursor) Colors(first, cell Cell) (ink, letter color.RGB) {
 	fg, bg := CellColors(cell)
 	return c.Shape.over(c.ink(first), fg, bg)
@@ -110,6 +126,9 @@ const ownColor = 1 << 24
 // ink is the one color the cursor has over all its cells, the first of them first: RGB under
 // ownColor, and 0 where it is in each one's foreground
 func (c Cursor) ink(first Cell) uint32 {
+	if c.Colored {
+		return c.color()
+	}
 	fg, bg := CellColors(first)
 	if ink := apart(fg, bg); ink != fg {
 		return ownColor | rgb(ink)
@@ -164,7 +183,7 @@ type hostTerm struct {
 	pumping   bool
 	finalized bool
 	cursor    Cursor      // as the program has it
-	changed   time.Time   // when it last did, which a blink counts from
+	changed   time.Time   // when it last did, its color aside, which a blink counts from
 	blinker   *time.Timer // wakes for a blink's next half
 }
 
@@ -313,8 +332,19 @@ func (t *hostTerm) SetCursorShape(shape CursorShape) {
 	t.setCursor(func(c *Cursor) { c.Shape = shape.known() })
 }
 
+func (t *hostTerm) SetCursorColor(rgb color.RGB, on bool) {
+	t.setCursor(func(c *Cursor) { c.colored(rgb, on) })
+}
+
+// colored gives the cursor a color, or with on false none
+func (c *Cursor) colored(rgb color.RGB, on bool) {
+	if c.Color, c.Colored = rgb, on; !on {
+		c.Color = color.RGB{}
+	}
+}
+
 // A cursor that blinks is shown and hidden in turn, blinkTime each from its last
-// change on, and rests shown once blinkMost have passed, some 15 seconds, so a
+// change but of color on, and rests shown once blinkMost have passed, some 15 seconds, so a
 // screen left alone takes no wakeups
 const (
 	blinkTime = 530 * time.Millisecond
@@ -326,10 +356,13 @@ func (t *hostTerm) setCursor(set func(c *Cursor)) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	was := t.cursor
-	if set(&t.cursor); t.cursor != was {
-		t.changed = time.Now()
-		t.showCursor()
+	if set(&t.cursor); t.cursor == was {
+		return
 	}
+	if !t.cursor.recolored(was) {
+		t.changed = time.Now()
+	}
+	t.showCursor()
 }
 
 // showCursor hands a host that draws one the cursor, hidden in every other half of

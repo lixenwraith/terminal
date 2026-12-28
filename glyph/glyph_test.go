@@ -320,7 +320,7 @@ func TestACopyThatFollowsChangedIsThePicture(t *testing.T) {
 			row(cells[y*cols:][:cols])
 		}
 		var cursor terminal.Cursor
-		var under [3]int // the cells it was drawn over, and as which of the three shapes
+		var under [4]int // the cells it was drawn over, as which of the four shapes and in a color or not
 		size := f.at(1+rng.IntN(5), 1+rng.IntN(5))
 		if rng.IntN(3) == 0 {
 			size = a
@@ -351,7 +351,8 @@ func TestACopyThatFollowsChangedIsThePicture(t *testing.T) {
 				cells[rng.IntN(len(cells))] = draw()
 			}
 			if rng.IntN(3) == 0 {
-				cursor = terminal.Cursor{X: rng.IntN(cols), Y: rng.IntN(rows), Visible: rng.IntN(4) > 0, Shape: terminal.CursorShape(rng.IntN(9))}
+				cursor = terminal.Cursor{X: rng.IntN(cols), Y: rng.IntN(rows), Visible: rng.IntN(4) > 0, Shape: terminal.CursorShape(rng.IntN(9)),
+					Color: color.RGB{B: 200}, Colored: rng.IntN(2) == 0}
 			}
 			r.SetCursor(cursor)
 			ref.SetCursor(cursor)
@@ -360,12 +361,14 @@ func TestACopyThatFollowsChangedIsThePicture(t *testing.T) {
 			ref.Flush(cells, cols, rows)
 			moved, drawn := r.Changed()
 			// The rows the cursor left, where a move took it from there, and took
-			over, cursored := [3]int{2: int(max((cursor.Shape+1)/2, 1))}, map[int]bool{}
+			over, cursored := [4]int{2: int(max((cursor.Shape+1)/2, 1))}, map[int]bool{}
 			if over[0], over[1] = cursor.Over(cells, cols, rows); over[0] == over[1] {
-				over = [3]int{}
+				over = [4]int{}
+			} else if cursor.Colored {
+				over[3] = 1
 			}
 			if over != under || moved.By != 0 {
-				for _, c := range [][3]int{under, over} {
+				for _, c := range [][4]int{under, over} {
 					if c[0] < c[1] {
 						cursored[c[0]/cols] = true
 					}
@@ -679,9 +682,15 @@ func TestACursorInRecordsIsTheRasters(t *testing.T) {
 				cells[i+1] = terminal.Cell{Fg: colors[rng.IntN(6)], Bg: c.Bg, Attrs: terminal.AttrSpacer}
 			}
 		}
-		cursor := terminal.Cursor{X: rng.IntN(cols), Y: rng.IntN(rows), Visible: rng.IntN(5) > 0, Shape: terminal.CursorShape(rng.IntN(9))}
-		if rng.IntN(3) == 0 {
+		cursor := terminal.Cursor{X: rng.IntN(cols), Y: rng.IntN(rows), Visible: rng.IntN(5) > 0, Shape: terminal.CursorShape(rng.IntN(9)),
+			Color: colors[rng.IntN(6)], Colored: rng.IntN(2) == 0}
+		switch rng.IntN(4) {
+		case 0:
 			cursor = live.cursor
+		case 1: // recolored where it stands
+			own := cursor
+			cursor = live.cursor
+			cursor.Color, cursor.Colored = own.Color, own.Colored
 		}
 		live.SetCursor(cursor)
 		frames.SetCursor(cursor)

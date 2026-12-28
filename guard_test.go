@@ -100,6 +100,7 @@ func testProgram() {
 	t.SetFocusMode(true)
 	t.SetTitle("mine")
 	t.SetCursorShape(CursorBar)
+	t.SetCursorColor(color.RGB{R: 0xff}, true)
 	t.SetCursorVisible(true)
 	t.SetKeyReport(KeyReportReleases, KeySourceProtocol)
 	if os.Getenv("TERMINAL_TEST_UNREAD") == "" {
@@ -273,6 +274,9 @@ func (tt *testTerminal) left() (on []string, main string) {
 	}
 	if shape != "0" {
 		on = append(on, "cursor shape "+shape)
+	}
+	if strings.LastIndex(all, string(oscCursorColor)) > strings.LastIndex(all, string(oscCursorOwn)) {
+		on = append(on, "cursor color")
 	}
 	slices.Sort(on)
 	if i := strings.LastIndex(all, "\x1b[?1049l"); i >= 0 {

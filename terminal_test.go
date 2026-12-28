@@ -10,6 +10,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"os/exec"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -478,7 +479,7 @@ func FuzzTheScreenShowsEachFrame(f *testing.F) {
 				plane = nil
 				for s, was := range screens {
 					screens[s] = newVT(w, h)
-					screens[s].shown, screens[s].shape, screens[s].joins = was.shown, was.shape, joins
+					screens[s].shown, screens[s].shape, screens[s].ink, screens[s].joins = was.shown, was.shape, was.ink, joins
 					screens[s].garble(rng)
 				}
 			case 1:
@@ -493,7 +494,7 @@ func FuzzTheScreenShowsEachFrame(f *testing.F) {
 				change(rng.IntN(len(frame)/2 + 1))
 			}
 			if rng.IntN(2) == 0 {
-				cursor := Cursor{X: rng.IntN(w+4) - 2, Y: rng.IntN(h+4) - 2, Visible: rng.IntN(4) > 0, Shape: CursorShape(rng.IntN(9))}
+				cursor := Cursor{X: rng.IntN(w+4) - 2, Y: rng.IntN(h+4) - 2, Visible: rng.IntN(4) > 0, Shape: CursorShape(rng.IntN(9)), Color: colors[rng.IntN(len(colors))], Colored: rng.IntN(2) == 0}
 				plain.cursor, rep.cursor = cursor, cursor
 			}
 			switch rng.IntN(8) {
@@ -512,8 +513,8 @@ func FuzzTheScreenShowsEachFrame(f *testing.F) {
 				o.flushExtras(frame, plane, w, h)
 				v, out, c := screens[s], string(o.buf), o.cursor
 				v.play(t, out)
-				if at := [2]int{max(min(c.X, w-1), 0), max(min(c.Y, h-1), 0)}; v.shown != c.Visible || v.shown && (at != [2]int{v.x, v.y} || v.shape != c.Shape.nested()) {
-					t.Fatalf("%dx%d, frame %d: the cursor is at %d,%d in shape %d, shown %v; want %+v", w, h, k, v.x, v.y, v.shape, v.shown, c)
+				if at := [2]int{max(min(c.X, w-1), 0), max(min(c.Y, h-1), 0)}; v.shown != c.Visible || v.shown && (at != [2]int{v.x, v.y} || v.shape != c.Shape.nested() || v.ink != c.color()) {
+					t.Fatalf("%dx%d, frame %d: the cursor is at %d,%d in shape %d and color %#x, shown %v; want %+v", w, h, k, v.x, v.y, v.shape, v.ink, v.shown, c)
 				}
 				if begin, end := string(csiSyncBegin), string(csiSyncEnd); strings.Contains(out, begin) &&
 					(!strings.HasPrefix(out, begin) || strings.Index(out, end) != len(out)-len(end)) {
@@ -753,8 +754,8 @@ func FuzzChangedCells(f *testing.F) {
 	})
 }
 
-// vt is a terminal as far as frames drive one: cursor moves, its shape and whether it
-// shows, a scroll margin and reverse index, SGR, links, erases, runes and REP, the cursor
+// vt is a terminal as far as frames drive one: cursor moves, its shape, color and whether
+// it shows, a scroll margin and reverse index, SGR, links, erases, runes and REP, the cursor
 // held at the right edge as auto-wrap off holds it. A cell holds what it shows, a color as
 // an index, RGB or the terminal's own (Attrs' color bits), a wide rune under AttrWide and a
 // spacer; a scroll brings rows in in the pen's background, as xterm does.
@@ -767,6 +768,7 @@ type vt struct {
 	last                rune // the last rune put, which REP repeats
 	shown               bool
 	shape               CursorShape
+	ink                 uint32 // the cursor's, as Cursor.color has it
 	wet                 beside // what a cell put now takes, its text aside
 	at                  int    // the cell last put, which a rune that joins one joins
 	joins               int    // how it joins a cluster's runes: joinsNone and those after it
@@ -819,6 +821,17 @@ func (v *vt) play(t *testing.T, s string) {
 				t.Fatalf("a link %q", seq)
 			}
 			v.wet.link, s = uri, rest
+			continue
+		case strings.HasPrefix(s, "\x1b]12;#"), strings.HasPrefix(s, string(oscCursorOwn)):
+			was := v.ink
+			if rest, ok := strings.CutPrefix(s, string(oscCursorOwn)); ok {
+				v.ink, s = 0, rest
+			} else if n, err := strconv.ParseUint(s[6:12], 16, 24); err == nil && s[12:14] == "\x1b\\" {
+				v.ink, s = ownColor|uint32(n), s[14:]
+			}
+			if v.ink == was {
+				t.Fatalf("the cursor's color is asked for again, or as none is: %q", s)
+			}
 			continue
 		case s[0] != 0x1b:
 			r, n := utf8.DecodeRuneInString(s)
@@ -2352,6 +2365,123 @@ func TestACursorCallWithNoFrameGoesAlone(t *testing.T) {
 	})
 }
 
+// Whatever the order of a program's calls and however long the terminal takes a write, the
+// cursor's color is asked for as it changes and no more, the last one set is there once both
+// rest, and Fini takes it back. A terminal of 16 colors, or shown none, is asked for none.
+func TestACursorsColorIsAskedOnceAChangeAndTakenBack(t *testing.T) {
+	for seed := range uint64(150) {
+		synctest.Test(t, func(t *testing.T) {
+			rng := rand.New(rand.NewPCG(seed, 7))
+			f := &fakeBackend{cols: 4, rows: 2}
+			mode := []ColorMode{ColorModeTrueColor, ColorMode256, ColorMode16, ColorModeNone}[seed%4]
+			term := newTerm(slowBackend{f, []time.Duration{0, 300 * time.Microsecond, 90 * time.Millisecond}[seed%3]}, mode)
+			term.Init()
+			term.SetCursorVisible(true)
+			term.SetCursorColor(color.RGB{R: 1}, true)
+			time.Sleep(time.Second)
+			for step := range 80 {
+				switch at, on := rng.IntN(8), rng.IntN(3) > 0; rng.IntN(9) {
+				case 0, 1, 2:
+					term.SetCursorColor(color.RGB{B: uint8(at)}, on)
+				case 3:
+					term.MoveCursor(at%4, at/4)
+				case 4:
+					term.SetCursorVisible(on)
+				case 5:
+					term.SetCursorShape(CursorShape(at))
+				default:
+					term.Flush(slices.Repeat([]Cell{{Rune: rune('a' + at)}}, 8), 4, 2)
+				}
+				time.Sleep([]time.Duration{0, 100 * time.Microsecond, 5 * time.Millisecond, time.Second}[rng.IntN(4)])
+				if step%20 == 19 {
+					time.Sleep(time.Second)
+					synctest.Wait()
+					_, screen, _ := strings.Cut(f.written(), string(csiClear))
+					v := newVT(4, 2)
+					v.play(t, screen) // which finds a color asked for twice
+					if c := term.output.cursor; v.shown && v.ink != c.color() {
+						t.Fatalf("seed %d, step %d: the cursor is in %#x, want %+v", seed, step, v.ink, c)
+					}
+				}
+			}
+			term.Fini()
+			sent := f.written()
+			asked, back := strings.LastIndex(sent, string(oscCursorColor)), strings.LastIndex(sent, string(oscCursorOwn))
+			if asked > back || (asked >= 0) != (seed%4 < 2) {
+				t.Fatalf("seed %d, mode %d: a color was asked for at byte %d, and the terminal's own at %d", seed, mode, asked, back)
+			}
+		})
+	}
+}
+
+// What frames send under a cursor with colors is what they send under it with none, and the
+// colors: whatever the frames and the cursors
+func TestACursorsColorAddsItsOwnBytesAlone(t *testing.T) {
+	const w, h = 6, 5
+	rng := rand.New(rand.NewPCG(8, 9))
+	colors := regexp.MustCompile("\x1b](12;#[0-9a-f]{6}|112)\x1b\\\\")
+	plain, colored := newOutputBuffer(ColorModeTrueColor), newOutputBuffer(ColorModeTrueColor)
+	cells := make([]Cell, w*h)
+	for range 5000 {
+		for range rng.IntN(5) {
+			cells[rng.IntN(len(cells))] = Cell{Rune: rune('a' + rng.IntN(3)), Fg: color.RGB{G: uint8(rng.IntN(2))}}
+		}
+		if rng.IntN(2) == 0 {
+			c := Cursor{X: rng.IntN(w), Y: rng.IntN(h), Visible: rng.IntN(4) > 0, Shape: CursorShape(rng.IntN(9))}
+			plain.cursor = c
+			c.colored(color.RGB{B: uint8(rng.IntN(3))}, rng.IntN(4) > 0)
+			colored.cursor = c
+		}
+		plain.flush(cells, w, h)
+		colored.flush(cells, w, h)
+		if got := colors.ReplaceAllString(string(colored.buf), ""); got != string(plain.buf) || colors.Match(plain.buf) {
+			t.Fatalf("a frame sends %q under %+v, and %q with no color", colored.buf, colored.cursor, plain.buf)
+		}
+		plain.buf, colored.buf = plain.buf[:0], colored.buf[:0]
+	}
+}
+
+// Colors set at any rate with no frame to come go out one in each colorWait, the last set
+// at last, none for a hidden cursor, and while the terminal takes nothing none queues: the
+// one then set goes as it does again. A move of the cursor waits for none of that.
+func TestColorsAtAnyRateAreNoFlood(t *testing.T) {
+	cursorBubble(t, 0, func(t *testing.T, term *termImpl, frame func(rune), sent func(time.Duration) string) {
+		set := func(n int) (last string) {
+			for i := range n {
+				term.SetCursorColor(color.RGB{R: uint8(i >> 8), G: uint8(i)}, true)
+				last = fmt.Sprintf("\x1b]12;#%04x00\x1b\\", i)
+				time.Sleep(100 * time.Microsecond)
+			}
+			return last
+		}
+		if set(1000); sent(time.Second) != "" {
+			t.Error("a hidden cursor's color was sent")
+		}
+		term.SetCursorVisible(true)
+		sent(time.Second)
+		last := set(10000)
+		if got := sent(colorWait); strings.Count(got, "]12;") > int(time.Second/colorWait)+1 || !strings.HasSuffix(got, last) {
+			t.Errorf("10000 colors in a second sent %d of them, the last in %q; want it %q", strings.Count(got, "]12;"), got[max(0, len(got)-20):], last)
+		}
+		set(1)
+		term.MoveCursor(3, 1)
+		if got := sent(cursorWait); got != "\x1b]12;#000000\x1b\\\x1b[2;4H" {
+			t.Errorf("a move behind a color sent %q within %v", got, cursorWait)
+		}
+		gate := make(chan struct{})
+		term.backend.(slowBackend).gate = gate
+		term.Bell()
+		last = set(10000)
+		if len(term.queued) != 0 {
+			t.Errorf("%q waits behind a write", term.queued)
+		}
+		close(gate)
+		if got := sent(colorWait); got != "\a"+last {
+			t.Errorf("a terminal that takes writes again is sent %q, want the bell and %q", got, last)
+		}
+	})
+}
+
 // A cursor placed behind each frame goes at once, once one such call found no frame
 // to go with; from there on a call ahead of its frame, or between two that come
 // without a pause, goes with a frame again
@@ -2482,12 +2612,12 @@ func TestACopyWhileSuspendedGoesAsTheScreenReturns(t *testing.T) {
 	}
 }
 
-// Fini, Suspend and EmergencyReset each put back the title and the cursor's shape
-// the terminal had where the program set its own, and send nothing for either where
-// it set none; the screen taken back from a suspend has both again
-func TestATitleAndAShapeAreGivenBackWhereTheProgramSetThem(t *testing.T) {
-	back := []string{string(csiTitlePop), string(appendCursorShape(nil, CursorDefault))}
-	own := []string{string(csiTitlePush) + "\x1b]0;mine\x1b\\", string(appendCursorShape(nil, CursorBar))}
+// Fini, Suspend and EmergencyReset each put back the title and the cursor's shape and
+// color the terminal had where the program set its own, and send nothing for any where
+// it set none; the screen taken back from a suspend has them again
+func TestATitleAShapeAndAColorAreGivenBackWhereTheProgramSetThem(t *testing.T) {
+	back := []string{string(csiTitlePop), string(appendCursorShape(nil, CursorDefault)), "\x1b]112\x1b\\"}
+	own := []string{string(csiTitlePush) + "\x1b]0;mine\x1b\\", string(appendCursorShape(nil, CursorBar)), "\x1b]12;#0a0bfc\x1b\\"}
 	emergency := func() string {
 		var out strings.Builder
 		EmergencyReset(&out)
@@ -2502,6 +2632,7 @@ func TestATitleAndAShapeAreGivenBackWhereTheProgramSetThem(t *testing.T) {
 		if set {
 			term.SetTitle("mine")
 			term.SetCursorShape(CursorBar)
+			term.SetCursorColor(color.RGB{R: 10, G: 11, B: 252}, true)
 			term.SetCursorVisible(true)
 		}
 		term.Flush([]Cell{{Rune: 'α'}}, 1, 1)

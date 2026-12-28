@@ -308,13 +308,15 @@ colors. A link in it is a number: what one leads to and how it shows is the prog
 and `SetLink` over a host names none.
 
 The cursor calls hand the whole `Cursor` to the host's `SetCursor` as it
-changes, in one of three steady shapes: `CursorBlock`, a host's own,
-`CursorUnderline` and `CursorBar`. One that blinks is handed over shown and
-hidden in turn, 530 ms each from its last change on, by a timer's goroutine, and
-rests shown after some 15 seconds: a host with no blinking cursor on show takes
-no wakeups for it. A window, a page and a view draw the block as the cell in
-reverse video and the other two as lines over the cell in its foreground, the
-block and the underline over both cells of a wide rune. The cursor lies beside a
+changes, in one of four steady shapes: `CursorBlock`, a host's own,
+`CursorUnderline`, `CursorBar` and `CursorHollow`, a block's outline. One that blinks
+is handed over shown and hidden in turn, 530 ms each from its last change but of
+color on, by a timer's goroutine, and rests shown after some 15 seconds: a host with
+no blinking cursor on show takes no wakeups for it. A window, a page and a view draw
+the block as the ground of its cell and the others as lines over it, all but the bar
+over both cells of a wide rune, in what `Cursor.Colors` gives: the color set, or the
+cell's foreground, or white or black where that is too near the background to tell,
+as a block's letter is where the block would hide it. The cursor lies beside a
 frame's cells and is never one of them: to the cells a frame changes a host adds
 those it drew the cursor over and those `Cursor.Over` names now, then draws the
 shape over them.
@@ -329,7 +331,7 @@ answered with an `EventKeyReport`.
 `Frames` is the `Surface` of a host whose drawer runs elsewhere, a view's thread
 or a page: `Flush` keeps the newest frame, and `Take` encodes the cells changed
 since the frame the drawer holds, the cursor (`SetCursor`) over them in their
-records, a block as the colors swapped and a line as a bit: nil when none did,
+records, a block as their colors and a line as a bit: nil when none did,
 every cell after a resize, a `Sync` or a `SetEncoder`.
 `CellFrame` writes little-endian 32-bit words: columns, rows and a count, then
 for each cell its index, an id for its glyph, and its colors from `CellColors`
@@ -416,6 +418,13 @@ within a millisecond goes on its own. A program may place its cursor behind each
 frame instead: the first such call waits that millisecond too, and from then on one
 right behind a frame goes at once.
 
+`SetCursorColor` gives the cursor a color, on a host as on a terminal that shows 256
+colors or more (OSC 12), and takes it back (OSC 112). It may be called at any rate, as
+to run a cursor through a palette: the last color set goes with the next frame, or on
+its own at most 60 times a second ([doc/window.md](doc/window.md#the-cursors-color)).
+A terminal is asked for a block where the shape is hollow: it draws a hollow one of its
+own as its window loses the focus.
+
 `Sync()` has the next frame clear the screen and draw over it, the clear
 inside that frame's synchronized update, so a terminal with the mode never shows
 the screen blank between the two. Call it after any external process writes to
@@ -473,7 +482,7 @@ OSC 0, OSC 52 and BEL, on a host as [its own](#hosts).
   of its own. One past 1024 bytes is cut there, between characters.
 - The first title has the terminal keep the one it had (`CSI 22;0t`), and `Fini`,
   `Suspend` and `EmergencyReset` give it back (`CSI 23;0t`), as they give back
-  the cursor's shape (`CSI 0 SP q`) where the program set one. A terminal that
+  the cursor's shape (`CSI 0 SP q`) and color where the program set them. A terminal that
   keeps no titles is left the last, and xterm reads that shape as a blinking
   block whatever its own is.
 - A text to copy goes whole, or past 512 KiB not at all, since a part of it would
@@ -928,7 +937,7 @@ if err := terminal.Guard(term); err != nil {
   ask again.
 - The start of a program takes 0.4 ms longer, and the guard 1 MB of memory of its own. It
   sleeps but for the calls that set a mode: the pointer's, paste, focus and key reports,
-  the first title and link, a cursor's shape, `Suspend`. No frame tells it anything, and a
+  the first title and link, a cursor's shape and color, `Suspend`. No frame tells it anything, and a
   dying program never waits for it.
 - It is the program's own binary, run again and turned aside in this package's `init`. The
   `init` functions of packages initialized ahead of this one, a program's own among them,

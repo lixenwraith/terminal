@@ -841,7 +841,7 @@ func (d *drawer) take(frame []byte) bool {
 		d.planes[texUnder] = nil
 	}
 	recs, under := frame[12:][:16*le.Uint32(frame[8:])], frame[12+16*le.Uint32(frame[8:]):]
-	if len(under) > 0 && d.planes[texUnder] == nil {
+	if len(under) > 0 && le.Uint32(under) < uint32(cols*rows) && d.planes[texUnder] == nil {
 		d.planes[texUnder], d.whole = make([]byte, 4*cols*rows), true
 	}
 	first, last, end := 0, 0, 0 // the run of rows being taken, and the cell past its last row

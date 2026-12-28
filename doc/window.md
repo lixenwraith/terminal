@@ -108,6 +108,46 @@ of pixels on, and is told both again at each cell a zoom or `SetCell` leaves.
   short. The window's states are read as the hints are told, since xfwm4 and icewm size
   it before they write them.
 
+## The cursor's color
+
+`SetCursorColor` gives the cursor a color of its own, in the window as on every host, and nested.
+It may be called at any rate, so a program may have the color change as the cursor stands.
+
+- A palette is the program's: it gives the color it means, and one so near its cell's background
+  that nobody sees it is drawn so. With none set the cursor is in its cell's foreground, but where
+  that is as near the background as black and `#404040`: there it is white, or black over a light
+  one. A block's letter is the background, or white or black by the same rule where the block's
+  color would hide it.
+- A change of color is a cursor that changed, as one that moved: the raster draws its cells and no
+  other, and a GPU takes their row. A host shows the newest color as it comes to draw, and a blink
+  keeps its turn.
+- Nested, a color goes in a frame's update, 14 bytes, the last one set and no other. With no frame
+  to come it goes on its own, one in 16 ms at most, and while the terminal takes nothing none waits
+  behind another: the last goes as it does again. For a hidden cursor none goes.
+- So thirty changes a second are 420 bytes, and any rate with no frame 875 at most; with frames
+  the pace bounds those ([pacing.md](pacing.md)) and a color each. No other bound is owed.
+
+What a terminal makes of it: set by OSC 12, `ESC ] 12 ; # rrggbb ESC \`, and given back by OSC 112
+where the program sets none, and by `Fini`, `Suspend`, `EmergencyReset` and the guard.
+
+- Known, by running each: xterm 390 takes both, for a block and a bar, and tmux 3.4 passes both
+  to it, a pane's color its own. GNU screen 4.9.1 ignores both and shows no stray text.
+- 112 gives back the color the terminal's settings have, not one another program set before by 12.
+- A terminal that takes 12 and not 112 keeps the program's last color once it ends. Which do is not
+  known. Konsole takes 12 since September 2024; that it takes 112 was not seen, nor the first
+  release with either.
+- Of a text console, whose cursor is its own, nothing is asked, nor by a program under `NO_COLOR`.
+
+A second color, a letter's under a block or another, comes beside this one:
+
+- `Cursor` takes its RGB and whether it is there as two fields more, comparable as it is, and
+  `Terminal` a call of its own. `Cursor.Colors` gives a letter's.
+- The records need nothing for a letter: a block is its record's two colors. Any other is a pair of
+  words behind them, as the cursor's is under `0xfffffffe`, with a first word of its own from
+  `0xfffffffd` down to `0xf0000000`: a drawer passes over a pair it does not know
+  ([glyph](../glyph/README.md#frames)).
+- Nested, OSC 12 names the one color, and a terminal colors the letter by itself.
+
 ## Where the window has no cell
 
 The pixels past its whole cells, and all of them until its first frame, are
