@@ -84,8 +84,10 @@ fn a_number_names_what_it_was_told_last() {
 fn a_shape_or_selection_the_library_lacks_is_refused() {
     let t = Terminal::new(None).unwrap();
     t.set_cursor_shape(CursorShape::BAR).unwrap();
+    t.set_cursor_color(Some(0xff8000)).unwrap();
+    t.set_cursor_color(None).unwrap();
     assert!(t
-        .set_cursor_shape(CursorShape(CursorShape::BAR.0 + 1))
+        .set_cursor_shape(CursorShape(CursorShape::HOLLOW.0 + 1))
         .is_err());
     assert!(!t.copy(Selection::PRIMARY, "")); // there is no terminal yet
     assert!(!t.copy(Selection(Selection::PRIMARY.0 + 1), ""));

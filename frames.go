@@ -14,8 +14,8 @@ import (
 // FrameEncoder appends to dst a frame of cols by rows cells as its drawer reads
 // one: the cells changed marks, as ChangedCells does, or every cell for a nil
 // changed. Frames draws the cursor over a frame laid out as CellFrame lays one out,
-// and puts the underlines' own colors behind it; in any other the encoder draws the
-// cursor, as a glyph.Raster does.
+// and puts the underlines' own colors and the cursor's behind it; in any other the
+// encoder draws the cursor, as a glyph.Raster does.
 type FrameEncoder func(dst []byte, cells []Cell, cols, rows int, changed []uint64) []byte
 
 // Frames hands the frames a Surface receives to a drawer in another runtime, a Java
@@ -43,10 +43,11 @@ type Frames struct {
 }
 
 // overlay is the cursor as a frame has it: over the cells from the first up to the
-// second, none where they are one, in a steady shape
+// second, none where they are one, in a steady shape and of the ink Cursor.ink gives
 type overlay struct {
 	from, to int
 	shape    CursorShape
+	ink      uint32
 }
 
 // mark adds the cells to those m marks
@@ -57,8 +58,10 @@ func (o overlay) mark(m []uint64) {
 }
 
 // The cursor's lines in a CellFrame's record, over its foreground, in bits of the
-// attributes that CellColors leaves clear
-const cursorUnderline, cursorBar = 0x40 << 24, 0x80 << 24
+// attributes that CellColors leaves clear: both are the hollow block's, a pair's half of
+// which is told by AttrWide and AttrSpacer. Behind the records cursorInk, which no cell's
+// index is, goes ahead of their color.
+const cursorUnderline, cursorBar, cursorInk = 0x40 << 24, 0x80 << 24, 0xfffffffe
 
 // cellRecords is how many records frame holds, 0 for one CellFrame did not lay out
 func cellRecords(frame []byte) int {
@@ -70,9 +73,9 @@ func cellRecords(frame []byte) int {
 }
 
 // draw puts the cursor over its cells in frame, where that is a CellFrame's and
-// holds their records: a block swaps a record's colors, a line is a bit of it
+// holds their records: a block is a record's colors, a line a bit of it
 func (o overlay) draw(frame []byte) {
-	const colors = 0xffffff
+	const attrs = 0xff << 24
 	le, n := binary.LittleEndian, cellRecords(frame)
 	record := func(k int) []byte { return frame[12+16*k:][:16] }
 	k := sort.Search(n, func(k int) bool { return int(le.Uint32(record(k))) >= o.from })
@@ -81,11 +84,21 @@ func (o overlay) draw(frame []byte) {
 		fg, bg := le.Uint32(rec[8:]), le.Uint32(rec[12:])
 		switch o.shape {
 		case CursorBlock:
-			fg, bg = fg&^colors|bg&colors, bg&^colors|fg&colors
+			ground, letter := o.shape.over(o.ink, unpack(fg), unpack(bg))
+			fg, bg = fg&attrs|rgb(letter), bg&attrs|rgb(ground)
 		case CursorUnderline:
 			fg |= cursorUnderline
 		case CursorBar:
 			fg |= cursorBar
+		case CursorHollow:
+			fg |= cursorUnderline | cursorBar
+			if o.to-o.from == 2 {
+				half := uint32(AttrWide)
+				if int(le.Uint32(rec)) > o.from {
+					half = uint32(AttrSpacer)
+				}
+				bg |= half << 16
+			}
 		}
 		le.PutUint32(rec[8:], fg)
 		le.PutUint32(rec[12:], bg)
@@ -112,10 +125,7 @@ func (f *Frames) SetEncoder(encode FrameEncoder) {
 // ColorMode is truecolor: a drawer paints RGB
 func (f *Frames) ColorMode() ColorMode { return ColorModeTrueColor }
 
-// underOwn marks a color underColors gives, black among them
-const underOwn = 1 << 24
-
-// underColors is the color each cell's underline has of its own, RGB under underOwn, and
+// underColors is the color each cell's underline has of its own, RGB under ownColor, and
 // 0 for one in the text's or no underline: empty where every cell's is 0
 func underColors(dst []uint32, cells []Cell, extras [][]Extra, width, height int) []uint32 {
 	dst = dst[:0]
@@ -128,7 +138,7 @@ func underColors(dst []uint32, cells []Cell, extras [][]Extra, width, height int
 				dst = slices.Grow(dst, width*height)[:width*height]
 				clear(dst)
 			}
-			dst[y*width+x] = underOwn | rgb(cellColor(e.Under, e.Kind == UnderIndex, false, color.RGB{}))
+			dst[y*width+x] = ownColor | rgb(cellColor(e.Under, e.Kind == UnderIndex, false, color.RGB{}))
 		}
 	}
 	return dst
@@ -155,7 +165,7 @@ func appendUnder(frame []byte, under []uint32) []byte {
 	for k := range cellRecords(frame) {
 		i := binary.LittleEndian.Uint32(frame[12+16*k:])
 		if c := under[i]; c != 0 {
-			frame = appendWords(frame, i, c&^underOwn)
+			frame = appendWords(frame, i, c&^ownColor)
 		}
 	}
 	return frame
@@ -239,9 +249,9 @@ func (f *Frames) Take() []byte {
 	}
 	whole := f.whole || len(f.shown) != len(f.next)
 	f.fresh, f.whole, f.since = false, false, time.Time{}
-	over := overlay{shape: f.cursor.Shape.steady()}
-	if over.from, over.to = f.cursor.Over(f.next, f.fw, f.fh); over.from == over.to {
-		over = overlay{}
+	over := overlay{}
+	if from, to := f.cursor.Over(f.next, f.fw, f.fh); from < to {
+		over = overlay{from, to, f.cursor.Shape.steady(), f.cursor.ink(f.next[from])}
 	}
 	var changed []uint64
 	if !whole {
@@ -273,8 +283,12 @@ func (f *Frames) Take() []byte {
 		encode = f.named
 	}
 	f.out = encode(f.out[:0], f.next, f.fw, f.fh, changed)
+	inks := cellRecords(f.out) > 0 && over.ink != 0 && over.shape != CursorBlock
 	if over.draw(f.out); len(f.under) > 0 {
 		f.out = appendUnder(f.out, f.under)
+	}
+	if inks {
+		f.out = appendWords(f.out, cursorInk, over.ink&^ownColor)
 	}
 	clear(f.renamed)
 	f.shown, f.lined, f.over = append(f.shown[:0], f.next...), append(f.lined[:0], f.under...), over
@@ -298,7 +312,7 @@ func (f *Frames) named(dst []byte, cells []Cell, cols, rows int, changed []uint6
 // of records, then a record for each cell changed marks and a pair's other half, or
 // for every cell when changed is nil: its index, the id of the glyph CellGlyph gives
 // it (a drawer's name for it), and its foreground and background as RGB, under the
-// low byte of its attributes and the high one; Frames puts underlines' colors behind
+// low byte of its attributes and the high one; Frames puts the lines' colors behind
 func CellFrame(dst []byte, cells []Cell, cols, rows int, changed []uint64, id func(rune, Attr) uint32) []byte {
 	at, n := len(dst), len(cells)
 	dst = appendWords(dst, uint32(cols), uint32(rows), 0)
@@ -350,6 +364,9 @@ func appendCells(dst []byte, cells []Cell, cols, first, i, end int, id func(rune
 }
 
 func rgb(c color.RGB) uint32 { return uint32(c.R)<<16 | uint32(c.G)<<8 | uint32(c.B) }
+
+// unpack is rgb's color, whatever lies over it
+func unpack(w uint32) color.RGB { return color.RGB{R: uint8(w >> 16), G: uint8(w >> 8), B: uint8(w)} }
 
 func appendWords(dst []byte, words ...uint32) []byte {
 	for _, w := range words {

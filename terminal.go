@@ -134,7 +134,7 @@ type Terminal interface {
 	// Clear fills screen with specified background color
 	Clear(bg color.RGB)
 
-	// SetCursorVisible shows or hides the cursor. The three cursor calls are kept
+	// SetCursorVisible shows or hides the cursor. The cursor's calls are kept
 	// from frame to frame: a shown cursor's frame ends at it, inside the frame's
 	// own update, so a program places it ahead of Flush; with no frame to come, a
 	// call goes out on its own
@@ -147,6 +147,12 @@ type Terminal interface {
 	// SetCursorShape has the cursor drawn in shape while it is shown; Fini gives
 	// a terminal its own back
 	SetCursorShape(shape CursorShape)
+
+	// SetCursorColor has the cursor in c, or with on false in the terminal's own color,
+	// which Fini gives back. It may be called at any rate, as to run a cursor through a
+	// palette: the last color set goes with the next frame, or on its own up to 60 times a
+	// second. A text console, or a program shown no color, asks for none
+	SetCursorColor(c color.RGB, on bool)
 
 	// SetTitle names the terminal's window, or the host's, as text alone: control
 	// characters are left out, and a title past 1024 bytes is cut there. Fini gives
@@ -328,11 +334,14 @@ type termImpl struct {
 	told  int
 
 	// The cursor's calls no frame has taken go out on their own at cursorDue, zero
-	// with none. flushed is when the last frame that ended at a shown cursor was
-	// rendered, and behind when a call was last made within cursorWait of that, zero
-	// where another frame came as soon after the call. Guarded by mu.
+	// with none, a color alone where colorDue, which colorHeld has wait for the writer.
+	// flushed is when the last frame that ended at a shown cursor was rendered, and
+	// behind when a call was last made within cursorWait of that, zero where another
+	// frame came as soon after the call. Guarded by mu.
 	cursorTimer *time.Timer
 	cursorDue   time.Time
+	colorDue    bool
+	colorHeld   bool
 	flushed     time.Time
 	behind      time.Time
 
@@ -608,7 +617,7 @@ func (t *termImpl) Suspend() error {
 	if t.titled {
 		t.titleLocked()
 	}
-	t.shapedLocked()
+	t.styledLocked()
 	if t.paste {
 		t.guards(modePaste)
 		o.buf = append(o.buf, csiPasteOn...)
@@ -644,6 +653,7 @@ func (t *termImpl) giveBackLocked() {
 	t.output.giveBack()
 	titlePushed.Store(false)
 	cursorShaped.Store(false)
+	cursorColored.Store(false)
 	t.sendLocked()
 }
 
@@ -814,8 +824,12 @@ func (t *termImpl) FlushExtras(cells []Cell, extras [][]Extra, width, height int
 		return
 	}
 	// The frame the cursor's last calls were made ahead of takes them, held or not
-	if !t.cursorDue.IsZero() || !t.behind.IsZero() && time.Since(t.behind) < cursorWait {
-		t.cursorDue, t.behind = time.Time{}, time.Time{}
+	due := !t.cursorDue.IsZero()
+	if due && !t.colorDue || !t.behind.IsZero() && time.Since(t.behind) < cursorWait {
+		t.behind = time.Time{}
+	}
+	if due {
+		t.cursorDue = time.Time{}
 		t.cursorTimer.Stop()
 	}
 
@@ -994,13 +1008,15 @@ func (t *termImpl) Clear(bg color.RGB) {
 	t.cursorLocked()
 }
 
-// cursorWait is how long a cursor call waits for the frame it was made ahead of
-const cursorWait = time.Millisecond
+// cursorWait is how long a cursor call waits for the frame it was made ahead of, and
+// colorWait one that changes its color alone, a refresh at 60 Hz: any rate of them sends
+// no more than one in each
+const cursorWait, colorWait = time.Millisecond, 16 * time.Millisecond
 
-// cursorShaped and titlePushed are whether a Terminal gave the terminal a cursor's
-// shape or a title of its own, for EmergencyReset to give the terminal's back, and
-// linked whether it opened a link, which a frame cut short leaves open
-var cursorShaped, titlePushed, linked atomic.Bool
+// cursorShaped, cursorColored and titlePushed are whether a Terminal gave the terminal a
+// cursor's shape or color or a title of its own, for EmergencyReset to give the terminal's
+// back, and linked whether it opened a link, which a frame cut short leaves open
+var cursorShaped, cursorColored, titlePushed, linked atomic.Bool
 
 func (t *termImpl) SetCursorVisible(visible bool) {
 	t.setCursor(func(c *Cursor) { c.Visible = visible })
@@ -1014,11 +1030,19 @@ func (t *termImpl) SetCursorShape(shape CursorShape) {
 	t.setCursor(func(c *Cursor) { c.Shape = shape.known() })
 }
 
+// SetCursorColor is for a terminal of colors: a text console's cursor is the console's
+func (t *termImpl) SetCursorColor(rgb color.RGB, on bool) {
+	if mode := t.output.colorMode; mode == ColorMode256 || mode == ColorModeTrueColor {
+		t.setCursor(func(c *Cursor) { c.colored(rgb, on) })
+	}
+}
+
 // setCursor changes the cursor frames end at. A frame held, the screen's return
 // from a suspend or a frame flushed within cursorWait takes it; else it goes out on
 // its own. One right behind a frame waits too, as it may be ahead of the next, but
 // goes at once where no frame came for the last such call: the program places its
-// cursor behind its frames.
+// cursor behind its frames. A color alone waits colorWait, and none is sent for a
+// hidden cursor.
 func (t *termImpl) setCursor(set func(c *Cursor)) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -1027,37 +1051,50 @@ func (t *termImpl) setCursor(set func(c *Cursor)) {
 	}
 	was := t.output.cursor
 	set(&t.output.cursor)
-	if t.output.cursor.Shape != was.Shape {
-		t.shapedLocked()
-	}
-	if t.output.cursor == was || !t.cursorDue.IsZero() || t.holding || t.suspended {
+	c := t.output.cursor
+	if c == was {
 		return
 	}
-	now := time.Now()
-	if now.Sub(t.flushed) < cursorWait {
-		last := t.behind
-		if t.behind = now; !last.IsZero() {
-			t.cursorLocked()
-			return
+	t.styledLocked()
+	recolors, due := c.recolored(was), !t.cursorDue.IsZero()
+	if t.holding || t.suspended || due && !t.colorDue || recolors && (due || t.colorHeld || !c.Visible) {
+		return
+	}
+	now, wait := time.Now(), colorWait
+	if !recolors {
+		if wait = cursorWait; now.Sub(t.flushed) < cursorWait {
+			last := t.behind
+			if t.behind = now; !last.IsZero() {
+				t.cursorLocked()
+				return
+			}
 		}
 	}
-	t.cursorDue = now.Add(cursorWait)
+	t.colorDue, t.cursorDue = recolors, now.Add(wait)
 	if t.cursorTimer == nil {
-		t.cursorTimer = time.AfterFunc(cursorWait, t.cursorAlone)
+		t.cursorTimer = time.AfterFunc(wait, t.cursorAlone)
 		return
 	}
-	t.cursorTimer.Reset(cursorWait)
+	t.cursorTimer.Reset(wait)
 }
 
-// cursorAlone sends the cursor's calls no frame took in cursorWait. A timer that
-// waited for mu while a frame took them may find newer ones, which wait yet.
+// cursorAlone sends the cursor's calls no frame took in time. A timer that waited for
+// mu while a frame took them may find newer ones, which wait yet. A color waits on for
+// a terminal that would hold a frame, so that none queues behind another.
 func (t *termImpl) cursorAlone() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if !t.cursorDue.IsZero() && !time.Now().Before(t.cursorDue) {
-		t.cursorDue = time.Time{}
-		t.cursorLocked()
+	if t.cursorDue.IsZero() || time.Now().Before(t.cursorDue) {
+		return
 	}
+	t.cursorDue = time.Time{}
+	if waits, paced := t.waitsLocked(); t.colorDue && waits {
+		if t.colorHeld = true; paced {
+			t.paceWakeLocked()
+		}
+		return
+	}
+	t.cursorLocked()
 }
 
 // cursorLocked sends what changed of the cursor and no frame has taken, unless a
@@ -1069,12 +1106,19 @@ func (t *termImpl) cursorLocked() {
 	}
 }
 
-// shapedLocked notes for EmergencyReset and the guard a shape the terminal is given
-// or about to be. Caller MUST hold mu.
-func (t *termImpl) shapedLocked() {
-	if t.output.cursor.Shape != CursorDefault && !t.suspended {
+// styledLocked notes for EmergencyReset and the guard a shape or a color the terminal
+// is given for its cursor or about to be. Caller MUST hold mu.
+func (t *termImpl) styledLocked() {
+	if t.suspended {
+		return
+	}
+	if t.output.cursor.Shape != CursorDefault {
 		cursorShaped.Store(true)
 		t.guards(modeShape)
+	}
+	if t.output.cursor.Colored {
+		cursorColored.Store(true)
+		t.guards(modeColor)
 	}
 }
 
@@ -1599,7 +1643,8 @@ const (
 	modeFocus
 	modeKeys  // the key protocol's flags, pushed
 	modeTitle // over the one the terminal keeps
-	modeShape // the cursor's
+	modeShape // the cursor's, and its color
+	modeColor
 )
 
 // modesOff is what turns each mode off, by its bit
@@ -1611,6 +1656,7 @@ var modesOff = [...][]byte{
 	csiKeyPop,
 	csiTitlePop,
 	appendCursorShape(nil, CursorDefault),
+	oscCursorOwn,
 }
 
 // appendModesOff appends what turns the modes in m off and shows the cursor. A frame
@@ -1651,7 +1697,7 @@ func EmergencyReset(w io.Writer) {
 	}
 
 	m := modeMouse | modePaste | modeFocus
-	for mode, set := range map[modeSet]*atomic.Bool{modeLink: &linked, modeKeys: &keyProtoPushed, modeTitle: &titlePushed, modeShape: &cursorShaped} {
+	for mode, set := range map[modeSet]*atomic.Bool{modeLink: &linked, modeKeys: &keyProtoPushed, modeTitle: &titlePushed, modeShape: &cursorShaped, modeColor: &cursorColored} {
 		if set.Load() {
 			m |= mode
 		}

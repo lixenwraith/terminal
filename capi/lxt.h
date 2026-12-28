@@ -11,7 +11,7 @@ extern "C" {
 
 /* The ABI this header describes; lxt_abi() returns the library's */
 #define LXT_ABI_MAJOR 1
-#define LXT_ABI_MINOR 5
+#define LXT_ABI_MINOR 6
 
 #if defined(_WIN32) && defined(LXT_BUILD)
 #define LXT_API __declspec(dllexport)
@@ -327,6 +327,8 @@ typedef void (*lxt_resize_fn)(void *ctx, int cols, int rows);
 #define LXT_CURSOR_UNDERLINE 4
 #define LXT_CURSOR_BAR_BLINK 5
 #define LXT_CURSOR_BAR 6
+#define LXT_CURSOR_HOLLOW_BLINK 7
+#define LXT_CURSOR_HOLLOW 8
 
 /* Selection */
 #define LXT_SELECTION_CLIPBOARD 0
@@ -415,12 +417,15 @@ LXT_API int lxt_sync(lxt_terminal *t);
 /* Fills the screen with rgb, 0xRRGGBB */
 LXT_API int lxt_clear(lxt_terminal *t, uint32_t rgb);
 
-/* The cursor's three calls hold from frame to frame: while it is shown a frame ends
- * at it, inside its own update, so place it ahead of lxt_flush. shape is an
- * LXT_CURSOR_*, and lxt_fini gives the terminal its own back. */
+/* The cursor's calls hold from frame to frame: while it is shown a frame ends at it,
+ * inside its own update, so place it ahead of lxt_flush. shape is an LXT_CURSOR_*, a
+ * hollow one a block to a terminal, and its color rgb, 0xRRGGBB, while on is not 0:
+ * called at any rate, the last goes with the next frame, or on its own up to 60 times
+ * a second. lxt_fini gives the terminal its own of both back. */
 LXT_API int lxt_show_cursor(lxt_terminal *t, int visible);
 LXT_API int lxt_move_cursor(lxt_terminal *t, int x, int y);
 LXT_API int lxt_set_cursor_shape(lxt_terminal *t, int shape);
+LXT_API int lxt_set_cursor_color(lxt_terminal *t, uint32_t rgb, int on);
 
 /* Names the terminal's window by the len bytes of UTF-8 at title, less their control
  * characters and cut at 1024; lxt_fini gives a terminal that keeps titles back the

@@ -297,6 +297,66 @@ func BenchmarkPresent(b *testing.B) {
 	}
 }
 
+// BenchmarkCursor times a frame as BenchmarkPresent does, one under a cursor: standing over a
+// letter as each kind and as none, a cell elsewhere changed, and alone changed, moved by a cell
+// or in another color where it stands. A row is a line, so a copy for a release that knows no
+// color leaves out those that name one.
+func BenchmarkCursor(b *testing.B) {
+	red, blue := color.RGB{R: 255}, color.RGB{B: 255}
+	for _, cfg := range []Config{{Cols: 160, Rows: 45}, {Cols: 320, Rows: 90}} {
+		for _, load := range []struct {
+			name   string
+			is     terminal.Cursor
+			or     terminal.Cursor // every other frame's
+			cursor bool            // no cell changes
+		}{
+			{name: "none"},
+			{name: "block", is: terminal.Cursor{Visible: true}},
+			{name: "underline", is: terminal.Cursor{Visible: true, Shape: terminal.CursorUnderline}},
+			{name: "bar", is: terminal.Cursor{Visible: true, Shape: terminal.CursorBar}},
+			{name: "bar,color", is: terminal.Cursor{Visible: true, Shape: terminal.CursorBar, Color: red, Colored: true}},
+			{name: "hollow", is: terminal.Cursor{Visible: true, Shape: terminal.CursorHollow}},
+			{name: "hollow,color", is: terminal.Cursor{Visible: true, Shape: terminal.CursorHollow, Color: red, Colored: true}},
+			{name: "block,moved", cursor: true, is: terminal.Cursor{Visible: true}, or: terminal.Cursor{X: 1, Visible: true}},
+			{name: "bar,moved", cursor: true, is: terminal.Cursor{Visible: true, Shape: terminal.CursorBar}, or: terminal.Cursor{X: 1, Visible: true, Shape: terminal.CursorBar}},
+			{name: "block,recolored", cursor: true, is: terminal.Cursor{Visible: true, Color: red, Colored: true}, or: terminal.Cursor{Visible: true, Color: blue, Colored: true}},
+			{name: "bar,recolored", cursor: true, is: terminal.Cursor{Visible: true, Shape: terminal.CursorBar, Color: red, Colored: true}, or: terminal.Cursor{Visible: true, Shape: terminal.CursorBar, Color: blue, Colored: true}},
+		} {
+			for _, with := range presenters {
+				b.Run(fmt.Sprintf("%dx%d/%s/presenter=%s", cfg.Cols*12, cfg.Rows*24, load.name, with), func(b *testing.B) {
+					runtime.LockOSThread()
+					defer runtime.UnlockOSThread()
+					cfg.Title, cfg.Font = "bench", atlas.Hack()
+					frames, cursors := gameFrames(cfg.Cols*cfg.Rows, cfg.Cols*cfg.Rows), [2]terminal.Cursor{load.is, load.is}
+					if load.cursor {
+						frames[1], cursors[1] = frames[0], load.or
+					}
+					w, finish := benchWindow(b, cfg, with)
+					defer w.release()
+					show := func(i int) {
+						c := cursors[i%2]
+						c.X, c.Y = c.X+cfg.Cols/2, cfg.Rows/2
+						w.SetCursor(c)
+						w.Flush(frames[i%2], cfg.Cols, cfg.Rows)
+						w.present()
+						finish()
+					}
+					show(0)
+					show(1)
+					b.ResetTimer()
+					swapWait = 0
+					for i := range b.N {
+						show(i)
+					}
+					if swapWait > 0 {
+						b.ReportMetric(float64(swapWait)/float64(b.N), "swap-ns/op")
+					}
+				})
+			}
+		}
+	}
+}
+
 // BenchmarkZoom times the first frame of 240x66 cells at a size: one not drawn before, whose
 // glyphs are drawn for it, and one come back to, by each presenter. The frame is of 90 letters,
 // or of every glyph of Hack's four faces, the most a zoom can ask for.

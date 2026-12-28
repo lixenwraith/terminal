@@ -33,6 +33,9 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   requires no untagged version, which would be fetched and fail, and names the
   root's `go 1.27.4`: `go 1.27` makes an older installed Go select go1.27.0,
   which the root refuses.
+- Once `modsync.sh` has moved `window/go.mod`, a workspace of another repository that uses
+  `window/` needs the `replace` too, or its next build asks the proxy for the untagged root:
+  `GOPROXY=off` on each such command makes that an error.
 - `go get` or `go mod tidy` in `termbench/` under a `replace` of the untagged
   root drops the root's lines from `go.sum`: put its two lines back where they
   sorted, from the hash above.
@@ -94,6 +97,9 @@ techniques, a bullet each. Delete a note the code has since made impossible.
 - The two writers of a frame are set against each other in a browser: one page
   under a wasm program and one under `frame.js`, the same cells in both, give the
   same screenshot, with WebGL, in 2D and after a lost context.
+- The page's pixels are set against the raster's by a wasm program with a `PageConfig.Face`, its
+  canvas copied by `drawImage` where an init script gives `getContext` a `preserveDrawingBuffer`:
+  the same by WebGL, 1 off in 2D. A wide rune is the page's own glyph: black on black hides it.
 
 ## The C ABI
 
@@ -103,7 +109,7 @@ techniques, a bullet each. Delete a note the code has since made impossible.
 - The C side is compiled into the package: a C file in `capi/` outside
   `testdata/` is part of the library. `entry.c` needs a constant of the generated
   block, so a fresh block is seeded with `#define LXT_COLOR_MODE_NONE 3` before
-  `-update` runs once.
+  `-update` runs once, and a constant new to it by `CGO_CFLAGS=-DLXT_X=n` on that run.
 - A child forked by a program that loaded the library gets `LXT_EFORK` from
   every call, a test's too: `testdata/pty.c` runs itself again after `forkpty`.
   A test program calls `setsid()` first, so it has no terminal whoever runs it.
@@ -200,6 +206,8 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   SIGUSR2, 8 each half millisecond, at a loop that fills, writes and flushes;
   it ends in `unexpected return pc for runtime.sigpanic`, the signal's number
   among the stack's words.
+- The pace holds a frame up to its deadline and lets it go past it: a timer set for the deadline
+  itself finds it held, which `synctest`'s clock, standing still meanwhile, makes a loop without end.
 - A paced flush's mean moves with a few slow wakes: the benchmarks take the
   median of 300. From C it costs what it costs a runtime, so the boundary and
   the pacing, not an FFI, are what a frame pays over Go's own.
@@ -477,6 +485,14 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   corner is dragged by the manager itself on `_NET_WM_MOVERESIZE`, direction 4, sent by a
   client that has just let go of the pointer with `xdotool`'s button still down.
 - A window at rest is timed by scratch's `render-eval/idlewin`.
+- A small cost under a compositor is timed with the swaps left out, `WINDOW_BENCH_NO_SWAP=1`: with
+  them a frame of 1 ms wakes from a wait of 7, on clocks that fell meanwhile, and swings by half.
+  The thread's own part is counted by cachegrind with `glDrawArrays`, `glClear` and the swap stubbed.
+- A benchmark new in a release runs on the one before from a copy of its test file with the rows
+  that name what is new cut by `sed`, which a table of a row a line allows.
+- On Xvfb with no manager a window is told that it lost the focus only once it had it: `xdotool
+  windowfocus` on it, then on another. VTE's and Konsole's windows open there under
+  `dbus-run-session`.
 - Xlib reads the locale by `setlocale` as `XOpenIM` runs and never after, and a
   plain C locale's compose table is Latin-1's alone. purego hands Go's `Setenv` on
   to C, so a test's `t.Setenv` steers `LC_ALL`, `XMODIFIERS` and, by `HOME`, the

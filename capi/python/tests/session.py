@@ -39,6 +39,7 @@ async def session(t):
     want(t.copy(lxt.SELECTION_CLIPBOARD, bytes((512 << 10) + 1)) is False, "a copy past 512 KiB went")
     t.bell()
     t.set_cursor_shape(lxt.CURSOR_BAR)
+    t.set_cursor_color(0xFF8000)
     t.show_cursor(True)
     f.cells[1].rune = lxt.CLUSTER_FIRST
     f.text(2, 0, "ul", 0xFFFFFF, attrs=lxt.ATTR_UNDERLINE)

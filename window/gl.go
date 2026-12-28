@@ -631,8 +631,16 @@ type drawer struct {
 	planes     [texMask][]byte  // the frame held, a cell four bytes in each; nil at texUnder for no color yet
 	cols, rows int              // its size
 	whole      bool             // the planes' textures are not of that size
+	line, sent cursorLine       // the cursor's, and as the shader has it
 	limit      int32            // the pixels a side a texture holds
 	at         [uniforms]int32  // where the shader's uniforms are
+}
+
+// cursorLine is the color of the cursor's line, below 0 for its cell's foreground, and its slots
+// in the mask, a pair's right half's the second
+type cursorLine struct {
+	ink  [3]float32
+	over [2]int
 }
 
 // The textures by their unit. A cell's foreground and background are a record's of
@@ -653,12 +661,18 @@ const (
 	uGrid = iota
 	uCell
 	uSheet
+	uInk
+	uOver
+	uRight
 	uniforms
 )
 
+// cursorInk is where a cell's index would be behind a frame's records: the cursor's color follows
+const cursorInk = 0xfffffffe
+
 var (
 	samplerNames = [textures]string{"fore\x00", "back\x00", "slots\x00", "under\x00", "mask\x00"}
-	uniformNames = [uniforms]string{"grid\x00", "cell\x00", "sheet\x00"}
+	uniformNames = [uniforms]string{"grid\x00", "cell\x00", "sheet\x00", "ink\x00", "over\x00", "right\x00"}
 )
 
 // A pixel is the window's, counted from the frame's corner, and no glyph is scaled. Every
@@ -671,8 +685,8 @@ precision highp sampler2D;
 #endif
 varying vec2 uv;
 uniform sampler2D fore, back, slots, under, mask;
-uniform vec2 grid, cell;
-uniform vec3 sheet;
+uniform vec2 grid, cell, over, right; // the last two where the mask has the cursor's line
+uniform vec3 sheet, ink;
 
 // How much of pixel at of a cell a slot covers, in 64ths: a texel is the nearest share of 255
 float level(float slot, vec2 at) {
@@ -691,17 +705,22 @@ void main() {
 	vec4 f = floor(texture2D(fore, its) * 255.0 + 0.5), b = floor(texture2D(back, its) * 255.0 + 0.5);
 	vec4 s = floor(texture2D(slots, its) * 255.0 + 0.5);
 	float slot = dot(s.rgb, vec3(1.0, 256.0, 65536.0)) - 1.0;
-	float m = 0.0, line = 0.0;
+	float m = 0.0;
 	if (slot >= 0.0) m = level(slot, at);
 	vec3 rgb = floor(((64.0 - m) * b.bgr + m * f.bgr + 32.5) / 64.0);
 	if (flag(f.a, 8.0) > 0.0 && level(mod(floor(b.a / 8.0), 4.0), at) > 0.0) {
 		if (s.a > 0.0) rgb = floor(texture2D(under, its).bgr * 255.0 + 0.5);
 		else rgb = f.bgr;
 	}
-	if (flag(b.a, 4.0) > 0.0) line += level(4.0, at);
-	if (flag(f.a, 64.0) > 0.0) line += level(5.0, at);
-	if (flag(f.a, 128.0) > 0.0) line += level(6.0, at);
-	if (line > 0.0) rgb = f.bgr;
+	if (flag(b.a, 4.0) > 0.0 && level(4.0, at) > 0.0) rgb = f.bgr;
+	if (f.a >= 64.0) { // under the cursor's line
+		if (b.a >= 64.0) at += right;
+		else at += over;
+		if (texture2D(mask, (at + 0.5) / sheet.xy).a > 0.5) {
+			if (ink.r < 0.0) rgb = f.bgr;
+			else rgb = ink;
+		}
+	}
 	gl_FragColor = vec4(rgb / 255.0, 1.0);
 }` + "\x00"
 
@@ -768,6 +787,7 @@ func (d *drawer) cell(w *Window) {
 	d.put(0, int(binary.LittleEndian.Uint32(mask[8:])), mask[12:])
 	glUniform2f(d.at[uCell], float32(d.cw), float32(d.ch))
 	glUniform3f(d.at[uSheet], float32(width), float32(height), float32(d.per))
+	d.sent = cursorLine{}
 }
 
 // put uploads n slots from first on, their rows one below another in pix, to where the
@@ -833,7 +853,7 @@ func (d *drawer) take(frame []byte) bool {
 		d.planes[texUnder] = nil
 	}
 	recs, under := frame[12:][:16*le.Uint32(frame[8:])], frame[12+16*le.Uint32(frame[8:]):]
-	if len(under) > 0 && d.planes[texUnder] == nil {
+	if len(under) > 0 && le.Uint32(under) < uint32(cols*rows) && d.planes[texUnder] == nil {
 		d.planes[texUnder], d.whole = make([]byte, 4*cols*rows), true
 	}
 	first, last, end := 0, 0, 0 // the run of rows being taken, and the cell past its last row
@@ -850,10 +870,20 @@ func (d *drawer) take(frame []byte) bool {
 		copy(d.planes[texFore][4*i:], rec[8:12])
 		copy(d.planes[texBack][4*i:], rec[12:16])
 		le.PutUint32(d.planes[texSlot][4*i:], le.Uint32(rec[4:])+1)
+		if line := int(rec[11] >> 6); line != 0 { // the cursor's
+			half := int(rec[15] >> 5 & 3)
+			d.line.over[half/2] = 4 + line + half
+		}
 		if len(under) >= 8 && int(le.Uint32(under)) == i {
 			d.planes[texSlot][4*i+3] = 0xff
 			copy(d.planes[texUnder][4*i:], under[4:8])
 			under = under[8:]
+		}
+	}
+	d.line.ink = [3]float32{-1}
+	for ; len(under) >= 8; under = under[8:] { // the colors that are no cell's, one unknown passed over
+		if le.Uint32(under) == cursorInk {
+			d.line.ink = [3]float32{float32(under[6]), float32(under[5]), float32(under[4])}
 		}
 	}
 	if d.whole {
@@ -902,6 +932,13 @@ func (d *drawer) paint(w *Window) bool {
 		x, y := (w.winW-fw)/2, (w.winH-fh)/2
 		glViewport(int32(x), int32(w.winH-y-fh), int32(fw), int32(fh))
 		glUniform2f(d.at[uGrid], float32(d.cols), float32(d.rows))
+		if d.sent != d.line {
+			d.sent = d.line
+			glUniform3f(d.at[uInk], d.line.ink[0], d.line.ink[1], d.line.ink[2])
+			for i, slot := range d.line.over {
+				glUniform2f(d.at[uOver+i], float32(slot/d.per*d.cw), float32(slot%d.per*d.ch))
+			}
+		}
 		glDrawArrays(glTriangleStrip, 0, 4)
 	}
 	return d.swap(w)

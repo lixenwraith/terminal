@@ -73,7 +73,7 @@ class Package(unittest.TestCase):
         self.assertEqual(t.poll(), [])
         t.flush(lxt.Frame(1, 1))  # dropped, as before init
         self.assertIs(t.copy(lxt.SELECTION_PRIMARY, b""), False)
-        for refused in (lambda: t.copy(lxt.SELECTION_PRIMARY + 1, ""), lambda: t.set_cursor_shape(lxt.CURSOR_BAR + 1),
+        for refused in (lambda: t.copy(lxt.SELECTION_PRIMARY + 1, ""), lambda: t.set_cursor_shape(lxt.CURSOR_HOLLOW + 1),
                         lambda: t.set_cluster(lxt.CLUSTER_FIRST - 1, "a"), lambda: t.set_link(0, "u:")):
             self.assertRaises(ValueError, refused)
         self.assertEqual([t.set_cluster(lxt.CLUSTER_FIRST, s) for s in ("e\u0301", "")], [True, False])

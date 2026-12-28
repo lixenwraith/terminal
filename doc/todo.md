@@ -378,6 +378,15 @@ where that one has no server or its server goes: one started later, or started
 again, is read by the next window alone. Closes with the one named tried again as
 focus comes in.
 
+## Which terminals keep a cursor's color is not known
+
+- Priority: P3
+- Affected files: `doc/window.md`, `terminal.go` (`SetCursorColor`)
+
+A terminal that takes OSC 12 and not 112 keeps a program's last color once that ends. Closes with
+a color set and given back in Konsole from 24.12 on, foot, WezTerm, iTerm2 and Windows Terminal,
+and where one keeps it, a program told how to ask for none.
+
 ## `NoRefreshWait` is not measured on a GPU
 
 - Priority: P1
@@ -443,18 +452,6 @@ Windows.
 `Frames` puts the underlines' colors behind a frame of cells and hands an encoder none, so
 an `android.View` with `Config.Raster` draws every underline in the text's color. Closes
 with the encoder handed them.
-
-## A host's cursor is in its cell's own colors
-
-- Priority: P3
-- Affected files: `frames.go` (`overlay`), `glyph/raster.go` (`drawCursor`)
-
-A host draws the cursor's lines in the cell's foreground and its block as the two
-colors swapped, so over a blank whose foreground a program left zero a bar is
-black, and over a cell of one color none of the three shows. A terminal has a
-color of its own for it. Closes with the cursor in white or black where the cell's
-two colors are too near each other to tell, by one rule for the raster and the
-records.
 
 ## liblxt's calls are not all safe from any thread
 

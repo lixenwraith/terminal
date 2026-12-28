@@ -25,8 +25,9 @@ type Host interface {
 	SetKeyReport(report KeyReport, allow KeySource) error
 }
 
-// CursorShape is a cursor's shape and whether it blinks, as DECSCUSR numbers
-// them; a number it has not is CursorDefault
+// CursorShape is a cursor's shape and whether it blinks, as DECSCUSR numbers them, and
+// behind those a hollow block, a host's alone: a terminal, which draws its own as its
+// window loses the focus, is asked for a block. Any other number is CursorDefault.
 type CursorShape uint8
 
 const (
@@ -37,32 +38,57 @@ const (
 	CursorUnderline
 	CursorBarBlink
 	CursorBar
+	CursorHollowBlink
+	CursorHollow
 )
 
-// known is s, or CursorDefault for a number DECSCUSR has not
+// known is s, or CursorDefault for a number no shape has
 func (s CursorShape) known() CursorShape {
-	if s > CursorBar {
+	if s > CursorHollow {
 		return CursorDefault
 	}
 	return s
 }
 
-// blinks is whether s does: DECSCUSR numbers each shape blinking at an odd number
-// and steady at the next
+// nested is s as a terminal has it
+func (s CursorShape) nested() CursorShape {
+	if s > CursorBar {
+		return s - CursorBar
+	}
+	return s
+}
+
+// blinks is whether s does: each shape blinks at an odd number and is steady at the next
 func (s CursorShape) blinks() bool { return s&1 != 0 }
 
 // steady is s without its blink, as a host draws it
 func (s CursorShape) steady() CursorShape { return max(s+s&1, CursorBlock) }
 
-// Cursor is a Terminal's cursor as a host draws it while Visible, over the cell at
-// X, Y: CursorBlock is the cell in reverse video, as a terminal draws its block,
-// CursorUnderline a line at its foot and CursorBar one down its left edge, both in
-// its foreground. It lies beside a frame's cells: to those a frame changes a host
-// adds the cells it drew the cursor over and those it is over now.
+// Cursor is a Terminal's cursor as a host draws it while Visible, over the cell at X, Y
+// in what Colors gives: CursorBlock is the cell in reverse video, as a terminal draws it,
+// CursorUnderline a line at its foot, CursorBar one down its left edge and CursorHollow one
+// around it. It lies beside a frame's cells: to those a frame changes a host adds the
+// cells it drew the cursor over and those it is over now.
 type Cursor struct {
 	X, Y    int
 	Visible bool
 	Shape   CursorShape
+	Color   color.RGB // its own, where Colored
+	Colored bool
+}
+
+// color is the cursor's own, RGB under ownColor, and 0 for none
+func (c Cursor) color() uint32 {
+	if c.Colored {
+		return ownColor | rgb(c.Color)
+	}
+	return 0
+}
+
+// recolored reports whether c is was but for its color
+func (c Cursor) recolored(was Cursor) bool {
+	was.Color, was.Colored = c.Color, c.Colored
+	return c == was
 }
 
 // Over is the cells of a frame of width by height cells the cursor is drawn over,
@@ -85,6 +111,60 @@ func (c Cursor) Over(cells []Cell, width, height int) (from, to int) {
 	return at + from, at + to
 }
 
+// Colors is what the cursor is drawn in over cell, first being the first of those Over
+// gives: its line, or its block's ground and the letter there. With no color of its own they
+// are the cell's two, but where first has those too near each other to tell: there it is white,
+// or black over a light ground, as a letter is that its block's color would hide.
+func (c Cursor) Colors(first, cell Cell) (ink, letter color.RGB) {
+	fg, bg := CellColors(cell)
+	return c.Shape.over(c.ink(first), fg, bg)
+}
+
+// ownColor marks a color as one that is there, black among them
+const ownColor = 1 << 24
+
+// ink is the one color the cursor has over all its cells, the first of them first: RGB under
+// ownColor, and 0 where it is in each one's foreground
+func (c Cursor) ink(first Cell) uint32 {
+	if c.Colored {
+		return c.color()
+	}
+	fg, bg := CellColors(first)
+	if ink := apart(fg, bg); ink != fg {
+		return ownColor | rgb(ink)
+	}
+	return 0
+}
+
+// over is a cursor of ink as s over a cell of fg on bg: its color, and the letter's there
+func (s CursorShape) over(ink uint32, fg, bg color.RGB) (color.RGB, color.RGB) {
+	own, letter := fg, fg
+	if ink != 0 {
+		own = unpack(ink)
+	}
+	if s.steady() == CursorBlock {
+		if letter = bg; ink != 0 {
+			letter = apart(bg, own)
+		}
+	}
+	return own, letter
+}
+
+// nearMost is the color.RedmeanDistance under which two colors are too near to tell: that
+// of black and #404040 is the last such of grays
+const nearMost = 9 << 12
+
+// apart is c, or where that is too near ground to tell white, and black on a light ground
+func apart(c, ground color.RGB) color.RGB {
+	switch {
+	case color.RedmeanDistance(c, ground) >= nearMost:
+		return c
+	case color.Luma(ground) < 128:
+		return color.RGB{R: 0xff, G: 0xff, B: 0xff}
+	}
+	return color.RGB{}
+}
+
 // hostTerm is a Host as a Terminal: Size, ColorMode, Blocked, Flush, Sync and
 // SetKeyReport are the embedded host's
 type hostTerm struct {
@@ -103,7 +183,7 @@ type hostTerm struct {
 	pumping   bool
 	finalized bool
 	cursor    Cursor      // as the program has it
-	changed   time.Time   // when it last did, which a blink counts from
+	changed   time.Time   // when it last did, its color aside, which a blink counts from
 	blinker   *time.Timer // wakes for a blink's next half
 }
 
@@ -252,9 +332,20 @@ func (t *hostTerm) SetCursorShape(shape CursorShape) {
 	t.setCursor(func(c *Cursor) { c.Shape = shape.known() })
 }
 
+func (t *hostTerm) SetCursorColor(rgb color.RGB, on bool) {
+	t.setCursor(func(c *Cursor) { c.colored(rgb, on) })
+}
+
+// colored gives the cursor a color, or with on false none
+func (c *Cursor) colored(rgb color.RGB, on bool) {
+	if c.Color, c.Colored = rgb, on; !on {
+		c.Color = color.RGB{}
+	}
+}
+
 // A cursor that blinks is shown and hidden in turn, blinkTime each from its last
-// change on, and rests shown once blinkMost have passed, some 15 seconds, so a
-// screen left alone takes no wakeups
+// change but of color on, and rests shown once blinkMost have passed, some 15
+// seconds, so a screen left alone takes no wakeups
 const (
 	blinkTime = 530 * time.Millisecond
 	blinkMost = 28
@@ -265,10 +356,13 @@ func (t *hostTerm) setCursor(set func(c *Cursor)) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	was := t.cursor
-	if set(&t.cursor); t.cursor != was {
-		t.changed = time.Now()
-		t.showCursor()
+	if set(&t.cursor); t.cursor == was {
+		return
 	}
+	if !t.cursor.recolored(was) {
+		t.changed = time.Now()
+	}
+	t.showCursor()
 }
 
 // showCursor hands a host that draws one the cursor, hidden in every other half of

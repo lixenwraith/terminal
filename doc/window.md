@@ -108,6 +108,47 @@ of pixels on, and is told both again at each cell a zoom or `SetCell` leaves.
   short. The window's states are read as the hints are told, since xfwm4 and icewm size
   it before they write them.
 
+## The cursor's color
+
+`SetCursorColor` gives the cursor a color of its own, in the window as on every host, and nested.
+It may be called at any rate, so a program may have the color change as the cursor stands.
+
+- A palette is the program's: it gives the color it means, and one so near its cell's background
+  that nobody sees it is drawn so. With none set the cursor is in its cell's foreground, but where
+  that is as near the background as black and `#404040`: there it is white, or black over a light
+  one. A block's letter is the background, or white or black by the same rule where the block's
+  color would hide it.
+- A change of color is a cursor that changed, as one that moved: the raster draws its cells and no
+  other, and a GPU takes their row. A host shows the newest color as it comes to draw, and a blink
+  keeps its turn.
+- Nested, a color goes in a frame's update, 14 bytes, the last one set and no other. With no frame
+  to come it goes on its own, one in 16 ms at most, and while the terminal takes nothing none waits
+  behind another: the last goes as it does again. For a hidden cursor none goes.
+- So thirty changes a second are 420 bytes, and any rate with no frame 875 at most; with frames
+  the pace bounds those ([pacing.md](pacing.md)) and a color each. No other bound is owed.
+
+What a terminal makes of it: set by OSC 12, `ESC ] 12 ; # rrggbb ESC \`, and given back by OSC 112
+where the program sets none, and by `Fini`, `Suspend`, `EmergencyReset` and the guard.
+
+- Known, by running each with a block and a bar: xterm 390, kitty 0.32.2, Alacritty 0.13.2 and
+  VTE 0.76 take both, and tmux 3.4 passes both on, a pane's color its own. GNU screen 4.9.1 and
+  Konsole 23.08 ignore both and show no stray text.
+- 112 gives back the color the terminal's settings have, not one another program set before by 12.
+- A terminal that takes 12 and not 112 keeps the program's last color once it ends. None was met.
+  Konsole has 12 in its source since September 2024, after the release run here: whether its
+  releases since take 112 is not known, nor what foot, WezTerm, iTerm2 and Windows Terminal do.
+- Of a text console, whose cursor is its own, nothing is asked, nor by a program under `NO_COLOR`.
+
+A second color, a letter's under a block or another, comes beside this one:
+
+- `Cursor` takes its RGB and whether it is there as two fields more, comparable as it is, and
+  `Terminal` a call of its own. `Cursor.Colors` gives a letter's.
+- The records need nothing for a letter: a block is its record's two colors. Any other is a pair of
+  words behind them, as the cursor's is under `0xfffffffe`, with a first word of its own from
+  `0xfffffffd` down to `0xf0000000`: a drawer passes over a pair it does not know
+  ([glyph](../glyph/README.md#frames)).
+- Nested, OSC 12 names the one color, and a terminal colors the letter by itself.
+
 ## Where the window has no cell
 
 The pixels past its whole cells, and all of them until its first frame, are
@@ -319,6 +360,101 @@ line of 24    15.4         58            14.8      55           105           55
   dpi was the 12x24: 0.55 ms in Go for a phone's screen of letters at a size not drawn before,
   0.12 at one that was, and 0.03 before, and some 100 KB handed over for 24. The drawer paints
   the view's own pixels, 1.8 times those of 12x24 cells at 16x32.
+
+## The cursor, measured
+
+A frame under a cursor over a screen of letters, `BenchmarkCursor` on Xvfb: v0.43.0, v0.44.0 and a
+second copy of v0.43.0 in turn nine times, on two cores of a VM, the medians, milliseconds.
+
+```
+                       GL's cells                            the server's copy
+                       1920x1080         3840x2160           1920x1080         3840x2160
+                       v0.43.0  v0.44.0  v0.43.0  v0.44.0    v0.43.0  v0.44.0  v0.43.0  v0.44.0
+the cursor alone changed
+a block, moved         21.5     20.8     83.8     87.6       0.084    0.083    0.179    0.184
+a bar, moved           21.6     21.0     84.0     81.9       0.084    0.083    0.172    0.184
+a block, recolored              20.8              85.1                0.083             0.179
+a bar, recolored                20.8              82.5                0.084             0.177
+a cell elsewhere changed
+no cursor              21.2     21.5     85.1     85.5       0.084    0.088    0.182    0.181
+a block                21.4     20.9     83.5     89.7       0.085    0.084    0.200    0.194
+an underline           21.6     21.3     86.5     87.3       0.083    0.086    0.188    0.189
+a bar                  22.4     21.2     87.2     84.4       0.085    0.086    0.193    0.189
+a bar in a color                21.0              84.5                0.085             0.183
+hollow                          21.5              81.6                0.087             0.192
+hollow in a color               21.4              85.3                0.083             0.187
+```
+
+- A cursor in another color is one that moved, by either. The rows v0.43.0 has moved by -5.3 to
+  +7.3 % by GL and by -3.1 to +7.1 by the copy, its second copy's by -5.9 to +4.6 and -8.1 to +3.6.
+- GL draws on the CPU here, every pixel whatever changed. A pixel looks up the mask for the cursor
+  once where it did for an underline and for a bar, at a place set once a frame: 160 million
+  instructions a frame of 1920x1080 for 164, counted by cachegrind on one thread. With that place
+  worked out at each pixel it took 177, and about 1 % more time.
+- `BenchmarkPresent`, seven rounds: the rows that change cells moved by -7.2 to +2.1 %, the second
+  copy's by -9.9 to +4.3, their means by -2.3 and -0.7. A frame that changed nothing, of 3,000 a
+  run, moved by +0.1 to +2.1 %, and by -1.2 to +2.4.
+- A page's draw of 1920x1080 by Chromium's software GL takes 36.3 ms, 36.0 before.
+
+By a GPU's cells on a desktop, v0.43.0, v0.44.0 and a second copy of v0.43.0 in turn, the medians.
+With its compositor, which takes a swap in some 8.4 ms, 18 runs of 60 frames, milliseconds a frame:
+
+```
+                        1920x1080                  3840x2160
+                        v0.43.0  v0.44.0  a copy   v0.43.0  v0.44.0  a copy
+the cursor alone changed
+a block, moved          8.39     8.49     8.48     8.39     8.55     8.51
+a bar, moved            8.32     8.57     8.67     8.48     8.38     8.37
+a block, recolored               8.54                       8.41
+a bar, recolored                 8.54                       8.59
+a cell elsewhere changed
+no cursor               8.64     8.46     8.50     8.43     8.47     8.44
+a block                 8.50     8.50     8.49     8.43     8.43     8.44
+an underline            8.71     8.49     8.49     8.44     8.55     8.55
+a bar                   8.34     8.37     8.54     8.39     8.49     8.39
+a bar in a color                 8.54                       8.49
+hollow                           8.48                       8.48
+hollow in a color                8.44                       8.46
+BenchmarkPresent
+14 % of cells           8.41     8.38     8.31     8.39     8.32     8.25
+every cell              8.35     8.49     8.38     8.42     8.47     8.42
+scrolled                8.45     8.43     8.35     8.39     8.38     8.45
+```
+
+Without it, a frame drawn and finished and never swapped (`WINDOW_BENCH_NO_SWAP=1`), 9 runs of
+1,000 frames, microseconds:
+
+```
+                        1920x1080                  3840x2160
+                        v0.43.0  v0.44.0  a copy   v0.43.0  v0.44.0  a copy
+the cursor alone changed
+a block, moved          240      227      243      290      281      292
+a bar, moved            246      226      237      291      274      288
+a block, recolored               225                        279
+a bar, recolored                 228                        277
+a cell elsewhere changed
+no cursor               243      235      236      293      285      292
+a block                 239      225      238      290      282      288
+an underline            237      230      243      289      284      289
+a bar                   242      229      238      292      282      290
+a bar in a color                 228                        276
+hollow                           234                        280
+hollow in a color                228                        282
+BenchmarkPresent
+14 % of cells           329      320      331      615      611      620
+every cell              525      510      522      1361     1352     1364
+scrolled                529      513      518      1352     1369     1352
+```
+
+- Without it every row of the cursor's that v0.43.0 has takes less, by 1.5 to 8.4 %, the copy's
+  between -3.9 and +2.6; `BenchmarkPresent`'s moved by -3.1 to +1.3 %, the copy's by -2.1 to +0.7.
+- With it none of v0.44.0's moved past chance: a cursor's by -2.5 to +2.9 %, the copy's by -2.5 to
+  +4.2. Those runs are of a build before the last, which told the shader of the cursor's line at
+  each frame and not as that changes.
+- Ahead of the swap that build took 0.03 to 0.28 ms more in each cursor's row, none past chance. A
+  frame there wakes from a wait of 7 ms, and swings by half; without the compositor the last
+  build's do not show it.
+- A recolored cursor's is a moved one's, either way.
 
 ## Measured
 

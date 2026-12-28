@@ -394,10 +394,10 @@ const scriptedPage = `(async function() {
 		const answer = { events: events.slice(), running: page.running, text: [2, 3, 4, 5].map(i => surface.text(cols + i)),
 			again: encoder.encode(cells.buffer, cols, rows), painted: painted.filter(p => p.startsWith('rgb(16,0,0)')),
 			glyphs: glyphs.slice(), cursor: [] };
-		for (const line of [0x80, 0x40]) {
-			tinted.length = 0;
-			page.post({ type: 'frame', data: new Uint8Array(Uint32Array.of(cols, rows, 1, cols + 2, 0x48, line << 24, 0).buffer) });
-			answer.cursor.push(tinted.join(' '));
+		for (const [line, half, ...ink] of [[0x80, 0], [0x40, 0], [0xc0, 0], [0xc0, 0x20, 0xfffffffd, 7, 0xfffffffe, 0x40506], [0xc0, 0x40]]) {
+			tinted.length = painted.length = 0;
+			page.post({ type: 'frame', data: new Uint8Array(Uint32Array.of(cols, rows, 1, cols + 2, 0x48, line << 24, half << 24, ...ink).buffer) });
+			answer.cursor.push([...tinted, painted.findLast(p => p.startsWith('rgb')).split(' ')[0]].join(' '));
 		}
 		glyphs.length = 0;
 		for (const width of [9, 8]) { // the H and a bold A drawn by the program, first at a cell the page has not
@@ -440,7 +440,8 @@ const scriptedPage = `(async function() {
 // TestAPageDrawsTheFramesItsOwnScriptEncodes: a page opened with a program of its
 // own script and no Go tells it the grid once open has returned, and draws and answers
 // the frame frame.js encoded: a style in its font, a wide rune's halves in two slots,
-// the cursor's lines over the cell a record marks. A glyph the program drew is that in its
+// the cursor's lines over the cell a record marks, a pair's halves around its own, in the color
+// behind the records where one is, past one it does not know. A glyph the program drew is that in its
 // slot, had it one or not, and one of another cell is not taken. It takes a title and a copy,
 // a refused one a notice.
 func TestAPageDrawsTheFramesItsOwnScriptEncodes(t *testing.T) {
@@ -462,13 +463,13 @@ func TestAPageDrawsTheFramesItsOwnScriptEncodes(t *testing.T) {
 	})
 	defer settle.Release()
 	js.Global().Call("eval", src).Call("then", settle, settle)
-	// The mask's slots are 8 pixels wide: U+FFFD, the seven lines, then the glyphs as they came
+	// The mask's slots are 8 pixels wide: U+FFFD, the ten lines, then the glyphs as they came
 	want := strings.NewReplacer("+fe0f", "\ufe0f", "+0301", "\u0301").Replace(`{"events":[{"type":"resize","cols":80,"rows":24},{"type":"cell","width":8,"height":16},{"type":"drawn"}],"running":true,"text":["H","i","一",""],` +
 		`"again":null,"painted":["rgb(16,0,0) 16 16 8 16","rgb(16,0,0) 24 16 8 16","rgb(16,0,0) 32 16 8 16","rgb(16,0,0) 40 16 8 16"],` +
-		`"glyphs":["� 0","H 64","i bold 72","一 italic 84","一 italic 84"],"cursor":["8 7","8 6"],` +
-		`"given":["A bold 96","given 200 0 64","given 201 0 96"],` +
-		`"clusters":[{"drawn":["❤+fe0f 108","❤+fe0f 108","❤ 120","A 128"],"text":["❤+fe0f","","❤+fe0f"],"own":["rgb(1,2,3) 0 0 8 16"]},` +
-		`{"drawn":["e+0301 120","e+0301 108","e+0301 108","B 136"],"text":["e+0301","","e+0301"],"own":["rgb(1,2,3) 0 0 8 16"]}],` +
+		`"glyphs":["� 0","H 88","i bold 96","一 italic 108","一 italic 108"],"cursor":["11 7 rgb(0,0,0)","11 6 rgb(0,0,0)","11 8 rgb(0,0,0)","15 9 rgb(4,5,6)","16 10 rgb(0,0,0)"],` +
+		`"given":["A bold 136","given 200 0 88","given 201 0 136"],` +
+		`"clusters":[{"drawn":["❤+fe0f 148","❤+fe0f 148","❤ 160","A 168"],"text":["❤+fe0f","","❤+fe0f"],"own":["rgb(1,2,3) 0 0 8 16"]},` +
+		`{"drawn":["e+0301 160","e+0301 148","e+0301 148","B 176"],"text":["e+0301","","e+0301"],"own":["rgb(1,2,3) 0 0 8 16"]}],` +
 		`"title":"notes","copied":["taken","refused"],"notices":["Not copied: Refused."]}`)
 	if got := <-done; got != want {
 		t.Fatalf("the page answered\n%s, want\n%s", got, want)

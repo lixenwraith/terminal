@@ -1585,7 +1585,7 @@ func TestACellAtItsLargestIsShown(t *testing.T) {
 						plane[y] = append(plane[y], terminal.Extra{Under: color.RGB{R: uint8(i), B: uint8(255 - i)}, Kind: terminal.UnderRGB})
 					}
 				}
-				w.SetCursor(terminal.Cursor{X: size[0] / 2, Y: size[1] / 2, Visible: true})
+				w.SetCursor(terminal.Cursor{X: size[0] / 2, Y: size[1] / 2, Visible: true, Shape: terminal.CursorBar})
 				w.FlushExtras(before, plane, size[0], size[1])
 				w.present()
 				w.SetCell(1000)
@@ -1646,8 +1646,9 @@ func (s *taker) release()       {}
 
 // TestAGPUDrawsACellAsTheRasterDoes: the probe's cells, every glyph of each face and of
 // those read at run time under each color rule and line, a pair among them, and the
-// cursor in each shape over a pair and a glyph, are the raster's pixels at cells from the
-// smallest to twice the font's own, and at one of an odd height
+// cursor in each shape over a pair, a glyph and one its own ground's color, in a color and in
+// none, are the raster's pixels at cells from the smallest to twice the font's own, and at one
+// of an odd height
 func TestAGPUDrawsACellAsTheRasterDoes(t *testing.T) {
 	screen(t)
 	runtime.LockOSThread()
@@ -1671,11 +1672,17 @@ func TestAGPUDrawsACellAsTheRasterDoes(t *testing.T) {
 			if page > 0 {
 				continue
 			}
-			for i, shape := range []terminal.CursorShape{terminal.CursorBlock, terminal.CursorUnderline, terminal.CursorBar} {
-				for _, x := range []int{0, 3, cols - 1 - i} { // a pair's left half, another's right, a glyph
-					w.SetCursor(terminal.Cursor{X: x, Y: i, Visible: true, Shape: shape})
-					w.present()
-					holds(t, w, frame, cols, len(frame)/cols, page, image.Rectangle{})
+			for i, shape := range []terminal.CursorShape{terminal.CursorBlock, terminal.CursorUnderline, terminal.CursorBar, terminal.CursorHollow} {
+				row := frame[i*cols:][:cols]
+				row[cols/2].Fg = row[cols/2].Bg
+				row[0], row[1] = terminal.Cell{Rune: '一', Fg: color.RGB{G: 200}, Attrs: terminal.AttrWide}, terminal.Cell{Attrs: terminal.AttrSpacer}
+				w.Flush(frame, cols, len(frame)/cols)
+				for _, x := range []int{0, 3, cols - 1 - i, cols / 2} { // a pair, two glyphs, a cell of one color
+					for _, colored := range []bool{false, true} {
+						w.SetCursor(terminal.Cursor{X: x, Y: i, Visible: true, Shape: shape, Color: color.RGB{G: 9, B: 250}, Colored: colored})
+						w.present()
+						holds(t, w, frame, cols, len(frame)/cols, page, image.Rectangle{})
+					}
 				}
 			}
 		}
@@ -1686,8 +1693,8 @@ func TestAGPUDrawsACellAsTheRasterDoes(t *testing.T) {
 }
 
 // TestTheCellsTakeTheRowsAFrameChanged: a frame's changed rows of cells are
-// uploaded, a row a plane and no other, with the rows the cursor left and came to;
-// a frame that changed nothing uploads and draws nothing
+// uploaded, a row a plane and no other, with the rows the cursor left and came to, or
+// was colored on; a frame that changed nothing uploads and draws nothing
 func TestTheCellsTakeTheRowsAFrameChanged(t *testing.T) {
 	screen(t)
 	runtime.LockOSThread()
@@ -1733,6 +1740,14 @@ func TestTheCellsTakeTheRowsAFrameChanged(t *testing.T) {
 	show("the cursor", 1, 7, 1, 7, 1, 7, 1)
 	w.SetCursor(terminal.Cursor{X: 1, Y: 1, Visible: true})
 	show("the cursor moved", 1, 1, 1, 1, 1, 1, 1, 7, 1, 7, 1, 7, 1)
+	for _, shape := range []terminal.CursorShape{terminal.CursorBar, terminal.CursorBlock} {
+		w.SetCursor(terminal.Cursor{X: 1, Y: 1, Visible: true, Shape: shape})
+		show("the cursor in another shape", 1, 1, 1, 1, 1, 1, 1)
+		w.SetCursor(terminal.Cursor{X: 1, Y: 1, Visible: true, Shape: shape, Color: color.RGB{R: 1}, Colored: true})
+		show("the cursor in a color", 1, 1, 1, 1, 1, 1, 1)
+		w.SetCursor(terminal.Cursor{X: 1, Y: 1, Visible: true, Shape: shape, Color: color.RGB{R: 99}, Colored: true})
+		show("and in another", 1, 1, 1, 1, 1, 1, 1)
+	}
 	p.step(4)
 	show("rows moved up by one", 1, 0, 9, 0, 9, 0, 9)
 }
@@ -1775,7 +1790,7 @@ func TestAFrameUploadsTheSlotsItMade(t *testing.T) {
 		if font.Fallback == nil {
 			most = font.Len() * w.cw * w.ch
 		}
-		const fixed = 7 + 3 // the lines, and ▯ in a column and across a pair
+		const fixed = 10 + 3 // the lines, and ▯ in a column and across a pair
 		if spare := rooms[0] - uploaded; len(rooms) != 1 || uploaded != fixed*size || spare < most-size || spare > most+1<<18 {
 			t.Errorf("the masks made have room for %v pixels, %d uploaded", rooms, uploaded)
 		}
@@ -1954,6 +1969,7 @@ func TestAResizeAndALostContextLeaveTheCellsWhole(t *testing.T) {
 		w.present()
 		held(k, rows)
 	}
+	w.SetCursor(terminal.Cursor{X: 4, Y: 1, Visible: true, Shape: terminal.CursorHollow, Color: color.RGB{G: 9, B: 250}, Colored: true})
 	show(0, cols, cfg.Rows)
 	// A manager sizes the window by whole cells, with no margin around them
 	width, height := w.winW, w.winH
@@ -2537,8 +2553,9 @@ func context(p presenter) *gpu {
 
 // benchWindow opens the window a benchmark draws in, showing frames by the
 // presenter named and never waiting on the display's refresh, and how a frame is
-// finished: on the GPU, or held by the server, the copy's own wait. Under a
-// compositor the swap still waits, which swapWait keeps apart.
+// finished: on the GPU, or held by the server, the copy's own wait. Under a compositor
+// the swap still waits, which swapWait keeps apart, and WINDOW_BENCH_NO_SWAP=1 leaves
+// it out: a frame is drawn and finished, and shown nowhere.
 func benchWindow(b *testing.B, cfg Config, with string) (*Window, func()) {
 	if os.Getenv("DISPLAY") == "" {
 		b.Skip("no X display")
@@ -2556,6 +2573,9 @@ func benchWindow(b *testing.B, cfg Config, with string) (*Window, func()) {
 		b.Cleanup(func() { eglSwapBuffers = swap })
 		eglSwapBuffers = func(dpy, surface uintptr) uint32 {
 			glFinish()
+			if os.Getenv("WINDOW_BENCH_NO_SWAP") != "" {
+				return 1
+			}
 			defer func(from time.Time) { swapWait += time.Since(from) }(time.Now())
 			return swap(dpy, surface)
 		}

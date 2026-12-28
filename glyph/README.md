@@ -129,8 +129,9 @@ offset     size   field
                   a pixel, 255 where it covers all of it and 0 where none
 ```
 
-Slots 0 to 6 are [lines](#lines): an underline single, double, curly and dotted, a
-strikethrough, and the cursor's underline and bar. Behind them are ▯ and the two halves of it
+Slots 0 to 9 are [lines](#lines): an underline single, double, curly and dotted, a
+strikethrough, the cursor's underline and bar, and its hollow block, whole and around a pair's
+left and right half. Behind them are ▯ and the two halves of it
 across a pair, where the font has one or a U+FFFD, and all those stay. `Texture.Frame` makes
 the others as a frame first names them, one for a glyph in a column and two for one in a pair,
 in the frame's order or where one was given up; a blank glyph has none and is painted as
@@ -172,18 +173,22 @@ offset  size  field
               background as 0xRRGGBB, the top byte of each its attributes
 ..      8*u   for each of those cells whose underline has a color of its own,
               in the same order, two words: its index and that color as
-              0xRRGGBB; u is what the frame's length leaves
+              0xRRGGBB
+..      8     0xfffffffe and a color, where the cursor over the frame is a
+              line in one that is not its cell's foreground, whether or not
+              a record holds it
 ```
 
-`android.View.Take` puts the slots its frame made behind that, where it made any: the
-word 0xffffffff, which is no cell's index, and what `Made` gave.
+Pairs run to the frame's end. No cell's index is as high as 0xf0000000: a drawer passes over a
+pair whose first word is and that it does not know, but for 0xffffffff, where the pairs end, as
+`android.View.Take` puts that word and what `Made` gave behind a frame that made slots.
 
 The attributes are `terminal.Attr`'s own bits, its low byte over the foreground
 and its high one over the background, so the top byte is no alpha: a drawer that
 takes a color as ARGB makes it 0xff. Reverse and dim are in the colors, so their
 bits are clear, as every bit not named here is. Two of those a cell's colors take
 stand here for the cursor, which `Frames` draws over the record of its cell, or
-both of a wide rune's: a line of its own is a bit, a block the two colors swapped:
+both of a wide rune's: a line of its own is a bit, a block the record's two colors:
 
 ```
 over the foreground        over the background
@@ -196,14 +201,18 @@ over the foreground        over the background
 0x80  the cursor's bar
 ```
 
+0x40 and 0x80 together are the cursor's hollow block, and then 0x20 or 0x40 over the background
+says that the cell is a pair's left or right half.
+
 A drawer paints the background, then the slot in the foreground, which is the
 glyph in its face already, then the lines over it: the slot of the underline's
-shape, 0 to 3, in its own color where the frame gives it one, then in the foreground
-slot 4 and the cursor's, 5 and 6. A wide rune is two records, a
-change to either half sending both, each with a slot of its own half, painted as any
-other: `Texture.Frame` clears the two bits, 0x20 and 0x40 over the background, by which
-`terminal.CellFrame` marks the halves. A blink is drawn steady here, its bit there for a
-drawer that would blink.
+shape, 0 to 3, in its own color where the frame gives it one, then slot 4 in the foreground,
+then the cursor's, 5, 6, or 7 to 9 around a cell or a pair's half, in the color the frame
+gives that or in the foreground. A wide rune is two records, a change to either half sending
+both, each with a slot of its own half, painted as any other: `Texture.Frame` clears the two
+bits, 0x20 and 0x40 over the background, by which `terminal.CellFrame` marks the halves, but
+for the hollow block over them. A blink is drawn steady here, its bit there for a drawer that
+would blink.
 
 `Raster.Frame`, the picture itself, for a drawer that cannot paint cells, the
 cursor `Raster.SetCursor` was handed last drawn in it:
@@ -226,7 +235,7 @@ to 24x48 for Hack's family. A pixel mixes the two colors as they are sent, by it
 ## Lines
 
 An underline, a strikethrough and the cursor's lines are drawn in code, on whole
-pixels, and all but the cursor's bar join from cell to cell. An underline of a color of
+pixels, and all but the cursor's bar and hollow block join from cell to cell. An underline of a color of
 its own (`Raster.FlushExtras`) keeps it whatever reverse and dim make of the cell's, and
 the other lines lie over it in the foreground. In a cell `w` by `h`,
 every division whole, a line is `thick = max(1, (h+8)/16)` rows and lies in the
@@ -241,7 +250,12 @@ every division whole, a line is `thick = max(1, (h+8)/16)` rows and lies in the
   rows, dot `i` from column `i*w/n`
 - a strikethrough: from row `(h*11/10 - thick)/2`
 - the cursor's: an underline of the last `max(1, (h+4)/8)` rows, and a bar of the
-  first `max(1, (w+4)/8)` columns
+  first `max(1, (w+4)/8)` columns; the hollow block is `thick` along each edge of its cell,
+  or of its pair
+
+The cursor is in a color of its own or in its cell's two, a block swapping them, but where they
+are too near each other to tell, white, or black over a light background
+(`terminal.Cursor.Colors`).
 
 `web/page.js` draws them by the same rule, which a test holds to these pixels.
 

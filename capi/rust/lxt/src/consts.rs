@@ -222,6 +222,8 @@ impl CursorShape {
     pub const UNDERLINE: CursorShape = CursorShape(4);
     pub const BAR_BLINK: CursorShape = CursorShape(5);
     pub const BAR: CursorShape = CursorShape(6);
+    pub const HOLLOW_BLINK: CursorShape = CursorShape(7);
+    pub const HOLLOW: CursorShape = CursorShape(8);
 }
 
 impl Selection {

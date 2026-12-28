@@ -8,6 +8,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/lixenwraith/color"
 )
 
 // paceAt is the time ms milliseconds past a fixed start
@@ -265,6 +267,40 @@ func TestATerminalIsProbedAndItsAnswerAwaited(t *testing.T) {
 	}
 	a.answer()
 	a.answer()
+}
+
+// The cursor's color, set with no frame to come, waits as a frame would for an answer or
+// the deadline of one that never comes, and is then the last one set
+func TestTheCursorsColorWaitsAsAFrameWould(t *testing.T) {
+	for _, answers := range []bool{true, false} {
+		synctest.Test(t, func(t *testing.T) {
+			a := &answerBackend{}
+			term := newTerm(a, ColorMode256)
+			if err := term.Init(); err != nil {
+				t.Fatal(err)
+			}
+			defer term.Fini()
+			synctest.Wait()
+			term.SetCursorVisible(true)
+			term.Flush([]Cell{{Rune: 'α'}}, 1, 1)
+			for i := range 4 {
+				term.SetCursorColor(color.RGB{R: uint8(i)}, true)
+				time.Sleep(2 * colorWait)
+			}
+			if got := a.written(); !term.Waits() || strings.Contains(got, "]12;") {
+				t.Fatalf("wrote %q before the probe was answered", got)
+			}
+			if answers {
+				a.answer()
+			}
+			time.Sleep(map[bool]time.Duration{true: 0, false: paceDead}[answers])
+			synctest.Wait()
+			if got := a.written(); strings.Count(got, "]12;") != 1 || !strings.Contains(got, "]12;#030000") {
+				t.Errorf("answered %v, wrote %q; want the last color set alone", answers, got)
+			}
+			a.answer()
+		})
+	}
 }
 
 // Stats counts the frames drawn, those a newer one replaced while they waited and

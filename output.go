@@ -27,6 +27,7 @@ type outputBuffer struct {
 	cursor      Cursor      // the caller's, where a frame ends while it is shown
 	cursorShown bool        // the terminal shows it
 	cursorShape CursorShape // the shape the terminal has it in
+	cursorColor uint32      // and the color, as Cursor.color has it
 	clearNext   bool        // the next frame clears the screen first, inside its synchronized update
 	rep         bool        // the terminal repeats the last character (REP), as Init's probe found
 
@@ -288,13 +289,16 @@ func (o *outputBuffer) flush(cells []Cell, width, height int) {
 	o.lastValid = false
 }
 
-// appendCursor brings the terminal's cursor to the caller's: hidden, or in its
-// shape, at its cell, kept within the screen, and shown
+// appendCursor brings the terminal's cursor to the caller's: hidden, or in its shape
+// and color, at its cell, kept within the screen, and shown
 func (o *outputBuffer) appendCursor(b []byte) []byte {
 	c := &o.cursor
 	if c.Visible {
-		if c.Shape != o.cursorShape {
-			b, o.cursorShape = appendCursorShape(b, c.Shape), c.Shape
+		if shape := c.Shape.nested(); shape != o.cursorShape {
+			b, o.cursorShape = appendCursorShape(b, shape), shape
+		}
+		if ink := c.color(); ink != o.cursorColor {
+			b, o.cursorColor = appendCursorColor(b, ink), ink
 		}
 		b = o.moveCursorTo(b, max(min(c.X, o.width-1), 0), max(min(c.Y, o.height-1), 0))
 	}
@@ -309,12 +313,15 @@ func (o *outputBuffer) appendCursor(b []byte) []byte {
 }
 
 // giveBack appends what leaves the screen to whoever had it before: the cursor
-// shown, in the terminal's own shape where it took another, the main screen,
-// auto-wrap on and no attribute
+// shown, in the terminal's own shape and color where it took others, the main
+// screen, auto-wrap on and no attribute
 func (o *outputBuffer) giveBack() {
 	b := o.buf
 	if o.cursorShape != CursorDefault {
 		b, o.cursorShape = appendCursorShape(b, CursorDefault), CursorDefault
+	}
+	if o.cursorColor != 0 {
+		b, o.cursorColor = appendCursorColor(b, 0), 0
 	}
 	b = append(append(b, csiCursorShow...), csiAltScreenExit...)
 	o.buf = append(append(b, csiAutoWrapOn...), csiSGR0...)
