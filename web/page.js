@@ -68,6 +68,7 @@ uniform vec2 u_grid;
 uniform vec4 u_src;
 uniform vec2 u_slots;
 uniform vec4 u_ink;
+uniform vec4 u_over;
 varying vec2 v_uv;
 float mask(float slot, vec2 at) {
     return texture2D(u_mask, (vec2(mod(slot, u_slots.x), floor(slot / u_slots.x)) + at) / u_slots).a;
@@ -89,12 +90,16 @@ void main() {
     float lines = floor(texture2D(u_lines, cuv).a * 255.0 + 0.5);
     if (mod(lines, 8.0) > 0.0) {
         vec3 under = fg.rgb;
-        if (lines >= 128.0) under = texture2D(u_under, cuv).rgb;
+        if (lines >= 64.0) under = texture2D(u_under, cuv).rgb;
         rgb = mix(rgb, under, mask(mod(lines, 8.0), fract(pos)));
     }
     if (mod(lines, 16.0) >= 8.0) rgb = mix(rgb, fg.rgb, mask(5.0, fract(pos)));
-    float over = mod(floor(lines / 16.0), 8.0);
-    if (over > 0.0) rgb = mix(rgb, mix(fg.rgb, u_ink.rgb, u_ink.a), mask(5.0 + over, fract(pos)));
+    lines = mod(lines, 64.0);
+    if (lines >= 16.0) {
+        vec2 at = u_over.xy;   // the mask's slot of the cursor's line, and of a pair's right half
+        if (lines >= 32.0) at = u_over.zw;
+        rgb = mix(rgb, mix(fg.rgb, u_ink.rgb, u_ink.a), texture2D(u_mask, (at + fract(pos)) / u_slots).a);
+    }
     gl_FragColor = vec4(rgb, 1.0);
 }`;
 
@@ -105,9 +110,10 @@ void main() {
     const SLOTS_MOST = 0xfffe;
     // Slots 1 to LINES are an underline single, double, curly and dotted, a
     // strikethrough, the cursor's underline and bar, and its hollow block, whole and a
-    // pair's halves. A cell keeps its underline's in a byte, STRUCK, the cursor's past the
-    // strikethrough's from OVER on, and OWN, for an underline in a color of its own
-    const LINES = 10, STRUCK = 8, OVER = 16, OWN = 128;
+    // pair's halves. A cell keeps its underline's in a byte, STRUCK, OVER where the cursor's
+    // line lies, with RIGHT around a pair's right half, and OWN, for an underline in a color
+    // of its own
+    const LINES = 10, STRUCK = 8, OVER = 16, RIGHT = 32, OWN = 64;
     // A record's attributes, as Go's Attr has them, and the cursor over its cell
     const BOLD = 1, ITALIC = 4, UNDERLINE = 8, CURSOR = 6, STRIKETHROUGH = 0x400, SHAPE = 11, WIDE = 0x2000, SPACER = 0x4000;
     // Where a cell's index would be behind a frame's records: the cursor's color follows
@@ -335,9 +341,10 @@ void main() {
         for (let i = 0, at = 3; i < n; i++, at += 4) {
             const idx = w[at], o = idx * 4, f = w[at + 2], b = w[at + 3], attrs = f >>> 24 | b >>> 24 << 8;
             const slot = slotOf(w[at + 1], attrs) + 1;
-            const over = attrs >> CURSOR & 3, half = attrs & WIDE ? 1 : attrs & SPACER ? 2 : 0;
+            const over = attrs >> CURSOR & 3, half = over < 3 ? 0 : attrs & WIDE ? 1 : attrs & SPACER ? 2 : 0;
+            if (over) d.over[half >> 1] = 5 + over + half;
             d.lines[idx] = (attrs & UNDERLINE ? 1 + (attrs >> SHAPE & 3) : 0) | (attrs & STRIKETHROUGH ? STRUCK : 0) |
-                (over < 3 ? over : over + half) * OVER;
+                (over ? OVER : 0) | (half > 1 ? RIGHT : 0);
             if (w[own] === idx) {
                 const c = w[own + 1], under = d.under || (d.under = new Uint8Array(cols * rows * 4));
                 under[o] = c >>> 16 & 255; under[o + 1] = c >>> 8 & 255; under[o + 2] = c & 255;
@@ -399,6 +406,7 @@ void main() {
         this.lines = null;              // and the lines over them
         this.under = null;              // an underline's own color, null while none has one
         this.ink = null;                // that of the cursor's line, null for its cell's
+        this.over = [0, 0];             // the slots of that line, the second a pair's right half's
         this.dirty = false;
         this.lost = false;
         canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); this.lost = true; });
@@ -436,7 +444,7 @@ void main() {
         gl.enableVertexAttribArray(pos);
         gl.vertexAttribPointer(pos, 2, gl.FLOAT, false, 0, 0);
         this.u = {};
-        for (const name of ['u_quad', 'u_grid', 'u_src', 'u_slots', 'u_fg', 'u_bg', 'u_mask', 'u_lines', 'u_under', 'u_ink']) {
+        for (const name of ['u_quad', 'u_grid', 'u_src', 'u_slots', 'u_fg', 'u_bg', 'u_mask', 'u_lines', 'u_under', 'u_ink', 'u_over']) {
             this.u[name] = gl.getUniformLocation(program, name);
         }
         this.tex = {};
@@ -508,6 +516,7 @@ void main() {
             gl.uniform4f(this.u.u_ink, ink[0] / 255, ink[1] / 255, ink[2] / 255, this.ink ? 1 : 0);
             this.dirty = false;
         }
+        gl.uniform4f(this.u.u_over, ...this.over.flatMap(slot => [slot % glyphs.cols, Math.floor(slot / glyphs.cols)]));
         const [fw, fh] = this.frame(), [ox, oy] = this.origin();
         gl.uniform4f(this.u.u_quad, -1 + 2 * ox / W, 1 - 2 * oy / H, 2 * fw / W, -2 * fh / H);
         gl.uniform4f(this.u.u_src, 0, 0, this.cols, this.rows);
@@ -529,7 +538,7 @@ void main() {
         if (!this.ctx) throw new Error('Canvas 2D is unavailable');
         this.cw = 0; this.ch = 0;
         this.cols = 0; this.rows = 0;
-        this.fg = null; this.bg = null; this.lines = null; this.under = null; this.ink = null;
+        this.fg = null; this.bg = null; this.lines = null; this.under = null; this.ink = null; this.over = [0, 0];
         this.masked = false;
         this.lost = false;
         this.picture = document.createElement('canvas');
@@ -578,8 +587,7 @@ void main() {
         if (slot >= 0) this.tint(slot, fg, o, x, y);
         if (lines & STRUCK - 1) this.tint(lines & STRUCK - 1, lines & OWN ? this.under : fg, o, x, y);
         if (lines & STRUCK) this.tint(5, fg, o, x, y);
-        const over = lines >> 4 & 7;   // the cursor's line
-        if (over) this.tint(5 + over, this.ink || fg, this.ink ? 0 : o, x, y);
+        if (lines & OVER) this.tint(this.over[lines & RIGHT ? 1 : 0], this.ink || fg, this.ink ? 0 : o, x, y);
     };
 
     // tint paints a slot of the mask at x, y in the color of the cell at o

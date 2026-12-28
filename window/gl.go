@@ -632,6 +632,7 @@ type drawer struct {
 	cols, rows int              // its size
 	whole      bool             // the planes' textures are not of that size
 	ink        [3]float32       // the color of the cursor's line, below 0 for its cell's foreground
+	over       [2]int           // the slots of that line, a pair's right half's the second
 	limit      int32            // the pixels a side a texture holds
 	at         [uniforms]int32  // where the shader's uniforms are
 }
@@ -655,6 +656,8 @@ const (
 	uCell
 	uSheet
 	uInk
+	uOver
+	uRight
 	uniforms
 )
 
@@ -663,7 +666,7 @@ const cursorInk = 0xfffffffe
 
 var (
 	samplerNames = [textures]string{"fore\x00", "back\x00", "slots\x00", "under\x00", "mask\x00"}
-	uniformNames = [uniforms]string{"grid\x00", "cell\x00", "sheet\x00", "ink\x00"}
+	uniformNames = [uniforms]string{"grid\x00", "cell\x00", "sheet\x00", "ink\x00", "over\x00", "right\x00"}
 )
 
 // A pixel is the window's, counted from the frame's corner, and no glyph is scaled. Every
@@ -676,7 +679,7 @@ precision highp sampler2D;
 #endif
 varying vec2 uv;
 uniform sampler2D fore, back, slots, under, mask;
-uniform vec2 grid, cell;
+uniform vec2 grid, cell, over, right; // the last two where the mask has the cursor's line
 uniform vec3 sheet, ink;
 
 // How much of pixel at of a cell a slot covers, in 64ths: a texel is the nearest share of 255
@@ -704,11 +707,13 @@ void main() {
 		else rgb = f.bgr;
 	}
 	if (flag(b.a, 4.0) > 0.0 && level(4.0, at) > 0.0) rgb = f.bgr;
-	float over = floor(f.a / 64.0); // the cursor's line, 0 for none
-	if (over > 2.0) over += mod(floor(b.a / 32.0), 4.0); // around a pair's half
-	if (over > 0.0 && level(4.0 + over, at) > 0.0) {
-		if (ink.r < 0.0) rgb = f.bgr;
-		else rgb = ink;
+	if (f.a >= 64.0) { // under the cursor's line
+		if (b.a >= 64.0) at += right;
+		else at += over;
+		if (texture2D(mask, (at + 0.5) / sheet.xy).a > 0.5) {
+			if (ink.r < 0.0) rgb = f.bgr;
+			else rgb = ink;
+		}
 	}
 	gl_FragColor = vec4(rgb / 255.0, 1.0);
 }` + "\x00"
@@ -858,6 +863,10 @@ func (d *drawer) take(frame []byte) bool {
 		copy(d.planes[texFore][4*i:], rec[8:12])
 		copy(d.planes[texBack][4*i:], rec[12:16])
 		le.PutUint32(d.planes[texSlot][4*i:], le.Uint32(rec[4:])+1)
+		if line := int(rec[11] >> 6); line != 0 { // the cursor's
+			half := int(rec[15] >> 5 & 3)
+			d.over[half/2] = 4 + line + half
+		}
 		if len(under) >= 8 && int(le.Uint32(under)) == i {
 			d.planes[texSlot][4*i+3] = 0xff
 			copy(d.planes[texUnder][4*i:], under[4:8])
@@ -917,6 +926,9 @@ func (d *drawer) paint(w *Window) bool {
 		glViewport(int32(x), int32(w.winH-y-fh), int32(fw), int32(fh))
 		glUniform2f(d.at[uGrid], float32(d.cols), float32(d.rows))
 		glUniform3f(d.at[uInk], d.ink[0], d.ink[1], d.ink[2])
+		for i, slot := range d.over {
+			glUniform2f(d.at[uOver+i], float32(slot/d.per*d.cw), float32(slot%d.per*d.ch))
+		}
 		glDrawArrays(glTriangleStrip, 0, 4)
 	}
 	return d.swap(w)
