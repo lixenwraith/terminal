@@ -378,15 +378,6 @@ where that one has no server or its server goes: one started later, or started
 again, is read by the next window alone. Closes with the one named tried again as
 focus comes in.
 
-## The cursor's color is not measured on a GPU
-
-- Priority: P2
-- Affected files: `window/gl.go` (`cellSource`), `doc/window.md`
-
-A pixel looks the mask up once for the cursor's line, at a place and in a color set once a frame,
-where v0.43.0 did twice. It was timed on Mesa's software GL alone. Closes with `BenchmarkCursor`
-on a GPU, of v0.43.0 and of v0.44.0, in `doc/window.md`.
-
 ## Which terminals keep a cursor's color is not known
 
 - Priority: P3

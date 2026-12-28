@@ -390,11 +390,38 @@ hollow in a color               21.4              85.3                0.083     
 - GL draws on the CPU here, every pixel whatever changed. A pixel looks up the mask for the cursor
   once where it did for an underline and for a bar, at a place set once a frame: 160 million
   instructions a frame of 1920x1080 for 164, counted by cachegrind on one thread. With that place
-  worked out at each pixel it took 177, and about 1 % more time. A GPU's figures are owed.
+  worked out at each pixel it took 177, and about 1 % more time.
 - `BenchmarkPresent`, seven rounds: the rows that change cells moved by -7.2 to +2.1 %, the second
   copy's by -9.9 to +4.3, their means by -2.3 and -0.7. A frame that changed nothing, of 3,000 a
   run, moved by +0.1 to +2.1 %, and by -1.2 to +2.4.
 - A page's draw of 1920x1080 by Chromium's software GL takes 36.3 ms, 36.0 before.
+
+By a GPU's cells on a desktop whose compositor takes a swap in some 8.4 ms, the three in turn 18
+times: milliseconds ahead of the swap, the median frame less its median swap.
+
+```
+                       1920x1080                   3840x2160
+                       v0.43.0  v0.44.0  a copy    v0.43.0  v0.44.0  a copy
+the cursor alone changed
+a block, moved         0.91     1.20     1.12      1.09     1.19     1.36
+a bar, moved           1.02     1.29     1.15      1.15     1.17     1.25
+a block, recolored              1.22                        1.27
+a bar, recolored                1.02                        1.37
+a cell elsewhere changed
+no cursor              1.05     1.01     1.10      1.16     1.27     1.24
+a block                1.07     1.21     0.93      1.23     1.23     1.22
+an underline           1.08     1.05     0.99      1.25     1.40     1.22
+a bar                  0.96     1.09     0.95      1.16     1.31     1.17
+a bar in a color                1.19                        1.25
+hollow                          1.31                        1.24
+hollow in a color               1.28                        1.24
+```
+
+- With its swap each is one of the compositor's, 8.4 to 8.6 ms by v0.44.0. No row of it or of
+  `BenchmarkPresent` moved past chance; those that change cells, wide runes no frame had brought
+  apart, by -2.5 to +2.9 %, and the copy's by -2.5 to +4.2.
+- What is ahead of the swap moved by -0.4 to +0.4 ms over both, the copy's as far: less than that
+  these rounds do not tell. A recolored cursor's is a moved one's, 1.2 ms.
 
 ## Measured
 
