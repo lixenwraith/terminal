@@ -12,6 +12,7 @@ import (
 
 	"github.com/lixenwraith/color"
 	"github.com/lixenwraith/terminal"
+	"github.com/lixenwraith/terminal/glyph"
 )
 
 // wayland is a Window on a Wayland compositor. The window's own surface is its backdrop, a
@@ -31,6 +32,8 @@ type wayland struct {
 	bar                                       *bar    // the window's own, nil until it has had one
 	crown                                     int     // how high that is over the cells, 0 for none now
 	title                                     string
+	method                                    method
+	letters                                   *glyph.Textures // the bar's and the method's, apart from the cells', whose drawer keeps count of its own
 
 	width, height int              // the window's, less a bar of its own
 	want          [2]int           // the grid it opens for
@@ -67,7 +70,7 @@ type asked struct {
 }
 
 func newWayland(w *Window) *wayland {
-	y := &wayland{Window: w, ask: asked{can: capable{true, true, true}}, per: w.density, scale: ratio{1, 1}, ours: true, going: true, onto: map[uintptr]bool{}}
+	y := &wayland{Window: w, ask: asked{can: capable{true, true, true}}, letters: glyph.NewTextures(w.font), per: w.density, scale: ratio{1, 1}, ours: true, going: true, onto: map[uintptr]bool{}}
 	w.way, w.detectable, w.calls = y, true, make(chan func())
 	return y
 }
@@ -290,21 +293,9 @@ func (y *wayland) scaled() ratio {
 	return y.scale
 }
 
-// spareMost is the most logical pixels of a window that its cells' surface leaves, less than a
-// cell of most sizes
-const spareMost = 15
-
 // whole is the size of the cells' surface along n logical pixels of the window's: the largest
 // that is whole pixels of the screen, or at a scale that has none so near the nearest to that
-func (y *wayland) whole(n int) int {
-	best := n
-	for less := n; less >= max(n-spareMost, 1); less-- {
-		if y.scale.off(less) < y.scale.off(best) {
-			best = less
-		}
-	}
-	return best
-}
+func (y *wayland) whole(n int) int { return y.scale.whole(n, -1, 1) }
 
 // sized is the cells' surface in pixels of the screen
 func (y *wayland) sized() [2]int {
@@ -338,6 +329,7 @@ func (y *wayland) dress() bool {
 	if y.bar != nil {
 		y.dressBar()
 	}
+	y.dressMethod()
 	y.fill(&y.patch, y.back, y.width, y.height)
 	y.send(y.view, 2, y.width, y.height)
 	y.send(y.surface, 6)
@@ -382,7 +374,8 @@ func (y *wayland) commit(do func() bool) bool {
 		y.moved, y.due = false, true
 		width, height := y.whole(y.width), y.whole(y.height)
 		y.send(y.cellsView, 2, width, height)
-		y.send(y.over, 1, (y.width-width)/2, (y.height-height)/2)
+		inset := y.inset()
+		y.send(y.over, 1, inset[0], inset[1])
 	}
 	together := y.due
 	if together {
@@ -467,6 +460,7 @@ func (y *wayland) pump() bool {
 		return false
 	}
 	y.going = y.going && y.follow()
+	y.attend()
 	y.flush()
 	return y.going
 }
@@ -489,7 +483,7 @@ func (y *wayland) release() {
 		y.win = 0
 	}
 	y.unseat()
-	all := []*patch{&y.patch}
+	all := []*patch{&y.patch, &y.method.over}
 	if y.bar != nil {
 		all = append(all, &y.bar.strip, &y.bar.ground, &y.bar.shade)
 	}

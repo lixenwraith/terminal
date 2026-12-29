@@ -145,6 +145,9 @@ var protocols = []struct {
 	{"wp_viewport", 1, "destroy: set_source:ffff set_destination:ii", ""},
 	{"wp_fractional_scale_manager_v1", 1, "destroy: get_fractional_scale:no", ""},
 	{"wp_fractional_scale_v1", 1, "destroy:", "preferred_scale:u"},
+	{"zwp_text_input_manager_v3", 1, "destroy: get_text_input:no", ""},
+	{"zwp_text_input_v3", 1, "destroy: enable: disable: set_surrounding_text:sii set_text_change_cause:u set_content_type:uu " +
+		"set_cursor_rectangle:iiii commit:", "enter:?o leave:?o preedit_string:?sii commit_string:?s delete_surrounding_text:uu done:u"},
 	{"zxdg_output_manager_v1", 1, "destroy: get_xdg_output:no", ""},
 	{"zxdg_output_v1", 1, "destroy:", "logical_position:ii logical_size:ii done:"},
 	{"zxdg_decoration_manager_v1", 1, "destroy: get_toplevel_decoration:no", ""},
@@ -321,6 +324,22 @@ func (r ratio) of(n int) int { return (2*n*r.pixels + r.to) / (2 * r.to) }
 func (r ratio) off(n int) int {
 	part := n * r.pixels % r.to
 	return min(part, r.to-part)
+}
+
+// spareMost is the most logical pixels a length of a window's goes without, or beyond, to be whole
+// ones of the screen, less than a cell of most sizes
+const spareMost = 15
+
+// whole is the length of n logical pixels and the spareMost next ones, up or down by step, that is
+// the nearest to whole pixels, the first of those: none under least
+func (r ratio) whole(n, step, least int) int {
+	best := n
+	for i := 1; i <= spareMost && n+i*step >= least; i++ {
+		if at := n + i*step; r.off(at) < r.off(best) {
+			best = at
+		}
+	}
+	return best
 }
 
 func (r ratio) float() float64 { return float64(r.pixels) / float64(r.to) }
