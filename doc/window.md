@@ -127,13 +127,13 @@ for any desktop.
 - A cluster's runes reach the window by `SetCluster`, from any goroutine, and wait for its
   next frame: its thread, which alone draws, gives those named since to the masks of every
   size ahead of the frame.
-- Where the renderer is the CPU's (llvmpipe, softpipe, swrast), where EGL or no
-  GL library loads, or where no context starts, the X server copies that picture
-  instead. On Wayland there is nothing to copy: a raster draws straight into memory the
-  compositor reads (`glyph.Raster.DrawIn`). It may hold one picture for a while, so there
-  are two or three, each with a raster that brings it from its own last frame to the newest,
-  and it is told of the rows that differ from the last one shown. An X display whose default visual is not 24- or 32-bit TrueColor, a byte
-  a channel, keeps GL's software renderer and the picture as a texture.
+- Where the renderer is the CPU's (llvmpipe, softpipe, swrast), where EGL or no GL library loads,
+  or where no context starts, the X server copies that picture instead. On Wayland there is nothing
+  to copy: a raster draws straight into memory the compositor reads (`glyph.Raster.DrawIn`). It may
+  hold one picture for a while, so there are two or three, each with a raster that brings it from
+  its own last frame to the newest, and it is told of the rows that differ from the last one shown.
+  An X display whose default visual is not 24- or 32-bit TrueColor, a byte a channel, keeps GL's
+  software renderer and the picture as a texture.
 - llvmpipe's cost is its draw: it samples the texture for every pixel of the
   window on the CPU, then hands the server the result whole. The copy draws
   nothing past the raster, and sends each run of rows a frame drew (`XPutImage`).
@@ -252,8 +252,9 @@ GL's cells, on the CPU
 
 ## The cell and the window manager
 
-On Wayland a window sizes itself by its cell ([above](#what-differs-on-wayland)). An X window manager resizes a window by the step its size hints give it, from a base
-of pixels on, and is told both again at each cell a zoom or `SetCell` leaves.
+On Wayland a window sizes itself by its cell ([above](#what-differs-on-wayland)). An X window
+manager resizes a window by the step its size hints give it, from a base of pixels on, and is told
+both again at each cell a zoom or `SetCell` leaves.
 
 - The pixels the window has past whole cells are the base, so its size is one the steps
   reach. With no base openbox, metacity, KWin and mutter resize the window as the hints
