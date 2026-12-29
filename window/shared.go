@@ -181,7 +181,7 @@ func (s *shared) idle(w *Window) (idle *leaf) {
 		}
 	}
 	if s.leaves = kept; idle == nil {
-		b, err := s.way.buffer(s.way.shm, w.winW, w.winH)
+		b, err := s.way.buffer(s.way.shm, w.winW, w.winH, xrgb8888)
 		if err != nil {
 			return nil
 		}

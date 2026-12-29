@@ -8,13 +8,12 @@ Under Linux and FreeBSD `Open` takes a Wayland compositor where one is, and else
 program chooses neither, and no call or event of the window's is another on either.
 
 - It is a Wayland window where `WAYLAND_DISPLAY` is set, its libraries load, and the compositor
-  answers, has all that a window needs, and draws title bars. Where one of these is not so the
-  window is X11's, through XWayland where that runs.
+  answers and has all that a window needs. Where one of these is not so the window is X11's,
+  through XWayland where that runs.
 - A user has every window of every program on one of them by the variable `TERMINAL_WINDOW`,
   `x11` or `wayland`. No other is tried then: where that one is not to be had `Open` returns why.
-- GNOME draws no title bar for a Wayland window, so the window is X11's there. With
-  `TERMINAL_WINDOW=wayland`, or with no `DISPLAY`, it opens bare: no title, no buttons and no
-  edge to drag, which leaves GNOME's own keys (Super and a drag, Alt+F4, Super+Up).
+- GNOME draws no title bar for a Wayland window, so the window
+  [draws its own](#a-title-bar-of-its-own) there.
 - The libraries are opened at run time: `libwayland-client.so.0` from 1.20 on and
   `libxkbcommon.so.0`, or the window is X11's; `libwayland-egl.so.1`, or no GPU draws;
   `libEGL.so.1` and a GL library, as on X11; and `libwayland-cursor.so.0` for a compositor that
@@ -27,6 +26,8 @@ What a compositor is asked for, and what a window has where it is not there:
 - `wl_compositor` 4, `wl_subcompositor`, `wl_shm`, `xdg_wm_base` and `wp_viewporter`: it is X11's.
 - `wp_fractional_scale_manager_v1`: the screens' scale in whole numbers, which the compositor
   shrinks to a fractional one: smooth, and not sharp.
+- `zxdg_output_manager_v1`: the scale as it was named, rounded or not.
+- `zxdg_decoration_manager_v1`: a title bar of the window's own.
 - `wp_cursor_shape_manager_v1`: the pointer of the user's theme, by `libwayland-cursor`.
 - `zwp_primary_selection_device_manager_v1`: no primary selection, as on Windows.
 - `xdg_system_bell_v1`: a bell nobody hears.
@@ -43,6 +44,11 @@ scale is stretched all the same where the two differ by a rounding.
 - So the cells are on a surface of their own over the window's, a subsurface, whose size is always
   a whole number of the screen's pixels: steps of 4 logical pixels at 1.25, 2 at 1.5, 5 at 1.6. A
   whole number added to an edge rounds as the edge does, and no pixel is stretched at any place.
+- A scale of no such step under 16, as GNOME's 1.7391 of a 1920x1080 screen, has the size that is
+  nearest whole pixels of the last 16: a fifth of a pixel off at the most, and 15 logical ones spared.
+- GNOME gives a screen a scale that makes its logical size whole, 1.4953 for 2560x1440 at "150 %", and
+  names it in 120ths, 1.4917, by which every window there is stretched. A screen whose logical size has
+  its mode's own shape tells the scale by the two (`zxdg_output_v1`), and that is taken.
 - The window's own surface is the backdrop, one pixel that the compositor stretches, and shows
   past the cells by less than such a step. A compositor that draws on the CPU fades a pixel it
   stretches, so that one gets a picture of the window's size.
@@ -56,11 +62,14 @@ Run and read back from the screen, by GL's cells, by GL's picture and by the mem
   screen, and in any order of those and of zooms: no pixel other than the raster's.
 - Hyprland 0.57.2 at 1, 1.2, 1.25, 1.333, 1.5 and 2, by GL's cells and by the memory, tiled with its
   gaps, round corners and borders: the same. That was in an emulated machine with no GPU.
-- alterm at 1.25 under sway, Hyprland and, by `TERMINAL_WINDOW=wayland`, GNOME 46: its text is that of
-  a screen at 1 with a line as many pixels tall, no pixel other, where through XWayland a tenth to a
+- alterm at 1.4953 under GNOME 46, which names 1.4917: no pixel other, 21,644 of 171,072 before.
+- alterm at 1.25 under sway, Hyprland and GNOME 46, there under a bar of its own: its text is that of a
+  screen at 1 with a line as many pixels tall, no pixel other, where through XWayland a tenth to a
   sixth of them are.
 - On a desktop, by its GPU's cells: Hyprland at 1.6, a tile among others, the same. By hand there:
   workspaces, a zoom, keys, both selections, the pointer, tiles resized and full screen.
+- On a desktop under GNOME at 1: the window opens, its GPU's cells draw it, and GNOME says that a frame
+  was shown. Its pixels were not read back, which GNOME lets no program do.
 - A screen turned off, one taken away, and GL's context lost meanwhile, under sway: the newest frame
   is there as it comes back. No machine that slept was tried.
 - Not run: KDE's KWin, FreeBSD, and NVIDIA's driver so far as is known.
@@ -68,7 +77,8 @@ Run and read back from the screen, by GL's cells, by GL's picture and by the mem
 `WINDOW_TEST_WAYLAND=$WAYLAND_DISPLAY go test -count=1 -run PixelForPixel -v .` in `window/` opens
 a window on the desktop it is run on, reads the screen back by the compositor's screencopy
 (Hyprland, sway) and says whether it is pixel for pixel at the scale there. A pointer that the
-compositor draws over it, and the corners it rounds, are left out.
+compositor draws over it, and the corners it rounds, are left out. GNOME lets no program read the
+screen: there it says which presenter drew, `"cells"` on a GPU, and that a frame of it was shown.
 
 A compositor stretches a window itself while it animates its size, as Hyprland does one that opens
 or is moved to another tile: its letters are then soft, for as long as that lasts, some tenths of a
@@ -80,6 +90,28 @@ fainter than the rest. `x11` in `TERMINAL_WINDOW` has every window back on XWayl
 `hl.env("TERMINAL_WINDOW", "x11")` in Hyprland's `hyprland.lua`, `env = TERMINAL_WINDOW,x11` in the
 `hyprland.conf` of an older one, or `export TERMINAL_WINDOW=x11` in the profile of the user's shell
 for any desktop.
+
+## A title bar of its own
+
+Where the compositor draws none, as GNOME, or leaves it to the window, the window has one over its
+cells: its title in its own font, and the buttons to minimize, to maximize and to close it.
+
+- A drag of it moves the window, two presses within 0.4 s maximize it or give it back its size, and
+  the right button opens the compositor's menu. A button does its own as it is let go over it. The
+  edges are dragged from 10 logical pixels around the window, in its shadow.
+- Its color is the backdrop's (`Config.Backdrop`, `SetBackdrop`) mixed toward white, or black over a
+  light one, and less so without the focus: a program's bar goes with its colors.
+- It is 38 logical pixels high at the most, in whole pixels of the screen as the cells are, and not
+  part of the grid: a window opens at the `Cols` and `Rows` asked for under it. In full screen there
+  is none, and what the compositor cannot do has no button.
+- It is drawn on the CPU as something of it changes, half a millisecond in a window as large as a 4K
+  screen, and no frame of the cells waits for it or has more to do.
+- GNOME's own settings of title bars are not read: which buttons, on which side, and what a double
+  click does.
+
+Each of these was run by a pointer under GNOME Shell 46 with no screen, at 1.25: every edge and corner,
+a tile, full screen and back, with alterm, one that opens maximized too, and vif as it opens. By hand on a desktop, with alterm at
+1: a drag of the bar and the button that maximizes and gives back.
 
 ## What differs on Wayland
 
@@ -103,7 +135,8 @@ for any desktop.
   table. Its user has the window on X11 by `TERMINAL_WINDOW=x11`.
 - `Config.Class` is the window's app id ([below](#whose-window-it-is)). A title longer than 1,024
   bytes is cut, as one request carries no more.
-- A finger on a touchpad scrolls a step in 10 logical pixels, as through XWayland.
+- A finger on a touchpad scrolls a step in 10 logical pixels, as through XWayland. One on a touch
+  screen does nothing, nor does a pen, which XWayland has press as a mouse.
 - Which screen a window opens on, and where, is the compositor's to say.
 
 ## A GPU, or the server's copy

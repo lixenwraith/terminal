@@ -52,7 +52,7 @@ type wheel struct {
 // theme is the user's pointer in pictures, for a compositor with no shapes
 type theme struct {
 	loaded, surface, view uintptr
-	scale                 int
+	scale                 ratio
 }
 
 // listen binds the seat and what the window hears of it
@@ -349,9 +349,12 @@ func (c *composer) feed(sym uint64) (text string, kept bool) {
 
 // pointed takes a pointer's events
 func (y *wayland) pointed(event uint32, a *wlArgs) {
+	if y.steer(event, a) {
+		return
+	}
 	switch event {
 	case 0:
-		y.aim(a.uint(0))
+		y.aim(a.uint(0), arrow)
 		y.moveTo(a.fixed(2), a.fixed(3))
 	case 1:
 		for i, bit := range [...]uint32{stateButton1, stateButton2, stateButton3} {
@@ -393,7 +396,7 @@ func (y *wayland) pointed(event uint32, a *wlArgs) {
 // more has a pixel's own corner on it at any scale
 func (y *wayland) moveTo(x, at float64) {
 	pixel := func(v float64, of int) int {
-		return int(math.Floor((v + 1.0/512 - float64((of-y.whole(of))/2)) * float64(y.scale) / scaleOne))
+		return int(math.Floor((v + 1.0/512 - float64((of-y.whole(of))/2)) * y.scale.float()))
 	}
 	y.px, y.py = pixel(x, y.width), pixel(at, y.height)
 	y.point(heldButton(y.state), terminal.MouseActionMove)
@@ -464,12 +467,11 @@ func (y *wayland) scroll() {
 	}
 }
 
-// aim gives the pointer its arrow as it comes in: the compositor's own, or the picture the
-// user's theme has of it
-func (y *wayland) aim(serial uint32) {
+// aim gives the pointer a shape: the compositor's own, or the picture the user's theme has of
+// it. serial is that of its coming in.
+func (y *wayland) aim(serial uint32, as pointerShape) {
 	if y.shape != 0 {
-		const arrow = 1
-		y.send(y.shape, 1, serial, arrow)
+		y.send(y.shape, 1, serial, as.number)
 		return
 	}
 	if loadCursor() != nil {
@@ -477,7 +479,7 @@ func (y *wayland) aim(serial uint32) {
 	}
 	t := &y.theme
 	if t.scale != y.scale {
-		size := pointerSize(os.Getenv("XCURSOR_SIZE")) * y.scale / scaleOne
+		size := pointerSize(os.Getenv("XCURSOR_SIZE")) * y.scale.pixels / y.scale.to
 		loaded := wlThemeLoad(cmp.Or(os.Getenv("XCURSOR_THEME"), "default"), int32(size), y.shm)
 		if loaded == 0 {
 			return
@@ -487,19 +489,19 @@ func (y *wayland) aim(serial uint32) {
 		}
 		t.loaded, t.scale = loaded, y.scale
 	}
-	arrow := wlThemeCursor(t.loaded, "default")
-	if arrow == nil {
-		arrow = wlThemeCursor(t.loaded, "left_ptr")
+	cursor := wlThemeCursor(t.loaded, as.names[0])
+	if cursor == nil {
+		cursor = wlThemeCursor(t.loaded, as.names[1])
 	}
-	if arrow == nil || arrow.images == 0 {
+	if cursor == nil || cursor.images == 0 {
 		return
 	}
 	if t.surface == 0 {
 		t.surface = y.make(y.surfaces, 0, "wl_surface", 0)
 		t.view = y.make(y.views, 1, "wp_viewport", 0, t.surface)
 	}
-	image := *arrow.image
-	points := func(pixels uint32) int { return (int(pixels)*scaleOne + y.scale/2) / y.scale }
+	image := *cursor.image
+	points := func(pixels uint32) int { return ratio{y.scale.to, y.scale.pixels}.of(int(pixels)) }
 	y.send(t.surface, 1, wlCursorPicture(image), 0, 0)
 	y.send(t.view, 2, max(points(image.width), 1), max(points(image.height), 1))
 	y.send(t.surface, 9, 0, 0, int(image.width), int(image.height))

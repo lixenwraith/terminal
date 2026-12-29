@@ -174,9 +174,9 @@ regular; `atlas.HackFamily` has the bold and the italics too.
 `CGO_ENABLED=0 go build` builds it, for these three systems alone: a program
 built for other targets too opens the window in a file under that constraint.
 
-- Linux and FreeBSD: a Wayland window where a compositor is that draws title bars, and
-  else X11's; a user has either by `TERMINAL_WINDOW=wayland` or `x11`
-  ([doc/window.md](doc/window.md#wayland-or-x11)). On Wayland the cells are drawn at the
+- Linux and FreeBSD: a Wayland window where a compositor is, with a title bar of its own
+  where that draws none, and else X11's; a user has either by `TERMINAL_WINDOW=wayland` or
+  `x11` ([doc/window.md](doc/window.md#wayland-or-x11)). On Wayland the cells are drawn at the
   screen's own pixels at any scale, a fractional one too, and `Density` is that scale times
   `Config.Scale`; what else differs there is
   [listed](doc/window.md#what-differs-on-wayland).

@@ -557,6 +557,14 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   `org.gnome.Mutter.DisplayConfig`'s `ApplyMonitorsConfig` (the experimental feature
   `scale-monitor-framebuffer` on), its overview closed by the property `OverviewActive`, notices off,
   and `org.gnome.Shell.Screenshot`. `mutter --nested` draws at the logical size and shows no scale.
+- That shell is driven too, by `org.gnome.Shell.Eval`: `Clutter`'s default seat makes a virtual pointer
+  and keyboard, and `global.get_window_actors()` tells each window's place, size and state. It reads
+  desktop entries of folders that were there as it started.
+- sway sends no pointer to a floating window's surfaces past the window's geometry, so a bar's edges
+  are tested by events made up. Its `rect` has its own border in it, `window_rect` has not.
+- GNOME's first word to a window that opens maximized is that size, and then 0 by 0 for whatever it
+  was to be: a gesture is run from a window opened in each state. sway's first word is always 0 by 0.
+- A place given for `show_window_menu` is the window's surface's, which begins under the bar.
 
 ## termbench
 

@@ -361,16 +361,6 @@ a zoom or a resize moves the grid: on X11 the context's `XNSpotLocation`
 (`XSetICValues`), which ibus and fcitx5 both followed in the style the window
 asks for, and on Windows `ImmSetCandidateWindow`.
 
-## A Wayland window has no title bar of its own
-
-- Priority: P1
-- Affected files: `window/window_wayland.go`, `window/window_unix.go` (`hosts`)
-
-GNOME draws none for a Wayland window, so the window is X11's there, stretched at a fractional
-scale. Closes with a bar the window draws where the compositor has no `zxdg_decoration_manager_v1`
-or leaves it to the window: its title, three buttons, a drag, a double click, the window's menu
-and edges to resize it by, on a surface beside the cells'; and `hosts` then refusing no such one.
-
 ## A Wayland window reads no input method
 
 - Priority: P1
@@ -379,6 +369,15 @@ and edges to resize it by, on a surface beside the cells'; and `hosts` then refu
 Dead keys and Compose sequences alone are composed there: who uses ibus or fcitx has the window on
 X11 by `TERMINAL_WINDOW`. Closes with `zwp_text_input_v3`: its text posted as typed, what is being
 composed drawn at the cursor, and the cursor's cell told to it.
+
+## A Wayland window has no touch screen or pen
+
+- Priority: P2
+- Affected files: `window/seat.go`
+
+XWayland turns the first finger, and a pen, into the pointer; a compositor sends them to a window
+that asks by `wl_touch` and `zwp_tablet_manager_v2`, which this one does not. Closes with both as the
+pointer's left button, over the cells and the window's own bar.
 
 ## An active input method takes a game's letters
 
