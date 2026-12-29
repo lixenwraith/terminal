@@ -197,7 +197,8 @@ built for other targets too opens the window in a file under that constraint.
   ([doc/window.md](doc/window.md#whose-window-it-is)).
 - `Config.Backdrop` is the window's color where it has no cell: past its whole cells,
   and all over from its opening to its first frame. It is black unless named; a
-  program with a background of its own names that.
+  program with a background of its own names that, and `SetBackdrop` another while the
+  window is open, which the next frame flushed takes.
 - `Config.NoRefreshWait` has a GPU's window on X11 show a frame without waiting for the
   screen's refresh, so what a key changed is seen up to a whole one sooner. With no
   compositor a frame may be shown torn, and a program that flushes without end has 250 a

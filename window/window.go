@@ -52,7 +52,8 @@ type Config struct {
 	// Windows has none.
 	Class string
 	// Backdrop is the color of the window where it has no cell: the pixels past its whole
-	// cells, and all of them from its opening to its first frame; black where none is named
+	// cells, and all of them from its opening to its first frame; black where none is named,
+	// and until SetBackdrop names another
 	Backdrop color.RGB
 	// NoRefreshWait has GL show a frame with no wait for the screen's refresh, up to a whole
 	// one: a frame after a rest is shown at once, and those of a program that flushes without
@@ -74,7 +75,6 @@ type Window struct {
 	density float64 // the window's pixels to a dp
 	keeps   glyph.Zoom
 	odd     bool                             // Config.OddLines
-	back    color.RGB                        // Config.Backdrop
 	leaves  struct{ paste, fullscreen bool } // the chords left to the program
 	events  chan terminal.Event
 	ready   chan struct{} // a frame is waiting to be drawn
@@ -99,6 +99,8 @@ type Window struct {
 	sync           bool
 	cursor         terminal.Cursor
 	named          map[rune]string // the clusters what draws the frames was not told
+	edge           color.RGB       // the backdrop, and whether no frame has taken it yet
+	edging         bool
 	// What the window's thread is told and has not done, the newest of its kind: a
 	// copy to and a paste from each Selection, a title, a bell, a cell's size, and
 	// full screen or back
@@ -111,6 +113,8 @@ type Window struct {
 
 	// Owned by the window's thread
 	native
+	back       color.RGB // the backdrop frames are drawn on, and whether none has been yet
+	edged      bool
 	sizes      *glyph.Textures
 	tex        *glyph.Texture // of the zoom's cell, and what draws with it
 	raster     *glyph.Raster
@@ -169,6 +173,7 @@ func newWindow(cfg Config) *Window {
 		density: float64(max(cfg.Scale, 1)),
 		keeps:   cfg.Zoom,
 		odd:     cfg.OddLines,
+		edge:    cfg.Backdrop,
 		back:    cfg.Backdrop,
 		events:  make(chan terminal.Event, eventQueue),
 		ready:   make(chan struct{}, 1),
@@ -267,6 +272,41 @@ func (w *Window) SetCursor(c terminal.Cursor) {
 		case w.ready <- struct{}{}:
 		default:
 		}
+	}
+}
+
+// edgeWait is how long a backdrop waits for the frame it was set ahead of, a refresh at 60 Hz
+const edgeWait = 16 * time.Millisecond
+
+// SetBackdrop has the window in c where it has no cell, as Config.Backdrop had it. The next
+// frame flushed takes it, so cells and edge change at once; with none in 16 ms the edge is
+// drawn by itself, and nothing is where the window shows none or is in c already.
+func (w *Window) SetBackdrop(c color.RGB) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.edge == c {
+		return
+	}
+	if w.edge = c; w.edging {
+		return
+	}
+	w.edging = true
+	time.AfterFunc(edgeWait, func() {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if w.edging {
+			select {
+			case w.ready <- struct{}{}:
+			default:
+			}
+		}
+	})
+}
+
+// takeEdge has the frame being taken drawn on the backdrop set by now; mu held
+func (w *Window) takeEdge() {
+	if w.edging = false; w.edge != w.back {
+		w.back, w.edged = w.edge, true
 	}
 }
 
@@ -391,6 +431,7 @@ func (w *Window) rasterize() {
 	}
 	w.plane = part(w.plane, w.extras, x, y, width, height)
 	w.tellNames(w.raster)
+	w.takeEdge()
 	w.posted, w.sync = time.Time{}, false
 	w.mu.Unlock()
 	if sync {

@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"image"
+	"maps"
 	"math/bits"
 	"math/rand/v2"
 	"os"
@@ -2205,25 +2206,21 @@ func TestWhereNoCellIsTheWindowIsItsBackdrop(t *testing.T) {
 			defer runtime.UnlockOSThread()
 			var pictures [][]byte // each other than the last
 			mapped, reads := false, false
-			for _, s := range append(slices.Clone(xSyms), symbol{"eglSwapBuffers", &eglSwapBuffers}) {
-				call := reflect.ValueOf(s.fptr).Elem()
-				was := reflect.ValueOf(call.Interface())
-				defer call.Set(was)
-				call.Set(reflect.MakeFunc(call.Type(), func(args []reflect.Value) []reflect.Value {
-					got := was.Call(args)
-					if mapped = s.name == "XMapWindow" || mapped && s.name != "XDestroyWindow"; mapped && !reads {
-						reads = true // calls of its own
-						windows.Range(func(_, w any) bool {
-							if now := shown(t, w.(*Window)); len(pictures) == 0 || !bytes.Equal(now, pictures[len(pictures)-1]) {
-								pictures = append(pictures, now)
-							}
-							return true
-						})
-						reads = false
-					}
-					return got
-				}))
-			}
+			defer wrapped(func(name string) {
+				if strings.HasPrefix(name, "gl") {
+					return // a read in the middle of a frame finishes half of one
+				}
+				if mapped = name == "XMapWindow" || mapped && name != "XDestroyWindow"; mapped && !reads {
+					reads = true // calls of its own
+					windows.Range(func(_, w any) bool {
+						if now := shown(t, w.(*Window)); len(pictures) == 0 || !bytes.Equal(now, pictures[len(pictures)-1]) {
+							pictures = append(pictures, now)
+						}
+						return true
+					})
+					reads = false
+				}
+			})()
 			cfg := Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 8, Backdrop: color.RGB{R: 0x2e, G: 0x9c, B: 0xf1}}
 			w, err := openWith(cfg, with)
 			if err != nil {
@@ -2251,6 +2248,141 @@ func TestWhereNoCellIsTheWindowIsItsBackdrop(t *testing.T) {
 				}
 			}
 			holds(t, w, p.cells, cfg.Cols, cfg.Rows, 0, image.Rectangle{})
+		})
+	}
+}
+
+// wrapped has after told the name of each call of Xlib's, and of GL's that uploads, clears,
+// draws or swaps, once that is done, until what it returns is called
+func wrapped(after func(name string)) (unwrap func()) {
+	var unwraps []func()
+	for _, s := range append(slices.Clone(xSyms), symbol{"eglSwapBuffers", &eglSwapBuffers}, symbol{"glClear", &glClear},
+		symbol{"glTexImage2D", &glTexImage2D}, symbol{"glTexSubImage2D", &glTexSubImage2D}, symbol{"glDrawArrays", &glDrawArrays}) {
+		call := reflect.ValueOf(s.fptr).Elem()
+		if call.IsNil() {
+			continue // of a library that is not there
+		}
+		was := reflect.ValueOf(call.Interface())
+		unwraps = append(unwraps, func() { call.Set(was) })
+		call.Set(reflect.MakeFunc(call.Type(), func(args []reflect.Value) []reflect.Value {
+			got := was.Call(args)
+			after(s.name)
+			return got
+		}))
+	}
+	return func() {
+		for _, unwrap := range unwraps {
+			unwrap()
+		}
+	}
+}
+
+// TestABackdropSetIsTheEdgesFromTheNextFrame: a backdrop set while the window is open goes
+// with the frame flushed behind it, in one swap of GL's, or by itself where none comes, the
+// frame held drawn again by GL with nothing uploaded and no cell of it by the server. No
+// picture on the way has an edge in a third color. The color it has already draws nothing,
+// nor does one in a window with no edge, which a resize then uncovers in it.
+func TestABackdropSetIsTheEdgesFromTheNextFrame(t *testing.T) {
+	xvfb(t)
+	lib, err := purego.Dlopen(libX11, purego.RTLD_NOW|purego.RTLD_GLOBAL)
+	if err != nil {
+		t.Skip(err)
+	}
+	var xResizeWindow func(dpy, win uintptr, w, h uint32) int32
+	purego.RegisterLibFunc(&xResizeWindow, lib, "XResizeWindow")
+	draws := []string{"XPutImage", "XCopyArea", "XClearArea", "glTexImage2D", "glTexSubImage2D", "glClear", "glDrawArrays", "eglSwapBuffers"}
+	for _, with := range presenters {
+		t.Run(with, func(t *testing.T) {
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+			cfg := Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 8, Backdrop: color.RGB{R: 0x10, G: 0x20, B: 0x30}}
+			w, err := openWith(cfg, with)
+			if err != nil {
+				t.Skip(err)
+			}
+			defer w.release()
+			resize := func(width, height int) {
+				t.Helper()
+				xResizeWindow(w.dpy, w.win, uint32(width), uint32(height))
+				for until := time.Now().Add(time.Second); w.winW != width && time.Now().Before(until); {
+					xSync(w.dpy, 0)
+					w.pump()
+				}
+				if w.winW != width || w.winH != height {
+					t.Fatalf("the window is %dx%d, want %dx%d", w.winW, w.winH, width, height)
+				}
+			}
+			p := newPlayer(cfg)
+			flush := func() { w.Flush(p.cells, cfg.Cols, cfg.Rows) }
+			// drawn is what the next frame draws by, and each edge a picture on the way has: read
+			// after each call that shows a thing, GL's swap alone among its own
+			drawn := func(edges bool) (calls map[string]int, seen []color.RGB) {
+				calls = map[string]int{}
+				reads := false
+				defer wrapped(func(name string) {
+					if reads || !slices.Contains(draws, name) {
+						return
+					}
+					calls[name]++
+					if edges && (name[0] == 'X' || name == "eglSwapBuffers") {
+						reads = true
+						rgb := shown(t, w)
+						if of := (color.RGB{R: rgb[0], G: rgb[1], B: rgb[2]}); !slices.Contains(seen, of) {
+							seen = append(seen, of)
+						}
+						reads = false
+					}
+				})()
+				w.present()
+				return calls, seen
+			}
+			const wide, high = 5, 9
+			whole := [2]int{w.winW, w.winH}
+			resize(whole[0]+wide, whole[1]+high)
+			flush()
+			w.present()
+			was, next := cfg.Backdrop, color.RGB{R: 0xf0, G: 0xe0, B: 0xd0}
+
+			p.step(1)
+			w.SetBackdrop(next)
+			flush()
+			calls, seen := drawn(true)
+			if with != "ximage" && calls["eglSwapBuffers"] != 1 {
+				t.Errorf("a frame and its backdrop: %v, want one swap", calls)
+			}
+			if i := slices.IndexFunc(seen, func(c color.RGB) bool { return c != was && c != next }); i >= 0 {
+				t.Errorf("a frame and its backdrop: the edge was %v on the way from %v to %v", seen[i], was, next)
+			}
+			holds(t, w, p.cells, cfg.Cols, cfg.Rows, 1, image.Rectangle{})
+
+			alone := color.RGB{R: 0x40, G: 0x50, B: 0x60}
+			<-w.ready // the frame's
+			w.SetBackdrop(alone)
+			select {
+			case <-w.ready:
+			case <-time.After(5 * time.Second):
+				t.Fatal("no frame came, and nothing has the window draw its edge")
+			}
+			want := map[string]int{"glClear": 1, "glDrawArrays": 1, "eglSwapBuffers": 1}
+			if with == "ximage" {
+				want = map[string]int{"XClearArea": 4}
+			}
+			if calls, _ = drawn(false); !maps.Equal(calls, want) {
+				t.Errorf("a backdrop alone is drawn by %v, want %v", calls, want)
+			}
+			holds(t, w, p.cells, cfg.Cols, cfg.Rows, 2, image.Rectangle{})
+
+			w.SetBackdrop(alone)
+			if calls, _ = drawn(false); len(calls) > 0 {
+				t.Errorf("the backdrop it has is drawn by %v, want nothing", calls)
+			}
+			resize(whole[0], whole[1])
+			w.SetBackdrop(next)
+			if calls, _ = drawn(false); len(calls) > 0 {
+				t.Errorf("with no edge to show, a backdrop is drawn by %v, want nothing", calls)
+			}
+			resize(whole[0]+wide, whole[1]+high)
+			holds(t, w, p.cells, cfg.Cols, cfg.Rows, 3, image.Rectangle{})
 		})
 	}
 }

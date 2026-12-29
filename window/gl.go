@@ -14,6 +14,7 @@ import (
 	"unsafe"
 
 	"github.com/ebitengine/purego"
+	"github.com/lixenwraith/color"
 	"github.com/lixenwraith/terminal"
 	"github.com/lixenwraith/terminal/glyph"
 )
@@ -52,6 +53,7 @@ var (
 	xDefaultColormap    func(dpy uintptr, screen int32) uintptr
 	xAllocColor         func(dpy, colormap uintptr, c *xColor) int32
 	xCreateSimpleWindow func(dpy, parent uintptr, x, y int32, w, h, border uint32, borderPixel, background uint64) uintptr
+	xSetBackground      func(dpy, win uintptr, pixel uint64) int32
 	xCreatePixmap       func(dpy, drawable uintptr, w, h, depth uint32) uintptr
 	xFreePixmap         func(dpy, pixmap uintptr) int32
 	xDestroyWindow      func(dpy, win uintptr) int32
@@ -279,7 +281,7 @@ var xSyms = []symbol{
 	{"XOpenDisplay", &xOpenDisplay}, {"XCloseDisplay", &xCloseDisplay},
 	{"XDefaultScreen", &xDefaultScreen}, {"XRootWindow", &xRootWindow},
 	{"XDefaultColormap", &xDefaultColormap}, {"XAllocColor", &xAllocColor},
-	{"XCreateSimpleWindow", &xCreateSimpleWindow},
+	{"XCreateSimpleWindow", &xCreateSimpleWindow}, {"XSetWindowBackground", &xSetBackground},
 	{"XCreatePixmap", &xCreatePixmap}, {"XFreePixmap", &xFreePixmap},
 	{"XDestroyWindow", &xDestroyWindow}, {"XSelectInput", &xSelectInput},
 	{"XStoreName", &xStoreName}, {"XInternAtom", &xInternAtom},
@@ -447,8 +449,20 @@ func (g *gpu) attach(w *Window) error {
 		interval = 0
 	}
 	eglSwapInterval(g.display, interval)
-	glClearColor(float32(w.back.R)/255, float32(w.back.G)/255, float32(w.back.B)/255, 1)
+	clearTo(w.back)
 	return nil
+}
+
+// clearTo is the color the context clears the window to
+func clearTo(c color.RGB) { glClearColor(float32(c.R)/255, float32(c.G)/255, float32(c.B)/255, 1) }
+
+// recolored has the context and the server take a backdrop that is new with the frame, and
+// reports whether a frame of width by height pixels leaves the window any of it to show
+func (g *gpu) recolored(w *Window, width, height int) bool {
+	if w.edged {
+		clearTo(w.back)
+	}
+	return w.recolored(width, height)
 }
 
 // setup has the context draw a frame as a texture
@@ -566,10 +580,11 @@ func (g *gpu) cell(w *Window) {
 }
 
 // show has the raster draw the newest frame posted, takes what that changed into
-// the texture, and draws it where that took any or the cell changed
+// the texture, and draws it where that took any, or the cell or the edge changed
 func (g *gpu) show(w *Window) {
 	w.rasterize()
-	if g.upload(w.raster) || g.stale {
+	took := g.upload(w.raster)
+	if g.recolored(w, g.texW, g.texH) || took || g.stale {
 		g.draw(w)
 	}
 }
@@ -812,7 +827,7 @@ func (d *drawer) SetCluster(n rune, runes string) {
 
 // show takes the newest frame posted into the cells' textures, the rows its cells
 // or the cursor over them changed, and the slots it made into the mask's, and draws where
-// that took any or the cell changed
+// that took any, or the cell or the edge changed
 func (d *drawer) show(w *Window) {
 	w.mu.Lock()
 	d.frames.FlushExtras(w.frame, w.extras, w.frameW, w.frameH)
@@ -821,6 +836,7 @@ func (d *drawer) show(w *Window) {
 		d.frames.Sync()
 	}
 	d.frames.SetCursor(w.cursor)
+	w.takeEdge()
 	w.posted, w.sync = time.Time{}, false
 	w.mu.Unlock()
 	frame := d.frames.Take()
@@ -832,7 +848,8 @@ func (d *drawer) show(w *Window) {
 			made = made[8+n*size:]
 		}
 	}
-	if d.take(frame) || d.stale {
+	took := d.take(frame)
+	if d.recolored(w, d.cols*d.cw, d.rows*d.ch) || took || d.stale {
 		d.draw(w)
 	}
 }

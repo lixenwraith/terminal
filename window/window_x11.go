@@ -13,6 +13,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/lixenwraith/color"
 	"github.com/lixenwraith/terminal"
 	"golang.org/x/sys/unix"
 )
@@ -266,9 +267,8 @@ func (w *Window) create(cfg Config) error {
 		xFreePixmap(w.dpy, xCreatePixmap(w.dpy, root, 1, 1, 1))
 	}
 	// The background is the server's to draw, from the map on and wherever a resize uncovers
-	c := xColor{red: uint16(w.back.R) * 0x101, green: uint16(w.back.G) * 0x101, blue: uint16(w.back.B) * 0x101}
-	xAllocColor(w.dpy, xDefaultColormap(w.dpy, screen), &c)
-	w.win = xCreateSimpleWindow(w.dpy, root, 0, 0, uint32(w.winW), uint32(w.winH), 0, c.pixel, c.pixel)
+	back := w.pixel(w.back)
+	w.win = xCreateSimpleWindow(w.dpy, root, 0, 0, uint32(w.winW), uint32(w.winH), 0, back, back)
 	xSelectInput(w.dpy, w.win, xEventMask)
 	if xkbSetDetectableAutoRepeat != nil {
 		var supported int32
@@ -298,6 +298,24 @@ func (w *Window) create(cfg Config) error {
 	w.openIM()
 	xMapWindow(w.dpy, w.win)
 	return nil
+}
+
+// pixel is c as the screen's default colormap has it
+func (w *Window) pixel(c color.RGB) uint64 {
+	of := xColor{red: uint16(c.R) * 0x101, green: uint16(c.G) * 0x101, blue: uint16(c.B) * 0x101}
+	xAllocColor(w.dpy, xDefaultColormap(w.dpy, xDefaultScreen(w.dpy)), &of)
+	return of.pixel
+}
+
+// recolored gives the server a backdrop that is new with the frame, for what a resize
+// uncovers, and reports whether a frame of width by height pixels leaves the window any of it
+func (w *Window) recolored(width, height int) bool {
+	if !w.edged {
+		return false
+	}
+	w.edged = false
+	xSetBackground(w.dpy, w.win, w.pixel(w.back))
+	return width < w.winW || height < w.winH
 }
 
 // identify names the window's program ahead of its map, as a manager reads that once then: the

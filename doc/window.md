@@ -152,7 +152,7 @@ A second color, a letter's under a block or another, comes beside this one:
 ## Where the window has no cell
 
 The pixels past its whole cells, and all of them until its first frame, are
-`Config.Backdrop`.
+`Config.Backdrop`, and from `SetBackdrop` on the color that names.
 
 - An X window is made with it as its background, which the server draws from the map on,
   ahead of any call of the window's, and wherever a resize uncovers. The server's copy
@@ -160,6 +160,12 @@ The pixels past its whole cells, and all of them until its first frame, are
 - On Windows it is the brush of the window's device context. The system has the window
   erased as it shows it, ahead of its first paint, and that fills it; once there is a frame
   an erase fills nothing, or a dragged edge would flicker.
+- Set while the window is open it goes with the next frame flushed, so cells and edge change at
+  once, and with none in 16 ms by itself: at any rate of calls 60 times a second at most. The
+  server clears the pixels past the cells and touches none of a cell's, Windows fills them, and
+  GL draws the frame it holds again, with nothing uploaded.
+- Nothing is drawn for the color there is, nor where the cells leave the window no pixel: the
+  color is then what a resize uncovers.
 
 ## Whose window it is
 
