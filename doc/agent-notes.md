@@ -660,6 +660,15 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   program waits before it reads `Size`; tmux's own grid is `capture-pane -p`, since xterm
   under it draws a joined emoji wider than tmux counts it.
 
+## The terminal's own colors
+
+- What a terminal answers is read by a script on its `/dev/tty` that writes a question and DA1 and
+  logs each read with its time. VTE runs a program by `Vte.Terminal` from `gir1.2-vte-2.91`, under
+  the system's own Python (`/usr/bin/python3.12`), which `python3` may not be. foot needs a Wayland
+  seat, which weston has on Xvfb by `--backend=x11` and not by `--backend=headless`.
+- Which bytes behind a cut answer are the terminal's is told by the read they came in. What no
+  read tells apart, hex digits typed in the read of an answer that ends in some, goes with it.
+
 ## Cursor, title and clipboard
 
 - A cursor call sent alone shows only in what a terminal was sent: scratch's

@@ -159,6 +159,18 @@ type Terminal interface {
 	// a terminal that keeps titles back the one it had
 	SetTitle(title string)
 
+	// AskColors asks the terminal for its own colors, and an EventColors follows once it has
+	// answered for each it has, or two seconds on where it never does; no call waits, nor any
+	// frame or key. Where the terminal tells of a change (mode 2031), as of one light for one
+	// dark, they are asked for again, and an EventColors follows where one is another: of any
+	// other terminal the program asks again. A text console, or a program shown no color, is
+	// asked nothing, and a host answers at once with what its cells are drawn in
+	AskColors(which ...TermColor)
+
+	// Color is one of the terminal's own colors as it last answered, known false for one not
+	// asked for or not answered
+	Color(which TermColor) (c color.RGB, known bool)
+
 	// Copy hands text to sel, where any program's paste finds it, and reports whether
 	// it went: a terminal is sent it whole as OSC 52 or, past 512 KiB, not at all, and
 	// a host takes what its clipboard does. It says so at once, waiting on no write and
@@ -277,6 +289,7 @@ type termImpl struct {
 	titled      bool // the terminal shows title, over the one it keeps for Fini
 	title       string
 	copies      [SelectionPrimary + 1]*string // the last copy to each, made while suspended
+	colors      termColors
 
 	// The signals that close the terminal: whether SetSignalMode has them taken,
 	// the channel they come on while they are, and the event one posts
@@ -509,6 +522,7 @@ func (t *termImpl) Init() error {
 	t.input.write = t.keyWrite
 	t.input.status, t.input.trip, t.input.lost = t.answer, t.trip, t.lose
 	t.input.closed = t.exchanged
+	t.input.colors.questions, t.input.colors.answered, t.input.colors.again = t.colorQuestions, t.colorAnswered, t.colorsAgain
 	if t.input.console = backendConsole(t.backend); t.input.console != nil {
 		t.input.keysRaw, t.input.keysCooked = t.keysRaw, t.keysCooked
 	}
@@ -597,6 +611,9 @@ func (t *termImpl) Suspend() error {
 	if t.focus || t.protoFocus {
 		o.buf = append(o.buf, csiFocusOff...)
 	}
+	if t.colors.told {
+		o.buf = append(o.buf, csiSchemesOff...)
+	}
 	t.giveBackLocked()
 	t.idleLocked(finiDrainTimeout)
 	t.settleLocked()
@@ -630,6 +647,11 @@ func (t *termImpl) Suspend() error {
 	if t.focus || t.protoFocus {
 		t.focusOnLocked()
 	}
+	if t.colors.told { // and asked for again, as no change was told of meanwhile
+		o.buf = t.schemesOnLocked(o.buf)
+		t.colors.due = t.colors.wanted
+		t.input.askColors(false)
+	}
 	if w, h := t.backend.Size(); w != o.width || h != o.height {
 		t.postSize(w, h)
 	}
@@ -654,6 +676,7 @@ func (t *termImpl) giveBackLocked() {
 	titlePushed.Store(false)
 	cursorShaped.Store(false)
 	cursorColored.Store(false)
+	schemesOn.Store(false)
 	t.sendLocked()
 }
 
@@ -718,6 +741,9 @@ func (t *termImpl) Fini() {
 		keyProtoPushed.Store(false)
 	}
 	t.setFocusLocked(false, false)
+	if t.colors.told {
+		o.buf = append(o.buf, csiSchemesOff...)
+	}
 	t.sendLocked()
 	// Answers to requests out are read here rather than typed into the shell
 	t.settleLocked()
@@ -1645,6 +1671,7 @@ const (
 	modeTitle // over the one the terminal keeps
 	modeShape // the cursor's, and its color
 	modeColor
+	modeSchemes // changes of the terminal's own colors told of
 )
 
 // modesOff is what turns each mode off, by its bit
@@ -1657,6 +1684,7 @@ var modesOff = [...][]byte{
 	csiTitlePop,
 	appendCursorShape(nil, CursorDefault),
 	oscCursorOwn,
+	csiSchemesOff,
 }
 
 // appendModesOff appends what turns the modes in m off and shows the cursor. A frame
@@ -1697,7 +1725,7 @@ func EmergencyReset(w io.Writer) {
 	}
 
 	m := modeMouse | modePaste | modeFocus
-	for mode, set := range map[modeSet]*atomic.Bool{modeLink: &linked, modeKeys: &keyProtoPushed, modeTitle: &titlePushed, modeShape: &cursorShaped, modeColor: &cursorColored} {
+	for mode, set := range map[modeSet]*atomic.Bool{modeLink: &linked, modeKeys: &keyProtoPushed, modeTitle: &titlePushed, modeShape: &cursorShaped, modeColor: &cursorColored, modeSchemes: &schemesOn} {
 		if set.Load() {
 			m |= mode
 		}

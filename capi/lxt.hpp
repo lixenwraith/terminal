@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -80,6 +81,14 @@ class Terminal {
 	int move_cursor(int x, int y) { return lxt_move_cursor(t_, x, y); }
 	int set_cursor_shape(int shape) { return lxt_set_cursor_shape(t_, shape); }
 	int set_cursor_color(std::uint32_t rgb, bool on = true) { return lxt_set_cursor_color(t_, rgb, on); }
+	int ask_colors(std::span<const int> which) {
+		return lxt_ask_colors(t_, which.data(), which.size() > INT_MAX ? -1 : static_cast<int>(which.size()));
+	}
+	// color is none where the terminal has not answered for it
+	std::optional<std::uint32_t> color(int which) const {
+		std::uint32_t rgb = 0;
+		return lxt_color(t_, which, &rgb) > 0 ? std::optional(rgb) : std::nullopt;
+	}
 	int set_title(std::string_view title) { return lxt_set_title(t_, title.data(), length(title)); }
 	// copy is whether the text went, which is no word of its arrival
 	bool copy(int selection, std::string_view text) { return lxt_copy(t_, selection, text.data(), length(text)) > 0; }

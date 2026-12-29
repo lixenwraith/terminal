@@ -8,7 +8,7 @@ use core::ffi::{c_char, c_int, c_void};
 use core::marker::{PhantomData, PhantomPinned};
 
 pub const LXT_ABI_MAJOR: u32 = 1;
-pub const LXT_ABI_MINOR: u32 = 6;
+pub const LXT_ABI_MINOR: u32 = 7;
 
 pub const LXT_OK: c_int = 0;
 pub const LXT_EFAIL: c_int = -1;
@@ -121,6 +121,8 @@ extern "C" {
     pub fn lxt_move_cursor(t: *mut lxt_terminal, x: c_int, y: c_int) -> c_int;
     pub fn lxt_set_cursor_shape(t: *mut lxt_terminal, shape: c_int) -> c_int;
     pub fn lxt_set_cursor_color(t: *mut lxt_terminal, rgb: u32, on: c_int) -> c_int;
+    pub fn lxt_ask_colors(t: *mut lxt_terminal, which: *const c_int, n: c_int) -> c_int;
+    pub fn lxt_color(t: *mut lxt_terminal, which: c_int, rgb: *mut u32) -> c_int;
     pub fn lxt_set_title(t: *mut lxt_terminal, title: *const c_char, len: c_int) -> c_int;
     pub fn lxt_copy(
         t: *mut lxt_terminal,

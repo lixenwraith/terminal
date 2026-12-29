@@ -378,6 +378,16 @@ where that one has no server or its server goes: one started later, or started
 again, is read by the next window alone. Closes with the one named tried again as
 focus comes in.
 
+## No terminal that tells of its colors' change was run
+
+- Priority: P3
+- Affected files: `doc/window.md`, `termcolor.go`
+
+None of the terminals run has mode 2031, by which `AskColors` learns that a light one turned dark: a
+test plays one. Closes with Ghostty, and kitty, foot, VTE or tmux of a release that has it, each turned
+from one to the other under a program that asked, and their rows in
+[window.md](window.md#the-terminals-own-colors).
+
 ## Which terminals keep a cursor's color is not known
 
 - Priority: P3

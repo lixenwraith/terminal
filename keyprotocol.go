@@ -44,10 +44,11 @@ var protoTimeout = 2 * time.Second
 type protoExchange uint8
 
 const (
-	exchangeNone  protoExchange = iota
-	exchangeProbe               // does the terminal have the protocol?
-	exchangePush                // pushed protoFlags: what did they come to?
-	exchangePop                 // popped: reports go on until the terminal has it
+	exchangeNone   protoExchange = iota
+	exchangeProbe                // does the terminal have the protocol?
+	exchangePush                 // pushed protoFlags: what did they come to?
+	exchangePop                  // popped: reports go on until the terminal has it
+	exchangeColors               // what are your own colors? Also asked with any of the others
 )
 
 // keyAsk is what a SetKeyReport call asked for
@@ -104,6 +105,9 @@ func (r *inputReader) serviceKeys() {
 		}
 	default:
 	}
+	if ask := r.colors.ask.Swap(0); ask != 0 {
+		r.colors.due, r.colors.ends[0] = true, r.colors.ends[0] || ask&colorsTold != 0
+	}
 	if r.exchange != exchangeNone && !time.Now().Before(r.deadline) {
 		r.exchangeDone(false)
 	}
@@ -128,7 +132,7 @@ func (r *inputReader) target() KeySource {
 }
 
 // reconcile moves toward the ask while no exchange is in flight, and answers
-// it once there
+// it once there; the questions for colors go with an exchange or as one of their own
 func (r *inputReader) reconcile() {
 	for r.answer && r.exchange == exchangeNone {
 		switch target := r.target(); {
@@ -149,6 +153,9 @@ func (r *inputReader) reconcile() {
 			r.request(exchangePush, true, csiKeyPush, csiKeyQuery, csiDA1)
 		}
 	}
+	if r.colors.due && r.exchange == exchangeNone {
+		r.request(exchangeColors, r.source == KeySourceProtocol, csiDA1)
+	}
 }
 
 // request writes an exchange's requests and waits for the answer; pushed is
@@ -156,6 +163,10 @@ func (r *inputReader) reconcile() {
 // closing takes no requests, and the protocol is then none.
 func (r *inputReader) request(x protoExchange, pushed bool, seqs ...[]byte) {
 	var seq []byte
+	if c := &r.colors; c.due {
+		seq = c.questions()
+		c.made, c.due, c.out, c.ends = true, false, true, [2]bool{false, c.ends[0]}
+	}
 	for _, s := range seqs {
 		seq = append(seq, s...)
 	}
@@ -184,6 +195,7 @@ func (r *inputReader) exchangeDone(answered bool) {
 	if r.closed != nil {
 		r.closed()
 	}
+	r.colorsClosed()
 	switch x {
 	case exchangeProbe:
 		r.protoHas = -1

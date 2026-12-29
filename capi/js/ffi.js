@@ -60,6 +60,8 @@ export function adapter(lib, of) {
         moveCursor: (h, x, y) => lib.lxt_move_cursor(h, x, y),
         setCursorShape: (h, shape) => lib.lxt_set_cursor_shape(h, shape),
         setCursorColor: (h, rgb, on) => lib.lxt_set_cursor_color(h, rgb, on),
+        askColors: (h, which) => lib.lxt_ask_colors(h, which.length ? which : scratch, which.length),
+        color: (h, which, rgb) => lib.lxt_color(h, which, rgb),
         setTitle: (h, title) => lib.lxt_set_title(h, ...utf8(title)),
         copy: (h, selection, text) => lib.lxt_copy(h, selection, ...utf8(text)),
         bell: h => lib.lxt_bell(h),

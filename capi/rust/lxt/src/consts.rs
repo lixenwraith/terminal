@@ -214,6 +214,11 @@ impl ColorMode {
     pub const NONE: ColorMode = ColorMode(3);
 }
 
+impl TermColor {
+    pub const FOREGROUND: TermColor = TermColor(256);
+    pub const BACKGROUND: TermColor = TermColor(257);
+}
+
 impl CursorShape {
     pub const DEFAULT: CursorShape = CursorShape(0);
     pub const BLOCK_BLINK: CursorShape = CursorShape(1);

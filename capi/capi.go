@@ -397,6 +397,33 @@ func lxtgo_set_cursor_color(p C.uintptr_t, rgb C.uint32_t, on C.int) (rc C.int) 
 	return C.LXT_OK
 }
 
+//export lxtgo_ask_colors
+func lxtgo_ask_colors(p C.uintptr_t, which *C.int, n C.int) (rc C.int) {
+	h := lookup(p)
+	if h == nil {
+		return C.LXT_EINVAL
+	}
+	defer h.rescue(&rc)
+	asked := make([]terminal.TermColor, n)
+	for i, c := range unsafe.Slice(which, n) {
+		asked[i] = terminal.TermColor(c)
+	}
+	h.t.AskColors(asked...)
+	return C.LXT_OK
+}
+
+//export lxtgo_color
+func lxtgo_color(p C.uintptr_t, which C.int, rgb *C.uint32_t) (rc C.int) {
+	h := lookup(p)
+	if h == nil {
+		return C.LXT_EINVAL
+	}
+	defer h.rescue(&rc)
+	c, known := h.t.Color(terminal.TermColor(which))
+	*rgb = C.uint32_t(c.R)<<16 | C.uint32_t(c.G)<<8 | C.uint32_t(c.B)
+	return C.int(bit(known, 1))
+}
+
 //export lxtgo_set_title
 func lxtgo_set_title(p C.uintptr_t, title *C.char, n C.int) (rc C.int) {
 	h := lookup(p)

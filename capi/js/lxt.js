@@ -193,6 +193,18 @@ export function api(load) {
         // or on its own up to 60 times a second
         setCursorColor(rgb) { check(lib().setCursorColor(this.#h, rgb ?? 0, rgb == null ? 0 : 1), this.#h); }
 
+        // askColors asks the terminal for colors of its own: 0 to 255 its palette's,
+        // COLOR_FOREGROUND and COLOR_BACKGROUND. An EVENT_COLORS follows once it has
+        // answered for those it has, or two seconds on where it never does, and again as it
+        // tells of a change and one is another
+        askColors(...which) { check(lib().askColors(this.#h, Int32Array.from(which)), this.#h); }
+
+        // color is one of them as the terminal last answered, 0xRRGGBB, null where it has not
+        color(which) {
+            const rgb = new Int32Array(1);
+            return check(lib().color(this.#h, which, rgb), this.#h) === 1 ? rgb[0] : null;
+        }
+
         // setTitle names the terminal's window, less control characters and cut at
         // 1024 bytes
         setTitle(title) { check(lib().setTitle(this.#h, title), this.#h); }

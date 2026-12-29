@@ -11,6 +11,7 @@ pub const LXT_EVENT_FOCUS: u8 = 6;
 pub const LXT_EVENT_KEY_REPORT: u8 = 7;
 pub const LXT_EVENT_MOUSE_LEAVE: u8 = 8;
 pub const LXT_EVENT_GUARD_LOST: u8 = 9;
+pub const LXT_EVENT_COLORS: u8 = 10;
 
 // Key
 pub const LXT_KEY_NONE: u16 = 0;
@@ -216,6 +217,10 @@ pub const LXT_COLOR_MODE256: u8 = 0;
 pub const LXT_COLOR_MODE_TRUE_COLOR: u8 = 1;
 pub const LXT_COLOR_MODE16: u8 = 2;
 pub const LXT_COLOR_MODE_NONE: u8 = 3;
+
+// TermColor
+pub const LXT_COLOR_FOREGROUND: u16 = 256;
+pub const LXT_COLOR_BACKGROUND: u16 = 257;
 
 // CursorShape
 pub const LXT_CURSOR_DEFAULT: u8 = 0;
