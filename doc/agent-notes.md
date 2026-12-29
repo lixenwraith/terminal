@@ -548,6 +548,8 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   root`, `LIBSEAT_BACKEND=seatd`, `Hyprland --i-am-really-stupid -c X.lua` (named so, a config is
   Lua). It is up in a minute, and a window's first frame takes seconds. `hyprctl eval "hl.monitor({...})"`
   sets another scale, its answer late. It paints the pointer into its screencopy.
+- A program's own window is checked by its text: alterm at 1.25 with a line of 24 against alterm at 1
+  with one of 30, the same block of cells cut from both pictures and compared.
 - GNOME Shell 46 runs with no screen and takes its own picture: a `dbus-daemon --system`, then under
   `dbus-run-session` `gnome-shell --headless --unsafe-mode --virtual-monitor 1200x900@60`, the scale by
   `org.gnome.Mutter.DisplayConfig`'s `ApplyMonitorsConfig` (the experimental feature

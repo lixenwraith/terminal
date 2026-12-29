@@ -56,7 +56,9 @@ Run and read back from the screen, by GL's cells, by GL's picture and by the mem
   screen, and in any order of those and of zooms: no pixel other than the raster's.
 - Hyprland 0.57.2 at 1, 1.2, 1.25, 1.333, 1.5 and 2, by GL's cells and by the memory, tiled with its
   gaps, round corners and borders: the same. That was in an emulated machine with no GPU.
-- GNOME 46 at 1.25 and 1.5, by a program of two such surfaces and no cells: the same.
+- alterm at 1.25 under sway, Hyprland and, by `TERMINAL_WINDOW=wayland`, GNOME 46: its text is that of
+  a screen at 1 with a line as many pixels tall, no pixel other, where through XWayland a tenth to a
+  sixth of them are.
 - Not run: KDE's KWin, and any compositor on a GPU, NVIDIA's driver among them.
 
 `WINDOW_TEST_WAYLAND=$WAYLAND_DISPLAY go test -count=1 -run PixelForPixel -v .` in `window/` opens
@@ -66,7 +68,8 @@ compositor draws over it, and the corners it rounds, are left out.
 
 A compositor stretches a window itself while it animates its size, as Hyprland does one that opens
 or is moved to another tile: its letters are then soft, for as long as that lasts, some tenths of a
-second, and as sharp as before once it stands. Were it to stretch one that stands, a column or a
+second, and as sharp as before once it stands. As a tile's size changes the last frame stands in
+its middle, cut at the edges, until the program has drawn one of the new grid, as on X11. Were it to stretch one that stands, a column or a
 row of letters would have a stem or a bar a pixel wider or fainter than the rest. `x11` in
 `TERMINAL_WINDOW` has every window back on XWayland: `hl.env("TERMINAL_WINDOW", "x11")` in
 Hyprland's `hyprland.lua`, `env = TERMINAL_WINDOW,x11` in the `hyprland.conf` of an older one, or
