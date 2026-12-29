@@ -18,6 +18,8 @@ EXPORTS
 	lxt_move_cursor
 	lxt_set_cursor_shape
 	lxt_set_cursor_color
+	lxt_ask_colors
+	lxt_color
 	lxt_set_title
 	lxt_copy
 	lxt_bell

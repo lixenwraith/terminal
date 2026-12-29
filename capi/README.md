@@ -98,6 +98,10 @@ int main(void) {
   it, inside its own update. A program places it ahead of `lxt_flush`. A terminal is
   asked for a block where the shape is hollow. The wrappers take no color, `None` or
   `null`, for the terminal's own, C++ an `on` of false.
+- The terminal's own colors: `lxt_ask_colors` asks for them and `lxt_color` gives each as it
+  was answered, at an `LXT_EVENT_COLORS`, as the
+  [README](../README.md#the-terminals-own-colors) has them; the wrappers give one that is not
+  known as `None` or `null`, C++ as an empty `std::optional`.
 - Title, clipboard and bell: `lxt_set_title`, `lxt_copy` and `lxt_bell` are the Go
   package's, as the [README](../README.md#title-clipboard-and-bell) has them: a
   title is text alone, cut at 1024 bytes, and `lxt_fini` gives the terminal's own
@@ -116,7 +120,8 @@ int main(void) {
   `lxt_wake` ends a poll from another thread. An `LXT_EVENT_CLOSED` is the last event:
   every later poll returns one at once, and the descriptor stays readable.
 - `LXT_EVENT_MOUSE_LEAVE`, the pointer gone from a window, is Go's: no terminal says
-  so, and `lxt_poll` never returns one.
+  so, and `lxt_poll` never returns one. So are the calls the window alone has, as
+  `Paste`, `AskSelection` and `SetBackdrop`: the library opens none.
 - Keys in full: asked for with `LXT_KEY_REPORT_FULL`, a key event names the key
   apart from what it types, `LXT_KEY_REPORT_FULL` in its `report`: `rune` its
   character unshifted, `shifted` and `base` the one Shift types and the base

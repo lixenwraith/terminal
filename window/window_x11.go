@@ -13,6 +13,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/lixenwraith/color"
 	"github.com/lixenwraith/terminal"
 	"golang.org/x/sys/unix"
 )
@@ -78,6 +79,7 @@ const (
 	xFocusOut         = 10
 	xExpose           = 12
 	xGraphicsExpose   = 13
+	xDestroyNotify    = 17
 	xMapNotify        = 19
 	xConfigureNotify  = 22
 	xPropertyNotify   = 28
@@ -85,7 +87,9 @@ const (
 	xClientMessage    = 33
 	xSelectionClear   = 29
 	xSelectionRequest = 30
-	xEventMask        = 1<<0 | 1<<1 | 1<<2 | 1<<3 | 1<<5 | 1<<6 | 1<<15 | 1<<17 | 1<<21 | 1<<22
+	xEventMask        = 1<<0 | 1<<1 | 1<<2 | 1<<3 | 1<<5 | 1<<6 | 1<<15 | xStructureMask | 1<<21 | xPropertyMask
+	xStructureMask    = 1 << 17       // a window's own changes, its end among them
+	xPropertyMask     = 1 << 22       // and its properties'
 	xManagerMask      = 1<<19 | 1<<20 // on the root window, what a manager hears
 	xaPrimary         = 1             // the PRIMARY selection's atom
 	xaAtom            = 4             // the ATOM property type
@@ -135,6 +139,7 @@ type xColor struct {
 // EventClosed, found gone while the window is open or as it closes.
 func (w *Window) run(cfg Config, opened chan<- error) {
 	defer close(w.done)
+	defer w.refuseAll()
 	// Xlib and the GL context belong to the thread that made them
 	runtime.LockOSThread()
 	if err := w.open(cfg); err != nil {
@@ -187,6 +192,7 @@ func (w *Window) run(cfg Config, opened chan<- error) {
 		}
 	}
 	if w.lost {
+		w.refuseAll() // ahead of Close, for which the thread waits
 		if said = w.post(gone); said {
 			<-w.stop
 		}
@@ -266,9 +272,8 @@ func (w *Window) create(cfg Config) error {
 		xFreePixmap(w.dpy, xCreatePixmap(w.dpy, root, 1, 1, 1))
 	}
 	// The background is the server's to draw, from the map on and wherever a resize uncovers
-	c := xColor{red: uint16(w.back.R) * 0x101, green: uint16(w.back.G) * 0x101, blue: uint16(w.back.B) * 0x101}
-	xAllocColor(w.dpy, xDefaultColormap(w.dpy, screen), &c)
-	w.win = xCreateSimpleWindow(w.dpy, root, 0, 0, uint32(w.winW), uint32(w.winH), 0, c.pixel, c.pixel)
+	back := w.pixel(w.back)
+	w.win = xCreateSimpleWindow(w.dpy, root, 0, 0, uint32(w.winW), uint32(w.winH), 0, back, back)
 	xSelectInput(w.dpy, w.win, xEventMask)
 	if xkbSetDetectableAutoRepeat != nil {
 		var supported int32
@@ -298,6 +303,24 @@ func (w *Window) create(cfg Config) error {
 	w.openIM()
 	xMapWindow(w.dpy, w.win)
 	return nil
+}
+
+// pixel is c as the screen's default colormap has it
+func (w *Window) pixel(c color.RGB) uint64 {
+	of := xColor{red: uint16(c.R) * 0x101, green: uint16(c.G) * 0x101, blue: uint16(c.B) * 0x101}
+	xAllocColor(w.dpy, xDefaultColormap(w.dpy, xDefaultScreen(w.dpy)), &of)
+	return of.pixel
+}
+
+// recolored gives the server a backdrop that is new with the frame, for what a resize
+// uncovers, and reports whether a frame of width by height pixels leaves the window any of it
+func (w *Window) recolored(width, height int) bool {
+	if !w.edged {
+		return false
+	}
+	w.edged = false
+	xSetBackground(w.dpy, w.win, w.pixel(w.back))
+	return width < w.winW || height < w.winH
 }
 
 // identify names the window's program ahead of its map, as a manager reads that once then: the
@@ -567,11 +590,26 @@ func (w *Window) handle(ev *xEvent) bool {
 			return w.post(terminal.Event{Type: terminal.EventClosed})
 		}
 	case xSelectionNotify: // the property is None where the clipboard has no text
-		if uintptr(ev.uint64At(56)) == w.pasteAtom {
+		of, text := uintptr(ev.uint64At(32)), uintptr(ev.uint64At(56)) == w.pasteAtom
+		if a := w.asker(of); a != nil && text {
+			w.readAsk(a)
+		} else if a != nil {
+			w.hand(a, "", true)
+		} else if of == w.win && text {
 			w.pieces, w.pasted = false, nil
 			return w.paste()
 		}
+	case xDestroyNotify: // of a selection's owner, which hands over nothing any more
+		for _, a := range w.asksOf(uintptr(ev.uint64At(40))) {
+			w.hand(a, "", true)
+		}
 	case xPropertyNotify:
+		if of := uintptr(ev.uint64At(32)); of != w.win {
+			if a := w.asker(of); a != nil && a.pieces && uintptr(ev.uint64At(40)) == w.pasteAtom && ev.int32At(56) == propNewValue {
+				w.readAsk(a)
+			}
+			return true
+		}
 		switch atom := uintptr(ev.uint64At(40)); {
 		case w.pieces && atom == w.pasteAtom && ev.int32At(56) == propNewValue:
 			return w.paste()
@@ -727,6 +765,125 @@ func (w *Window) paste() bool {
 		text, w.pasted, w.pieces = w.pasted, nil, false
 	}
 	return len(text) == 0 || w.post(terminal.Event{Type: terminal.EventPaste, Text: string(text)})
+}
+
+// asking is what the X server is asked by for an ask: the window the text comes to, the one
+// of the selection's owner, 0 for this window itself, and the text as its pieces come, or
+// that they are too many and go unread
+type asking struct {
+	win, owner       uintptr
+	pieces, overlong bool
+	got              []byte
+}
+
+// begin asks sel's owner for its text, to a window of the ask's own: so its answer is told
+// from the user's paste, and one that comes too late from the next ask's. The server says
+// nothing of an owner that ends before it answered, so its window is watched.
+func (w *Window) begin(a *ask) {
+	if w.lost {
+		return // and refused as the thread ends
+	}
+	owner := xGetSelectionOwner(w.dpy, w.selections[a.sel])
+	if w.lost {
+		return
+	}
+	if owner == 0 {
+		w.hand(a, "", true)
+		return
+	}
+	a.win = xCreateSimpleWindow(w.dpy, xRootWindow(w.dpy, xDefaultScreen(w.dpy)), 0, 0, 1, 1, 0, 0, 0)
+	xSelectInput(w.dpy, a.win, xPropertyMask)
+	if owner != w.win {
+		a.owner = owner
+		xSelectInput(w.dpy, owner, xStructureMask)
+	}
+	xConvertSelection(w.dpy, w.selections[a.sel], w.utf8, w.pasteAtom, a.win, 0)
+	xFlush(w.dpy)
+	a.wait = time.AfterFunc(askWait, func() { w.tell(func() { a.late.Store(true) }) })
+}
+
+// forget takes an ask's window from the server, and the watch on its owner with the last
+// ask of that
+func (w *Window) forget(a *ask) {
+	if a.win == 0 || w.lost {
+		return
+	}
+	xDestroyWindow(w.dpy, a.win)
+	if a.owner != 0 && len(w.asksOf(a.owner)) == 0 {
+		xSelectInput(w.dpy, a.owner, 0)
+	}
+	xFlush(w.dpy)
+}
+
+// asksOf are the asks out of the selections a window owns
+func (w *Window) asksOf(owner uintptr) (of []*ask) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, a := range w.wanted {
+		if a.owner == owner {
+			of = append(of, a)
+		}
+	}
+	return of
+}
+
+// asker is the ask whose window win is, nil for none
+func (w *Window) asker(win uintptr) *ask {
+	if win == w.win || win == 0 {
+		return nil
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, a := range w.wanted {
+		if a.win == win {
+			return a
+		}
+	}
+	return nil
+}
+
+// readAsk reads what a selection's owner wrote for an ask, and no more of it than the ask
+// takes: a longer text is refused, by the size INCR names or once its pieces are more, and
+// what is still to come of it is deleted unread: an owner left with a piece may hand nothing
+// to anyone again, as xclip.
+func (w *Window) readAsk(a *ask) {
+	var kind uintptr
+	var format int32
+	var n, after uint64
+	var data *byte
+	words := int64(0)
+	if !a.overlong {
+		words = min(int64(a.most-len(a.got))/4+1, propWhole)
+	}
+	xGetWindowProperty(w.dpy, a.win, w.pasteAtom, 0, words, 0, 0, &kind, &format, &n, &after, &data)
+	if data != nil {
+		defer xFree(data)
+	}
+	if w.lost || a.pieces && kind == 0 {
+		return // nothing there: the next piece is to come
+	}
+	var text []byte
+	if format == 8 {
+		text = unsafe.Slice(data, n)
+	}
+	first := kind == w.incr && !a.pieces
+	size := uint64(len(a.got)+len(text)) + after
+	if first && format == 32 && n > 0 {
+		size = *(*uint64)(unsafe.Pointer(data))
+	}
+	if a.got = append(a.got, text...); size > uint64(a.most) || a.overlong {
+		a.overlong, a.got = true, nil
+		a.tellAsker("", false)
+	}
+	if !first && (!a.pieces || len(text) == 0 && after == 0) { // the whole of it, or its end
+		w.hand(a, string(a.got), true)
+		return
+	}
+	a.pieces = true
+	xDeleteProperty(w.dpy, a.win, w.pasteAtom) // which asks for the next piece
+	xFlush(w.dpy)
+	a.wait.Reset(askWait)
+	a.late.Store(false)
 }
 
 // mouseEvent is the terminal event for a button or motion event, a motion carrying

@@ -385,6 +385,10 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   names a window of no client's (`0x7ffffff0`), then `XSync`, by whose return
   the error has reached the handler. The handler is the process's, not a
   window's.
+- Another program that owns a selection is played on a second connection of the test's own
+  process (`owns`), its errors going through the window's `xError` too. A real one is tried as
+  well: xclip serves one asker at a time and drops an ask that comes while it hands a text over
+  in pieces, from about 1 MB on, which is then silent for its second.
 - Wine is installed in a cloud session by `apt-get update` and `apt-get install
   wine64` (9.0), then `wineboot -i` under an Xvfb with a `WINEPREFIX` of its own.
 - Two agents on one machine collide on a hard-coded X display number: start
@@ -659,6 +663,15 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   where a cluster lies. xfce4-terminal opens at 88 columns and settles at 90, so the
   program waits before it reads `Size`; tmux's own grid is `capture-pane -p`, since xterm
   under it draws a joined emoji wider than tmux counts it.
+
+## The terminal's own colors
+
+- What a terminal answers is read by a script on its `/dev/tty` that writes a question and DA1 and
+  logs each read with its time. VTE runs a program by `Vte.Terminal` from `gir1.2-vte-2.91`, under
+  the system's own Python (`/usr/bin/python3.12`), which `python3` may not be. foot needs a Wayland
+  seat, which weston has on Xvfb by `--backend=x11` and not by `--backend=headless`.
+- Which bytes behind a cut answer are the terminal's is told by the read they came in. What no
+  read tells apart, hex digits typed in the read of an answer that ends in some, goes with it.
 
 ## Cursor, title and clipboard
 

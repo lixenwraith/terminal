@@ -51,6 +51,12 @@ int main(void) {
 	EXPECT(lxt_set_cursor_shape(t, LXT_CURSOR_BAR) == LXT_OK && lxt_bell(t) == LXT_OK); // dropped as well
 	EXPECT(lxt_set_cursor_shape(t, LXT_CURSOR_HOLLOW + 1) == LXT_EINVAL && lxt_set_cursor_shape(t, -1) == LXT_EINVAL);
 	EXPECT(lxt_set_cursor_color(t, 0xff8000, 1) == LXT_OK && lxt_set_cursor_color(NULL, 0, 0) == LXT_EINVAL);
+	int which[] = {0, 255, LXT_COLOR_FOREGROUND, LXT_COLOR_BACKGROUND}, past = LXT_COLOR_BACKGROUND + 1, under = -1;
+	uint32_t rgb = 1;
+	EXPECT(lxt_ask_colors(t, which, 4) == LXT_OK && lxt_ask_colors(t, NULL, 0) == LXT_OK); // dropped too
+	EXPECT(lxt_ask_colors(t, &past, 1) == LXT_EINVAL && lxt_ask_colors(t, &under, 1) == LXT_EINVAL);
+	EXPECT(lxt_ask_colors(t, NULL, 1) == LXT_EINVAL && lxt_ask_colors(t, which, -1) == LXT_EINVAL);
+	EXPECT(lxt_color(t, LXT_COLOR_BACKGROUND, &rgb) == 0 && lxt_color(t, past, &rgb) == LXT_EINVAL && lxt_color(t, 0, NULL) == LXT_EINVAL);
 	EXPECT(lxt_set_title(t, "t", 1) == LXT_OK && lxt_set_title(t, NULL, 0) == LXT_OK);
 	EXPECT(lxt_set_title(t, NULL, 1) == LXT_EINVAL && lxt_set_title(t, "t", -1) == LXT_EINVAL);
 	EXPECT(lxt_copy(t, LXT_SELECTION_PRIMARY, "t", 1) == 0 && lxt_copy(t, LXT_SELECTION_PRIMARY + 1, "t", 1) == LXT_EINVAL);

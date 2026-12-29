@@ -149,10 +149,65 @@ A second color, a letter's under a block or another, comes beside this one:
   ([glyph](../glyph/README.md#frames)).
 - Nested, OSC 12 names the one color, and a terminal colors the letter by itself.
 
+## The terminal's own colors
+
+`AskColors` asks the terminal a program is nested in for its foreground, its background and its
+palette (OSC 10, 11 and 4); a window answers with what it draws them in. What each terminal run
+answered, a light one of `#101010` on `#fffff0` by its settings but Konsole:
+
+```
+                        10 and 11             4      tells of a change (2031)
+xterm 390               yes                   yes    no
+kitty 0.32.2            yes                   yes    no
+Alacritty 0.13.2        yes                   yes    no
+VTE 0.76                yes                   yes    no
+foot 1.16.2             yes                   yes    no
+Konsole 23.08           yes                   yes    no reply
+tmux 3.4 in xterm       yes, xterm's          no     no reply
+tmux 3.4 detached       no                    no     no reply
+GNU screen 4.9.1        11 alone, behind DA1  no     no reply
+```
+
+- Not run: Ghostty, WezTerm, iTerm2, Windows Terminal, and no terminal that has mode 2031: what
+  is asked for again at its word is tried in a test alone.
+- `no` is a terminal that says it knows no such mode (DECRQM), `no reply` one that says nothing.
+  xterm with `allowColorOps` off answers DA1 and no color.
+- A color is a question of its own: Konsole answers the first alone of several in an OSC 4, and
+  neither it, foot nor tmux takes one OSC for 10 and 11 both.
+- Every one answers in its order, DA1 behind the colors, but screen, which hands OSC 11 on to the
+  terminal it is in: its answer came 0.6 ms behind DA1, and is an `EventColors` more.
+- tmux answers what it was told as it was attached. The first program it starts may ask ahead of
+  that and be told of none, and is told once it asks again.
+- At hand the answers were there in 0.1 to 0.5 ms, and in 23 to 109 from VTE, Alacritty and kitty
+  as each had just started.
+- An ask for eighteen colors is 177 bytes, once, and the answers some 440.
+
+## A selection for who asked
+
+`Paste` posts a selection's text as the user's paste. `AskSelection` hands it to who asked, by a
+channel of the ask's own, and posts no event: a full queue drops one, and its asker would wait
+for good.
+
+- The channel brings one text, `""` where the selection holds none, and is closed with none
+  where the ask is refused: the text is longer than it takes, the owner said nothing for a second,
+  from the ask on or from the last piece of a long text, the system has no such selection, on
+  Windows another program holds the clipboard open, or the window closes or its server goes.
+- 16 asks are out at most, and one past them is refused at once.
+- On X11 an ask is a window on the server that is never mapped, to which the owner writes: so the
+  user's paste, which comes to the window itself, is told from it, and an answer that comes too
+  late from the next ask's. It goes as the ask ends, and no ask is without its end.
+- With no owner an ask ends in a round trip. The server says nothing of an owner that goes before
+  it answered, so the owner's window is watched, and its end is an empty selection's answer.
+- A text too long is refused by its size, read ahead of it, and one that comes in pieces (INCR)
+  by the size named, or once the pieces are more. The rest of them are deleted unread: an owner
+  left with one, as xclip, hands nothing to anyone again, the user's paste among them.
+- An owner stopped for longer than the second answers a window that is gone, an X error ICCCM has
+  it take. xclip ends by that, as by any other program that did not wait.
+
 ## Where the window has no cell
 
 The pixels past its whole cells, and all of them until its first frame, are
-`Config.Backdrop`.
+`Config.Backdrop`, and from `SetBackdrop` on the color that names.
 
 - An X window is made with it as its background, which the server draws from the map on,
   ahead of any call of the window's, and wherever a resize uncovers. The server's copy
@@ -160,6 +215,12 @@ The pixels past its whole cells, and all of them until its first frame, are
 - On Windows it is the brush of the window's device context. The system has the window
   erased as it shows it, ahead of its first paint, and that fills it; once there is a frame
   an erase fills nothing, or a dragged edge would flicker.
+- Set while the window is open it goes with the next frame flushed, so cells and edge change at
+  once, and with none in 16 ms by itself: at any rate of calls 60 times a second at most. The
+  server clears the pixels past the cells and touches none of a cell's, Windows fills them, and
+  GL draws the frame it holds again, with nothing uploaded.
+- Nothing is drawn for the color there is, nor where the cells leave the window no pixel: the
+  color is then what a resize uncovers.
 
 ## Whose window it is
 

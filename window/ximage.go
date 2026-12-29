@@ -143,19 +143,23 @@ func packed(dpy uintptr, v *xVisual, depth int32) int32 {
 func (x *ximage) cell(w *Window) { w.raster.SetBGRA(x.bgra) }
 
 // show has the raster draw the newest frame posted, the server move the rows that
-// moved, and copies the runs it drew, or the frame whole where its pixels are new.
-// Rows moved from where another window covers this one come as a GraphicsExpose,
-// before the next frame.
+// moved, and copies the runs it drew, or the frame whole where its pixels are new, a
+// backdrop new with it cleared to around it. Rows moved from where another window covers
+// this one come as a GraphicsExpose, before the next frame.
 func (x *ximage) show(w *Window) {
 	w.rasterize()
 	r, winW, winH := w.raster, w.winW, w.winH
+	edged := w.recolored(r.Bounds())
 	if x.image(r) {
 		x.draw(w)
 		return
 	}
 	moved, drawn := r.Changed()
-	if moved.By == 0 && len(drawn) == 0 {
+	if moved.By == 0 && len(drawn) == 0 && !edged {
 		return
+	}
+	if edged {
+		x.clear(w)
 	}
 	rh := w.ch
 	if moved.By != 0 {
@@ -170,12 +174,21 @@ func (x *ximage) show(w *Window) {
 	xSync(x.dpy, 0)
 }
 
-// draw clears what the frame, centered, leaves of the window to the background create
-// gave it, and copies it whole
+// draw clears around the frame and copies it whole
 func (x *ximage) draw(w *Window) {
-	r, winW, winH := w.raster, w.winW, w.winH
-	x.image(r)
-	pw, ph := r.Bounds()
+	x.image(w.raster)
+	x.clear(w)
+	if x.img != nil {
+		_, ph := w.raster.Bounds()
+		x.put(w.raster, w.winW, w.winH, 0, ph)
+	}
+	xSync(x.dpy, 0)
+}
+
+// clear has the server draw the window's background where the frame, centered, leaves it
+func (x *ximage) clear(w *Window) {
+	winW, winH := w.winW, w.winH
+	pw, ph := w.raster.Bounds()
 	fx, fy := (winW-pw)/2, (winH-ph)/2
 	for _, m := range [4][4]int{{0, 0, winW, fy}, {0, fy + ph, winW, winH - fy - ph},
 		{0, fy, fx, ph}, {fx + pw, fy, winW - fx - pw, ph}} {
@@ -183,10 +196,6 @@ func (x *ximage) draw(w *Window) {
 			xClearArea(x.dpy, x.win, int32(m[0]), int32(m[1]), uint32(m[2]), uint32(m[3]), 0)
 		}
 	}
-	if x.img != nil {
-		x.put(r, winW, winH, 0, ph)
-	}
-	xSync(x.dpy, 0)
 }
 
 // put copies the frame's pixel rows from y0 up to y1, the frame centered in the

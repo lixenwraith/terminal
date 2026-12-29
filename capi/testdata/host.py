@@ -8,6 +8,7 @@ between them, and the tty as found. See also bench."""
 
 import fcntl
 import os
+import re
 import select
 import signal
 import struct
@@ -17,6 +18,8 @@ import termios
 import time
 
 ENTER, LEAVE, ASK, ANSWER = b"\x1b[?1049h", b"\x1b[?1049l", b"\x1b[5n", b"\x1b[0n"
+# What the terminal answers, of its colors the background alone
+ANSWERS = {ASK: ANSWER, b"\x1b[c": b"\x1b[?62c", b"\x1b]11;?\x1b\\": b"\x1b]11;rgb:ffff/ffff/f0f0\x1b\\"}
 STEPS = [b"drawn", b"key", b"ctrl-c", b"resized", b"kill", b"done"]
 # In order, each at least once: a session's title, its copy and bell, its frame's cluster,
 # underline's color and link, and the terminal's own title, shape and color back; from the top
@@ -81,7 +84,7 @@ def main():
     screen, tail = bytearray(), b""
 
     def take(wait):
-        """Reads what the session wrote, answering its status requests; False once it has hung up."""
+        """Reads what the session wrote, answering its requests; False once it has hung up."""
         nonlocal tail
         if not select.select([master], [], [], wait)[0]:
             return True
@@ -93,8 +96,11 @@ def main():
             return False
         screen.extend(data)
         tail += data
-        os.write(master, ANSWER * tail.count(ASK))
-        tail = tail[-len(ASK) + 1:] if not tail.endswith(ASK) else b""
+        read = 0
+        for m in re.finditer(b"|".join(map(re.escape, ANSWERS)), tail):
+            os.write(master, ANSWERS[m[0]])
+            read = m.end()
+        tail = tail[read:][-max(map(len, ANSWERS)) + 1:]
         return True
 
     def fail(why):

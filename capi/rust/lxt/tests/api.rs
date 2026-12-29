@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use lxt::{
-    cell_rune, Attr, Cell, ColorMode, CursorShape, Event, Extra, Key, Selection, Terminal, Under,
-    CLUSTER_FIRST, CLUSTER_MOST,
+    cell_rune, Attr, Cell, ColorMode, CursorShape, Event, Extra, Key, Selection, TermColor,
+    Terminal, Under, CLUSTER_FIRST, CLUSTER_MOST,
 };
 
 #[test]
@@ -93,6 +93,10 @@ fn a_shape_or_selection_the_library_lacks_is_refused() {
     assert!(!t.copy(Selection(Selection::PRIMARY.0 + 1), ""));
     t.set_title("t").unwrap();
     t.bell().unwrap();
+    t.ask_colors(&[TermColor(1), TermColor::BACKGROUND])
+        .unwrap();
+    assert_eq!(t.color(TermColor::BACKGROUND), None);
+    assert!(t.ask_colors(&[TermColor(258)]).is_err());
 }
 
 #[test]

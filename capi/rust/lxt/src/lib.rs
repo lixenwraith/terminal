@@ -70,6 +70,8 @@ newtype! {
     MouseMode(u8);
     /// What a terminal's colors are
     ColorMode(u8);
+    /// One of the terminal's own colors: 0 to 255 its palette's, and the two named
+    TermColor(u16);
     /// The cursor's shape and whether it blinks, `DEFAULT` the terminal's own
     CursorShape(u8);
     /// What a copy goes to: the clipboard, or the text last selected
@@ -180,6 +182,8 @@ pub enum Event {
     /// The guard ended first, and why: nothing gives the terminal back if the program
     /// dies now
     GuardLost(String),
+    /// The colors `Terminal::ask_colors` asked for are answered, or one is another now
+    Colors,
     Error(String),
     Closed,
 }
@@ -234,6 +238,7 @@ impl Event {
             },
             sys::LXT_EVENT_MOUSE_LEAVE => Event::MouseLeave,
             sys::LXT_EVENT_GUARD_LOST => Event::GuardLost(text()),
+            sys::LXT_EVENT_COLORS => Event::Colors,
             sys::LXT_EVENT_ERROR => Event::Error(text()),
             _ => Event::Closed,
         }
@@ -437,6 +442,22 @@ impl Terminal {
     pub fn set_cursor_color(&self, rgb: Option<u32>) -> Result<()> {
         let on = rgb.is_some().into();
         self.check(unsafe { sys::lxt_set_cursor_color(self.raw(), rgb.unwrap_or(0), on) })
+    }
+
+    /// Asks the terminal for colors of its own: an `Event::Colors` follows once it has
+    /// answered for those it has, or two seconds on where it never does, and again as it
+    /// tells of a change and one is another
+    pub fn ask_colors(&self, which: &[TermColor]) -> Result<()> {
+        let which: Vec<c_int> = which.iter().map(|c| c.0.into()).collect();
+        let n = which.len().try_into().unwrap_or(-1);
+        self.check(unsafe { sys::lxt_ask_colors(self.raw(), which.as_ptr(), n) })
+    }
+
+    /// One of the terminal's own colors as it last answered, 0xRRGGBB, `None` where it has not
+    pub fn color(&self, which: TermColor) -> Option<u32> {
+        let mut rgb = 0;
+        let known = unsafe { sys::lxt_color(self.raw(), which.0.into(), &mut rgb) } > 0;
+        known.then_some(rgb)
     }
 
     /// Names the terminal's window, less control characters and cut at 1024 bytes;

@@ -11,7 +11,7 @@ extern "C" {
 
 /* The ABI this header describes; lxt_abi() returns the library's */
 #define LXT_ABI_MAJOR 1
-#define LXT_ABI_MINOR 6
+#define LXT_ABI_MINOR 7
 
 #if defined(_WIN32) && defined(LXT_BUILD)
 #define LXT_API __declspec(dllexport)
@@ -113,6 +113,7 @@ typedef void (*lxt_resize_fn)(void *ctx, int cols, int rows);
 #define LXT_EVENT_KEY_REPORT 7
 #define LXT_EVENT_MOUSE_LEAVE 8
 #define LXT_EVENT_GUARD_LOST 9
+#define LXT_EVENT_COLORS 10
 
 /* Key */
 #define LXT_KEY_NONE 0
@@ -319,6 +320,10 @@ typedef void (*lxt_resize_fn)(void *ctx, int cols, int rows);
 #define LXT_COLOR_MODE16 2
 #define LXT_COLOR_MODE_NONE 3
 
+/* TermColor */
+#define LXT_COLOR_FOREGROUND 256
+#define LXT_COLOR_BACKGROUND 257
+
 /* CursorShape */
 #define LXT_CURSOR_DEFAULT 0
 #define LXT_CURSOR_BLOCK_BLINK 1
@@ -426,6 +431,16 @@ LXT_API int lxt_show_cursor(lxt_terminal *t, int visible);
 LXT_API int lxt_move_cursor(lxt_terminal *t, int x, int y);
 LXT_API int lxt_set_cursor_shape(lxt_terminal *t, int shape);
 LXT_API int lxt_set_cursor_color(lxt_terminal *t, uint32_t rgb, int on);
+
+/* Asks the terminal for the n colors of its own at which: 0 to 255 its palette's, and
+ * LXT_COLOR_FOREGROUND and LXT_COLOR_BACKGROUND. An LXT_EVENT_COLORS follows once it has
+ * answered for those it has, or two seconds on where it never does, and again as it tells
+ * of a change and one is another. Nothing waits for it, and nothing is sent until asked. */
+LXT_API int lxt_ask_colors(lxt_terminal *t, const int *which, int n);
+
+/* Gives which of them as the terminal last answered, 0xRRGGBB in rgb, and returns 1, or 0
+ * where it is not known */
+LXT_API int lxt_color(lxt_terminal *t, int which, uint32_t *rgb);
 
 /* Names the terminal's window by the len bytes of UTF-8 at title, less their control
  * characters and cut at 1024; lxt_fini gives a terminal that keeps titles back the

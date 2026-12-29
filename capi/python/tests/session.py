@@ -46,6 +46,9 @@ async def session(t):
     f.extras[2].under, f.extras[2].kind, f.extras[3].link = (1, 2, 3), lxt.UNDER_RGB, 7
     want(t.set_cluster(lxt.CLUSTER_FIRST, "e\u0301") and t.set_link(7, "u:7"), "a name was refused")
     t.flush(f)
+    t.ask_colors(1, lxt.COLOR_BACKGROUND)
+    await first(t, lxt.EVENT_COLORS)
+    want(t.color(lxt.COLOR_BACKGROUND) == 0xFFFFF0 and t.color(1) is None, f"the background is {t.color(lxt.COLOR_BACKGROUND)}")
     say("drawn")
     ev = await first(t, lxt.EVENT_KEY)
     want((ev.key, ev.rune, ev.action) == (lxt.KEY_RUNE, ord("q"), lxt.KEY_PRESS), f"key {ev}")

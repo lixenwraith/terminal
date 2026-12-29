@@ -21,6 +21,7 @@ const (
 	EventKeyReport  // What a SetKeyReport ask came to: Report through Source
 	EventMouseLeave // The pointer left the window, while MouseModeMotion asks for every motion
 	EventGuardLost  // The guard ended first, Err why: nothing gives the terminal back if the program dies now
+	EventColors     // The colors AskColors asked for are answered, or one of them changed: Terminal.Color has them
 )
 
 // Event represents a terminal input event. A key in full (KeyReportFull) is
@@ -123,6 +124,7 @@ type inputReader struct {
 	source KeySource
 	focus  bool
 	holds  KeyHolds
+	colors colorReader
 
 	// The protocol: an exchange in flight and when it is given up, the flags
 	// the terminal reported in it (-1 for none), whether the terminal has the
@@ -240,7 +242,10 @@ func (r *inputReader) readLoop() {
 				r.sendKey(0, ev)
 				r.buf = r.buf[:0]
 			}
-			continue
+			if r.pasting || !r.cut() || r.cutLeft() > 0 {
+				continue
+			}
+			r.giveUp()
 		}
 
 		// Append to persistent buffer
@@ -258,9 +263,10 @@ func (r *inputReader) readLoop() {
 				r.buf = r.buf[:len(r.buf)-consumed]
 			}
 		}
-		if _, esc := loneEscape[string(r.buf)]; esc {
+		if _, esc := loneEscape[string(r.buf)]; (esc || r.cut()) && len(data) > 0 {
 			r.escAt = time.Now()
 		}
+		r.tellColors()
 	}
 }
 
@@ -282,6 +288,12 @@ func (r *inputReader) escapeLeft() time.Duration {
 	if r.source == KeySourceProtocol {
 		return -1
 	}
+	return r.linkLeft()
+}
+
+// linkLeft is what is left of the wait for the rest of what buf holds, as late as the link has
+// it come
+func (r *inputReader) linkLeft() time.Duration {
 	wait := escapeWait
 	if r.trip != nil {
 		if trip := r.trip(); trip > escapeNear {
@@ -305,6 +317,8 @@ func (r *inputReader) wait() time.Duration {
 		w = max(pasteIdle-time.Since(r.pasteSeen), 0)
 	case esc:
 		w = r.escapeLeft()
+	case r.cut():
+		w = r.cutLeft()
 	}
 	if r.exchange != exchangeNone {
 		if d := max(time.Until(r.deadline), 0); w < 0 || d < w {
@@ -476,14 +490,15 @@ func (r *inputReader) parseEscape(data []byte) (int, Event) {
 		return 0, Event{} // Incomplete, wait for more
 	}
 
-	// ESC ESC: Escape before a paste or a report, which no key begins, Alt and the
+	// ESC ESC: Escape before a paste, a report or an answer, which no key begins, Alt and the
 	// sequence that follows (rxvt's Alt+arrows), else Alt+Escape; alone it waits
 	// for the timeout
 	if rest := data[1:]; rest[0] == 0x1b {
 		switch {
 		case len(rest) == 1:
 			return 0, Event{}
-		case bytes.HasPrefix(rest, pasteStart), rest[1] == '[' && r.reported(rest, csiLen(rest)) != reportNone:
+		case bytes.HasPrefix(rest, pasteStart), rest[1] == '[' && r.reported(rest, csiLen(rest)) != reportNone,
+			rest[1] == ']' && r.colors.made:
 			return 1, Event{Type: EventKey, Key: KeyEscape}
 		case rest[1] == 'O', rest[1] == '[' && csiLen(rest) != csiTyped:
 			n, ev := r.parseEscape(rest)
@@ -501,6 +516,11 @@ func (r *inputReader) parseEscape(data []byte) (int, Event) {
 	}
 	if data[1] == 'O' {
 		return r.parseSS3(data)
+	}
+	if data[1] == ']' && r.colors.made {
+		if n := r.colorAnswer(data); n >= 0 {
+			return n, Event{Type: EventKey, Key: KeyNone}
+		}
 	}
 
 	// Alt+Control character (ESC + 0x00-0x1F)
@@ -576,6 +596,7 @@ const (
 	reportFocus             // while anyone asked for it
 	reportStatus            // the terminal took the frame that asked for it
 	reportFlags             // the key protocol's flags in force
+	reportSchemes           // the terminal's own colors changed, once they were asked for
 	reportCursor            // the REP probe's, read outside it as F3 with modifiers
 	reportDevice            // device attributes, which close the probe or an exchange
 )
@@ -592,6 +613,8 @@ func (r *inputReader) reported(data []byte, n int) csiReport {
 		return reportFocus
 	case n == 4 && final == 'n' && (first == '0' || first == '3'):
 		return reportStatus
+	case first == '?' && final == 'n' && r.colors.made && bytes.HasPrefix(data[3:n], csiSchemes):
+		return reportSchemes
 	case first == '?' && final == 'u':
 		return reportFlags
 	case final == 'R' && r.repProbe():
@@ -633,6 +656,10 @@ func (r *inputReader) parseCSI(data []byte) (int, Event) {
 		if r.status != nil {
 			r.status()
 		}
+		return n, Event{Type: EventKey, Key: KeyNone}
+	case reportSchemes:
+		r.colors.again()
+		r.colors.due = true
 		return n, Event{Type: EventKey, Key: KeyNone}
 	case reportFlags:
 		if v, ok := parseKeyParams(data[3 : n-1]); ok {

@@ -127,6 +127,25 @@ LXT_API int lxt_set_cursor_color(lxt_terminal *t, uint32_t rgb, int on) {
 	return lxtgo_set_cursor_color(H(t), rgb, on != 0);
 }
 
+static int colored(int which) { return which >= 0 && which <= LXT_COLOR_BACKGROUND; }
+
+LXT_API int lxt_ask_colors(lxt_terminal *t, const int *which, int n) {
+	CHECK(t);
+	if (n < 0 || (!which && n))
+		return LXT_EINVAL;
+	for (int i = 0; i < n; i++)
+		if (!colored(which[i]))
+			return LXT_EINVAL;
+	return lxtgo_ask_colors(H(t), (int *)which, n);
+}
+
+LXT_API int lxt_color(lxt_terminal *t, int which, uint32_t *rgb) {
+	CHECK(t);
+	if (!colored(which) || !rgb)
+		return LXT_EINVAL;
+	return lxtgo_color(H(t), which, rgb);
+}
+
 LXT_API int lxt_set_title(lxt_terminal *t, const char *title, int len) {
 	CHECK(t);
 	if (len < 0 || (!title && len))

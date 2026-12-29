@@ -2,6 +2,7 @@ package window
 
 import (
 	"fmt"
+	"math"
 	"runtime"
 	"strings"
 	"sync"
@@ -257,6 +258,7 @@ func register() error {
 // taking its messages until Close
 func (w *Window) run(cfg Config, opened chan<- error) {
 	defer close(w.done)
+	defer w.refuseAll()
 	// A window's messages come to the thread that made it
 	runtime.LockOSThread()
 	if err := w.open(cfg); err != nil {
@@ -313,7 +315,7 @@ func (w *Window) open(cfg Config) error {
 	procSetStretchBltMode.Call(w.dc, colorOnColor) // a pixel stretched is a block of itself
 	brush, _, _ := procGetStockObject.Call(dcBrush)
 	procSelectObject.Call(w.dc, brush)
-	procSetDCBrushColor.Call(w.dc, uintptr(w.back.R)|uintptr(w.back.G)<<8|uintptr(w.back.B)<<16)
+	w.brush()
 	w.info = bitmapInfo{size: uint32(unsafe.Sizeof(w.info)), planes: 1, bits: 32}
 	live.Lock()
 	live.windows[hwnd] = w
@@ -408,15 +410,28 @@ func (w *Window) askFullscreen(on bool) {
 	w.fullscreen(on)
 }
 
+// brush has the device context fill with the backdrop
+func (w *Window) brush() {
+	procSetDCBrushColor.Call(w.dc, uintptr(w.back.R)|uintptr(w.back.G)<<8|uintptr(w.back.B)<<16)
+}
+
 // present draws the newest frame posted: the rows it moved are moved in the window
-// and each run it drew copied, or all of it where the raster drew it whole
+// and each run it drew copied, or all of it where the raster drew it whole. A backdrop new
+// with the frame is filled in around it.
 func (w *Window) present() {
 	w.rasterize()
+	edged := w.edged
+	if w.edged = false; edged {
+		w.brush()
+	}
 	moved, drawn := w.raster.Changed()
 	x, y, dw, dh := w.area()
 	if whole := (glyph.Rows{Last: dh / w.ch}); w.stale || len(drawn) == 1 && drawn[0] == whole {
 		w.draw()
 		return
+	}
+	if edged {
+		w.surround()
 	}
 	var lost glyph.Rows // the rows the move left to copy: those that came in, and any covered where they stood
 	if moved.By != 0 {
@@ -455,9 +470,16 @@ func (w *Window) blit(rows glyph.Rows) {
 		uintptr(unsafe.Pointer(&w.raster.Pix()[first*fw*4])), uintptr(unsafe.Pointer(&w.info)), 0, srcCopy)
 }
 
-// draw shows the raster's frame whole and fills what it leaves of the window with its backdrop
+// draw shows the raster's frame whole, on the backdrop
 func (w *Window) draw() {
 	w.stale = false
+	w.surround()
+	_, _, _, dh := w.area()
+	w.blit(glyph.Rows{Last: dh / w.ch})
+}
+
+// surround puts the backdrop where the raster's frame leaves the window uncovered
+func (w *Window) surround() {
 	x, y, dw, dh := w.area()
 	for _, m := range [4][4]int{{0, 0, w.winW, y}, {0, y + dh, w.winW, w.winH - y - dh},
 		{0, y, x, dh}, {x + dw, y, w.winW - x - dw, dh}} {
@@ -465,7 +487,6 @@ func (w *Window) draw() {
 			procPatBlt.Call(w.dc, uintptr(m[0]), uintptr(m[1]), uintptr(m[2]), uintptr(m[3]), patCopy)
 		}
 	}
-	w.blit(glyph.Rows{Last: dh / w.ch})
 }
 
 // recell has the raster draw in GDI's own byte order, which a copy keeps
@@ -771,20 +792,50 @@ func (w *Window) offer(_ Selection, text string) {
 	}
 }
 
-// paste posts the clipboard's text as one paste, its line ends made LF
+// paste posts the clipboard's text as one paste
 func (w *Window) paste() {
-	if ok, _, _ := procOpenClipboard.Call(w.hwnd); ok == 0 {
-		return
+	if text, _ := w.clipboard(math.MaxInt); text != "" {
+		w.post(terminal.Event{Type: terminal.EventPaste, Text: text})
 	}
-	var text string
-	if data, _, _ := procGetClipboardData.Call(cfUnicodeText); data != 0 {
-		if p, _, _ := procGlobalLock.Call(data); p != 0 {
-			text = windows.UTF16PtrToString(at[uint16](p))
-			procGlobalUnlock.Call(data)
+}
+
+// asking is nothing: the clipboard answers an ask as it is asked
+type asking struct{}
+
+// begin hands an ask the clipboard's text, the one selection takes lets here
+func (w *Window) begin(a *ask) {
+	text, ok := w.clipboard(a.most)
+	w.hand(a, text, ok)
+}
+
+func (w *Window) forget(*ask) {}
+
+// clipboard is the clipboard's text, its line ends made LF, "" where it holds none; false for
+// one longer than most bytes, or while another program has the clipboard open
+func (w *Window) clipboard(most int) (text string, ok bool) {
+	if ok, _, _ := procOpenClipboard.Call(w.hwnd); ok == 0 {
+		return "", false
+	}
+	defer procCloseClipboard.Call()
+	data, _, _ := procGetClipboardData.Call(cfUnicodeText)
+	if data == 0 {
+		return "", true
+	}
+	p, _, _ := procGlobalLock.Call(data)
+	if p == 0 {
+		return "", false
+	}
+	defer procGlobalUnlock.Call(data)
+	// Two units are a byte at least, as CR LF is: a text of more is too long, and read no further
+	units := at[uint16](p)
+	for n, unit := 0, units; *unit != 0; n, unit = n+1, (*uint16)(unsafe.Add(unsafe.Pointer(unit), 2)) {
+		if n/2 > most {
+			return "", false
 		}
 	}
-	procCloseClipboard.Call()
-	if text != "" {
-		w.post(terminal.Event{Type: terminal.EventPaste, Text: strings.ReplaceAll(text, "\r\n", "\n")})
+	text = strings.ReplaceAll(windows.UTF16PtrToString(units), "\r\n", "\n")
+	if len(text) > most {
+		return "", false
 	}
+	return text, true
 }

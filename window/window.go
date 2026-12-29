@@ -52,7 +52,8 @@ type Config struct {
 	// Windows has none.
 	Class string
 	// Backdrop is the color of the window where it has no cell: the pixels past its whole
-	// cells, and all of them from its opening to its first frame; black where none is named
+	// cells, and all of them from its opening to its first frame; black where none is named,
+	// and until SetBackdrop names another
 	Backdrop color.RGB
 	// NoRefreshWait has GL show a frame with no wait for the screen's refresh, up to a whole
 	// one: a frame after a rest is shown at once, and those of a program that flushes without
@@ -61,12 +62,11 @@ type Config struct {
 	NoRefreshWait bool
 }
 
-// Window is a terminal.Host over a window of the platform's. Frames, Sync and the
-// pointer mode may be set from any goroutine; one locked OS thread owns the window
-// and what draws in it. Its close button posts terminal.EventClosed, as its X server
-// going does, and Close, which the Fini of NewWithHost's Terminal calls, closes it.
-// Ctrl-Shift-V and Shift-Insert post the clipboard's text as a paste, as Paste does,
-// unless its Config leaves them to the program.
+// Window is a terminal.Host over a window of the platform's, its calls any goroutine's: one
+// locked OS thread owns the window and what draws in it. Its close button posts
+// terminal.EventClosed, as its X server going does, and Close, which the Fini of
+// NewWithHost's Terminal calls, closes it. Ctrl-Shift-V and Shift-Insert post the clipboard's
+// text as a paste, as Paste does, unless its Config leaves them to the program.
 type Window struct {
 	font    *glyph.Font
 	least   float64 // the height of the font's smallest cell, in pixels
@@ -74,7 +74,6 @@ type Window struct {
 	density float64 // the window's pixels to a dp
 	keeps   glyph.Zoom
 	odd     bool                             // Config.OddLines
-	back    color.RGB                        // Config.Backdrop
 	leaves  struct{ paste, fullscreen bool } // the chords left to the program
 	events  chan terminal.Event
 	ready   chan struct{} // a frame is waiting to be drawn
@@ -99,11 +98,15 @@ type Window struct {
 	sync           bool
 	cursor         terminal.Cursor
 	named          map[rune]string // the clusters what draws the frames was not told
+	edge           color.RGB       // the backdrop, and whether no frame has taken it yet
+	edging         bool
 	// What the window's thread is told and has not done, the newest of its kind: a
 	// copy to and a paste from each Selection, a title, a bell, a cell's size, and
 	// full screen or back
 	copies [2]*string
 	pastes [2]bool
+	wanted []*ask // the selections asked for by AskSelection and not answered
+	ended  bool   // the thread is done: none is asked for any more
 	title  *string
 	bell   bool
 	sized  bool
@@ -111,6 +114,8 @@ type Window struct {
 
 	// Owned by the window's thread
 	native
+	back       color.RGB // the backdrop frames are drawn on, and whether none has been yet
+	edged      bool
 	sizes      *glyph.Textures
 	tex        *glyph.Texture // of the zoom's cell, and what draws with it
 	raster     *glyph.Raster
@@ -169,6 +174,7 @@ func newWindow(cfg Config) *Window {
 		density: float64(max(cfg.Scale, 1)),
 		keeps:   cfg.Zoom,
 		odd:     cfg.OddLines,
+		edge:    cfg.Backdrop,
 		back:    cfg.Backdrop,
 		events:  make(chan terminal.Event, eventQueue),
 		ready:   make(chan struct{}, 1),
@@ -267,6 +273,41 @@ func (w *Window) SetCursor(c terminal.Cursor) {
 		case w.ready <- struct{}{}:
 		default:
 		}
+	}
+}
+
+// edgeWait is how long a backdrop waits for the frame it was set ahead of, a refresh at 60 Hz
+const edgeWait = 16 * time.Millisecond
+
+// SetBackdrop has the window in c where it has no cell, as Config.Backdrop had it. The next
+// frame flushed takes it, so cells and edge change at once; with none in 16 ms the edge is
+// drawn by itself, and nothing is where the window shows none or is in c already.
+func (w *Window) SetBackdrop(c color.RGB) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.edge == c {
+		return
+	}
+	if w.edge = c; w.edging {
+		return
+	}
+	w.edging = true
+	time.AfterFunc(edgeWait, func() {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if w.edging {
+			select {
+			case w.ready <- struct{}{}:
+			default:
+			}
+		}
+	})
+}
+
+// takeEdge has the frame being taken drawn on the backdrop set by now; mu held
+func (w *Window) takeEdge() {
+	if w.edging = false; w.edge != w.back {
+		w.back, w.edged = w.edge, true
 	}
 }
 
@@ -391,6 +432,7 @@ func (w *Window) rasterize() {
 	}
 	w.plane = part(w.plane, w.extras, x, y, width, height)
 	w.tellNames(w.raster)
+	w.takeEdge()
 	w.posted, w.sync = time.Time{}, false
 	w.mu.Unlock()
 	if sync {
@@ -555,6 +597,80 @@ func (w *Window) Paste(sel Selection) {
 	}
 }
 
+// ask is a selection's text asked for and not handed over yet
+type ask struct {
+	sel   Selection
+	most  int
+	text  chan string
+	begun bool        // its owner was asked, by the window's thread alone,
+	told  bool        // and its asker answered
+	late  atomic.Bool // the owner has said nothing in askWait
+	wait  *time.Timer // which that ends, nil for none
+	asking
+}
+
+// asksMost bounds the asks out, each a window of its own on X11, and askWait how long an
+// owner may say nothing: from the ask on, or from the last piece of a long text
+const (
+	asksMost = 16
+	askWait  = time.Second
+)
+
+// AskSelection asks for sel's text for a program, apart from any paste of the user's: the
+// channel brings it once, "" where sel holds none, at once where nothing does. It is closed
+// with none where the text is longer than most bytes, its owner is silent for a second, sel
+// is no selection of the system's, 16 asks are out already or the window closes.
+func (w *Window) AskSelection(sel Selection, most int) <-chan string {
+	a := &ask{sel: sel, most: max(most, 0), text: make(chan string, 1)}
+	taken := false
+	w.tell(func() {
+		if taken = !w.ended && len(w.wanted) < asksMost && w.takes(sel, 0); taken {
+			w.wanted = append(w.wanted, a)
+		}
+	})
+	if !taken {
+		close(a.text)
+	}
+	return a.text
+}
+
+// tellAsker answers an ask, once: with a selection's text, or refused
+func (a *ask) tellAsker(text string, ok bool) {
+	if a.told {
+		return
+	}
+	a.told = true
+	if ok {
+		a.text <- text
+	}
+	close(a.text)
+}
+
+// hand answers an ask where nothing has, and ends it
+func (w *Window) hand(a *ask, text string, ok bool) {
+	w.mu.Lock()
+	w.wanted = slices.DeleteFunc(w.wanted, func(b *ask) bool { return b == a })
+	w.mu.Unlock()
+	if a.wait != nil {
+		a.wait.Stop()
+	}
+	w.forget(a)
+	a.tellAsker(text, ok)
+}
+
+// refuseAll refuses the asks out as the window's thread ends, and any from then on
+func (w *Window) refuseAll() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, a := range w.wanted {
+		if a.wait != nil {
+			a.wait.Stop()
+		}
+		a.tellAsker("", false)
+	}
+	w.wanted, w.ended = nil, true
+}
+
 // SetTitle names the window from here on, as Config.Title named it
 func (w *Window) SetTitle(title string) { w.tell(func() { w.title = &title }) }
 
@@ -586,6 +702,7 @@ func (w *Window) tell(set func()) {
 func (w *Window) heed() {
 	w.mu.Lock()
 	copies, pastes, title, bell, sized, fill := w.copies, w.pastes, w.title, w.bell, w.sized, w.fill
+	wanted := slices.Clone(w.wanted)
 	w.copies, w.pastes, w.title, w.bell, w.sized, w.fill = [2]*string{}, [2]bool{}, nil, false, false, nil
 	w.mu.Unlock()
 	if bell {
@@ -600,6 +717,14 @@ func (w *Window) heed() {
 		}
 		if pastes[sel] {
 			w.request(sel)
+		}
+	}
+	for _, a := range wanted {
+		if !a.begun {
+			a.begun = true
+			w.begin(a)
+		} else if a.late.Load() {
+			w.hand(a, "", false)
 		}
 	}
 	if sized && w.setCell(w.Cell()) {

@@ -286,6 +286,17 @@ class Terminal:
         60 times a second."""
         _check(lib.lxt_set_cursor_color(self._h, rgb or 0, rgb is not None), self._h)
 
+    def ask_colors(self, *which):
+        """Asks the terminal for colors of its own: 0 to 255 its palette's, COLOR_FOREGROUND and
+        COLOR_BACKGROUND. An EVENT_COLORS follows once it has answered for those it has, or two
+        seconds on where it never does, and again as it tells of a change and one is another."""
+        _check(lib.lxt_ask_colors(self._h, which, len(which)), self._h)
+
+    def color(self, which):
+        """One of the terminal's own colors as it last answered, 0xRRGGBB, None where it has not."""
+        rgb = ffi.new("uint32_t *")
+        return rgb[0] if _check(lib.lxt_color(self._h, which, rgb), self._h) else None
+
     def set_title(self, title):
         """Names the terminal's window, less control characters and cut at 1024 bytes."""
         b = _bytes(title)

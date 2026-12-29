@@ -197,7 +197,8 @@ built for other targets too opens the window in a file under that constraint.
   ([doc/window.md](doc/window.md#whose-window-it-is)).
 - `Config.Backdrop` is the window's color where it has no cell: past its whole cells,
   and all over from its opening to its first frame. It is black unless named; a
-  program with a background of its own names that.
+  program with a background of its own names that, and `SetBackdrop` another while the
+  window is open, which the next frame flushed takes.
 - `Config.NoRefreshWait` has a GPU's window on X11 show a frame without waiting for the
   screen's refresh, so what a key changed is seen up to a whole one sooner. With no
   compositor a frame may be shown torn, and a program that flushes without end has 250 a
@@ -229,6 +230,14 @@ built for other targets too opens the window in a file under that constraint.
   selected, which a middle click pastes, unless it is past what one request of the
   server's carries, 16 MB on most. The window's own `Paste` posts either's text as
   that `EventPaste`. Windows keeps no primary selection and takes no copy to it.
+- `AskSelection` hands either's text to a program that asked for it, as one that a terminal
+  emulator's child asks by OSC 52, and never as a paste: once, by the channel it returns, an
+  empty text at once, and closed with none where that is longer than the ask takes or its
+  owner says nothing for a second
+  ([doc/window.md](doc/window.md#a-selection-for-who-asked)). A phone's view and a page have
+  neither it nor `Paste`: Android gives its clipboard to the app's own code, and a browser
+  asks its user before a page reads one. There, and nested, a program answers its own asker
+  that nothing is held.
 
 ### On Android
 
@@ -663,6 +672,34 @@ panics resets the same way before the panic ends the program; a panic on a
 goroutine of the program's is the program's to recover, or [a guard's](#the-guard)
 to clear up after.
 
+### The terminal's own colors
+
+`AskColors` asks a terminal what it draws `AttrFgDefault`, `AttrBgDefault` and the
+palette's entries named in, and an `EventColors` says that it answered: `Color` then has
+each, so a program knows a light terminal from a dark one.
+
+```go
+term.AskColors(terminal.ColorForeground, terminal.ColorBackground, 1, 2)
+// at the EventColors
+if bg, known := term.Color(terminal.ColorBackground); known && color.Luma(bg) >= 128 {
+	...
+}
+```
+
+- Nothing is sent until a program asks: a question a color (OSC 10, 11 and 4), and a
+  request every terminal answers (DA1) behind them, so an ask takes a round trip whether or
+  not the terminal has them. One that never answers has it end after two seconds, with none
+  known, and an answer that comes behind that is an `EventColors` of its own. No frame and no
+  key waits; a `Fini` or `Suspend` meanwhile may, half a second at most.
+- A terminal that tells of a change (mode 2031), as of one light for one dark, has the colors
+  asked for again, and an `EventColors` follows where one is another. No other says so: a
+  program asks again, as when the focus comes back.
+- `tmux` answers for the foreground and the background by the terminal it was attached from.
+  What each terminal run answers is in
+  [doc/window.md](doc/window.md#the-terminals-own-colors).
+- A text console, or a program shown no color, is asked nothing and answers at once with none
+  known. A window, a page or a phone's view answers at once with what it draws those cells in.
+
 ### RGB → 256 mapping
 
 `color.RGBTo256` maps any `RGB` to the xterm-256 cube or ramp entry nearest it
@@ -727,6 +764,8 @@ frame rate, is `color`'s too: its README has each.
   after. `SetSignalMode(false)`, before `Init` or after, leaves the signals to
   a program that takes them itself.
 - `EventGuardLost` — [the guard](#the-guard) ended ahead of the program, `Err` saying how
+- `EventColors` — [the terminal's own colors](#the-terminals-own-colors) that `AskColors`
+  asked for are answered, or one of them is another now
 
 How input is read:
 
@@ -749,6 +788,13 @@ How input is read:
   it waits on the console's input beside an event that `Wake` sets, and takes
   the input as records, a VT sequence's UTF-16 units one each: a key that types
   nothing never holds it, and no code page reads the keys.
+- Once a program asked for [the terminal's own colors](#the-terminals-own-colors), an
+  `ESC ]` may begin an answer. Alt+] alone, the same two bytes, is then a key after the wait
+  of a standalone ESC, 10 ms at hand and 100 behind a slow link at most, and with anything
+  behind it that no answer has, at once. The key protocol sends Alt+] otherwise, and there
+  it waits for nothing. An answer is 64 bytes at most, and one that does not end is given up:
+  what is typed behind it is keys, at once or after that same wait, and in two seconds it is
+  dropped by itself.
 - Partial UTF-8 and escape sequences at read boundaries are reassembled in a
   persistent buffer.
 - With paste mode off, a paste marker is not a paste. A paste whose end marker

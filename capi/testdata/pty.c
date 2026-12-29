@@ -1,9 +1,8 @@
-// The library on a pseudo-terminal, the parent playing the terminal: the child draws a
-// frame with a cluster and a plane, names the window, copies and rings, reads a key,
-// follows a resize through the hook and the queue, watches the ready descriptor, takes a
-// kill itself or as an event, restores the screen, and calls from three threads at once.
-// It runs this program again, as the library refuses a forked child. --guard PATH has one
-// under a shell die of a SIGKILL instead, lxt-guard at PATH its guard.
+// The library on a pseudo-terminal, the parent playing the terminal: the child draws with it,
+// asks for its background, reads keys, follows a resize, watches the ready descriptor, takes
+// a kill itself or as an event, and calls from three threads at once. It runs this program
+// again, as the library refuses a forked child. --guard PATH has one under a shell die of a
+// SIGKILL instead, lxt-guard at PATH its guard.
 #define _DEFAULT_SOURCE
 #define _DARWIN_C_SOURCE
 #include <errno.h>
@@ -113,6 +112,7 @@ static void *drawing(void *t) {
 	lxt_set_title(t, "drawn", 5);
 	lxt_copy(t, LXT_SELECTION_CLIPBOARD, "drawn", 5);
 	lxt_bell(t);
+	lxt_ask_colors(t, (int[]){1, LXT_COLOR_BACKGROUND}, 2);
 	return NULL;
 }
 
@@ -172,6 +172,11 @@ static int child(void) {
 	            lxt_set_cursor_color(t, 0xff8000, 1) == LXT_OK,
 	        "title, copy, bell and cursor\n");
 	REQUIRE(lxt_flush_extras(t, cells, extras, cols, rows) == LXT_OK, "flush\n");
+	uint32_t rgb = 0;
+	REQUIRE(lxt_ask_colors(t, (int[]){1, LXT_COLOR_BACKGROUND}, 2) == LXT_OK, "ask_colors: %s\n", lxt_error(t));
+	next(t, LXT_EVENT_COLORS); // the terminal has the second alone
+	REQUIRE(lxt_color(t, LXT_COLOR_BACKGROUND, &rgb) == 1 && rgb == 0xfffff0, "the background is %06x\n", (unsigned)rgb);
+	REQUIRE(lxt_color(t, 1, &rgb) == 0, "a color never answered is %06x\n", (unsigned)rgb);
 	say("drawn\n");
 
 	lxt_event ev = next(t, LXT_EVENT_KEY);
@@ -247,11 +252,13 @@ static int child(void) {
 static char screen[1 << 20]; // what the child wrote, as far as it fits
 static size_t got;
 
-// take reads what the child wrote, keeps what fits and answers each status
-// request as a terminal does; false once there is nothing to read
+// take reads what the child wrote, keeps what fits and answers each request a
+// terminal does, of its colors the background alone; false once there is nothing to read
 static int take(int master) {
-	static const char status[] = "\x1b[5n";
-	static int matched; // the bytes of a request the reads so far end with
+	static struct {
+		const char *ask, *answer;
+		int matched; // the bytes of it the reads so far end with
+	} known[] = {{"\x1b[5n", "\x1b[0n", 0}, {"\x1b[c", "\x1b[?62c", 0}, {"\x1b]11;?\x1b\\", "\x1b]11;rgb:ffff/ffff/f0f0\x1b\\", 0}};
 	char b[4096];
 	ssize_t n = read(master, b, sizeof b);
 	if (n <= 0)
@@ -260,14 +267,17 @@ static int take(int master) {
 	memcpy(screen + got, b, keep);
 	got += keep;
 	screen[got] = 0;
-	for (ssize_t i = 0; i < n; i++) {
-		matched = b[i] == status[matched] ? matched + 1 : b[i] == status[0];
-		if (matched == (int)sizeof status - 1) {
-			matched = 0;
-			if (write(master, "\x1b[0n", 4) != 4)
-				return 0;
+	for (ssize_t i = 0; i < n; i++)
+		for (size_t k = 0; k < sizeof known / sizeof *known; k++) {
+			const char *ask = known[k].ask, *answer = known[k].answer;
+			int m = known[k].matched;
+			known[k].matched = m = b[i] == ask[m] ? m + 1 : b[i] == ask[0];
+			if (!ask[m]) {
+				known[k].matched = 0;
+				if (write(master, answer, strlen(answer)) != (ssize_t)strlen(answer))
+					return 0;
+			}
 		}
-	}
 	return 1;
 }
 

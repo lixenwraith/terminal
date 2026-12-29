@@ -222,22 +222,54 @@ CALL(setSignals, 2, lxt_set_signals(h->t, I(1)))
 CALL(setKeyReport, 3, lxt_set_key_report(h->t, I(1), I(2)))
 CALL(suspend, 1, lxt_suspend(h->t))
 
+// ints is v's Int32Array of least at least, len of them; false once it threw for want of one
+static int ints(napi_env env, napi_value v, size_t least, int32_t **data, size_t *len) {
+	napi_typedarray_type type;
+	void *at = NULL;
+	if (napi_get_typedarray_info(env, v, &type, len, &at, NULL, NULL) != napi_ok || type != napi_int32_array ||
+	    *len < least) {
+		napi_throw_type_error(env, NULL, "lxt: the call wants an Int32Array with room for what it holds");
+		return 0;
+	}
+	*data = at;
+	return 1;
+}
+
+// askColors(h, which): the colors in an Int32Array
+static napi_value js_askColors(napi_env env, napi_callback_info info) {
+	napi_value argv[MOST_ARGS];
+	int32_t *which;
+	size_t n = 0;
+	term *h;
+	if (!args(env, info, 2, argv) || !(h = handle(env, argv[0])) || !ints(env, argv[1], 0, &which, &n))
+		return NULL;
+	return number(env, lxt_ask_colors(h->t, which, (int)n));
+}
+
+// color(h, which, out): the color into an Int32Array of one
+static napi_value js_color(napi_env env, napi_callback_info info) {
+	napi_value argv[MOST_ARGS];
+	int32_t *out;
+	size_t n = 0;
+	uint32_t rgb = 0;
+	term *h;
+	if (!args(env, info, 3, argv) || !(h = handle(env, argv[0])) || !ints(env, argv[2], 1, &out, &n))
+		return NULL;
+	int rc = lxt_color(h->t, I(1), &rgb);
+	out[0] = (int32_t)rgb;
+	return number(env, rc);
+}
+
 // size(h, out): the columns and rows into an Int32Array of two
 static napi_value js_size(napi_env env, napi_callback_info info) {
 	napi_value argv[MOST_ARGS];
-	napi_typedarray_type type;
-	size_t len = 0;
-	void *data = NULL;
+	int32_t *out;
+	size_t n = 0;
 	term *h;
-	if (!args(env, info, 2, argv) || !(h = handle(env, argv[0])))
+	if (!args(env, info, 2, argv) || !(h = handle(env, argv[0])) || !ints(env, argv[1], 2, &out, &n))
 		return NULL;
-	if (napi_get_typedarray_info(env, argv[1], &type, &len, &data, NULL, NULL) != napi_ok || type != napi_int32_array ||
-	    len < 2) {
-		napi_throw_type_error(env, NULL, "lxt: size wants an Int32Array of two");
-		return NULL;
-	}
 	int cols = 0, rows = 0, rc = lxt_size(h->t, &cols, &rows);
-	((int32_t *)data)[0] = cols, ((int32_t *)data)[1] = rows;
+	out[0] = cols, out[1] = rows;
 	return number(env, rc);
 }
 
@@ -475,7 +507,7 @@ NAPI_MODULE_INIT() {
 		EXPORT(setPaste), EXPORT(setFocus), EXPORT(setSignals), EXPORT(setKeyReport), EXPORT(suspend),
 		EXPORT(guard),
 		EXPORT(cellRune), EXPORT(emergencyReset), EXPORT(text), EXPORT(fill), EXPORT(flushExtras),
-		EXPORT(setCluster), EXPORT(setLink),
+		EXPORT(setCluster), EXPORT(setLink), EXPORT(askColors), EXPORT(color),
 	};
 	napi_value size;
 	napi_create_uint32(env, sizeof(lxt_event), &size);

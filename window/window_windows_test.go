@@ -522,7 +522,8 @@ func shown(w *Window) []byte {
 
 // TestWhereNoCellIsTheWindowIsItsBackdrop: a window is the color Config.Backdrop names as it
 // is shown, before it takes a message, as its size changes and as it is painted with no
-// frame, and past its whole cells in one, at a size that is no number of them
+// frame, and past its whole cells in one, at a size that is no number of them; and there the
+// color SetBackdrop has named since
 func TestWhereNoCellIsTheWindowIsItsBackdrop(t *testing.T) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -531,7 +532,7 @@ func TestWhereNoCellIsTheWindowIsItsBackdrop(t *testing.T) {
 	}
 	for _, maximized := range []bool{false, true} {
 		cfg := Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 8, Maximized: maximized, Backdrop: color.RGB{R: 0x2e, G: 0x9c, B: 0xf1}}
-		w := newWindow(cfg)
+		w, back := newWindow(cfg), []byte{0xf1, 0x9c, 0x2e}
 		if err := w.open(cfg); err != nil {
 			t.Skip(err)
 		}
@@ -540,7 +541,7 @@ func TestWhereNoCellIsTheWindowIsItsBackdrop(t *testing.T) {
 			t.Helper()
 			got, fx, fy := shown(w), (w.winW-pw)/2, (w.winH-ph)/2
 			for i := 0; i < len(got); i += 4 {
-				x, y, want := i/4%w.winW-fx, i/4/w.winW-fy, []byte{0xf1, 0x9c, 0x2e}
+				x, y, want := i/4%w.winW-fx, i/4/w.winW-fy, back
 				if x >= 0 && x < pw && y >= 0 && y < ph {
 					want = pix[(y*pw+x)*4:][:3]
 				}
@@ -565,6 +566,11 @@ func TestWhereNoCellIsTheWindowIsItsBackdrop(t *testing.T) {
 		ref.SetBGRA(true)
 		ref.Flush(p.cells, cfg.Cols, cfg.Rows)
 		holds("a frame", ref.Pix(), cfg.Cols*w.cw, cfg.Rows*w.ch)
+		// Set while it is open it is the edge's from the next frame, one that changed no cell too
+		back = []byte{0x60, 0x50, 0x40}
+		w.SetBackdrop(color.RGB{R: 0x40, G: 0x50, B: 0x60})
+		w.present()
+		holds("set again", ref.Pix(), cfg.Cols*w.cw, cfg.Rows*w.ch)
 		w.release()
 	}
 }
@@ -765,6 +771,50 @@ func TestACopyIsWhatAPasteReads(t *testing.T) {
 		}
 		return
 	}
+}
+
+// TestASelectionIsHandedToWhoAskedForIt: a program's ask brings the clipboard's text by its
+// channel, apart from the user's paste of it: an empty one's at once, and none of one too long,
+// of one another window holds open, of the primary selection Windows lacks, or once closed
+func TestASelectionIsHandedToWhoAskedForIt(t *testing.T) {
+	w, err := Open(Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 10})
+	if err != nil {
+		t.Skip(err)
+	}
+	defer w.Close()
+	const text = "héllo\nworld ✓ 𝄞"
+	ask := func(what string, sel Selection, most int, want string, handed bool) {
+		t.Helper()
+		select {
+		case got, ok := <-w.AskSelection(sel, most):
+			if got != want || ok != handed {
+				t.Errorf("%s: %q, handed over %v; want %q, %v", what, got, ok, want, handed)
+			}
+		case <-time.After(5 * time.Second):
+			t.Errorf("%s: no answer", what)
+		}
+	}
+	w.Copy(Clipboard, text)
+	w.Paste(Clipboard)
+	ask("a text", Clipboard, len(text), text, true)
+	ask("one byte longer than it may be", Clipboard, len(text)-1, "", false)
+	ask("far longer", Clipboard, 2, "", false)
+	ask("the primary selection", Primary, 100, "", false)
+	w.Copy(Clipboard, "")
+	ask("no text", Clipboard, 0, "", true)
+	pastes := 0
+	for len(w.events) > 0 {
+		if ev := <-w.events; ev.Type == terminal.EventPaste {
+			if pastes++; ev.Text != text {
+				t.Errorf("the user's paste is %q, want %q", ev.Text, text)
+			}
+		}
+	}
+	if pastes != 1 {
+		t.Errorf("%d pastes, want the user's", pastes)
+	}
+	w.Close()
+	ask("once closed", Clipboard, 100, "", false)
 }
 
 // TestTheTitleSetIsTheWindowsName: a title set while the window is open is the
