@@ -32,7 +32,8 @@ type wayland struct {
 	loose         [2]int           // its size where the compositor leaves that to it
 	ours          bool             // which it does
 	per           float64          // Config.Scale
-	scale, exact  int              // the screen's scale in 120ths, and as the compositor named it, 0 for not
+	scale         ratio            // the screen's
+	exact         int              // which the compositor named in 120ths, 0 for not
 	onto          map[uintptr]bool // the screens it is on
 
 	ask     asked // what the compositor asked for last
@@ -59,13 +60,10 @@ type asked struct {
 }
 
 func newWayland(w *Window, bare bool) *wayland {
-	y := &wayland{Window: w, bare: bare, per: w.density, scale: scaleOne, ours: true, going: true, onto: map[uintptr]bool{}}
+	y := &wayland{Window: w, bare: bare, per: w.density, scale: ratio{1, 1}, ours: true, going: true, onto: map[uintptr]bool{}}
 	w.way, w.detectable, w.calls = y, true, make(chan func())
 	return y
 }
-
-// scaleOne is a scale of 1, as the fractional scale's protocol counts
-const scaleOne = 120
 
 var errBare = errors.New("window: the Wayland compositor draws no title bar")
 
@@ -122,6 +120,11 @@ func (y *wayland) create(cfg Config) error {
 	y.send(y.surface, 4, all)
 	y.destroy(none, 0)
 	y.destroy(all, 0)
+	if y.measures = y.bind("zxdg_output_manager_v1", 1); y.measures != 0 {
+		for output, s := range y.screens {
+			y.measure(output, s)
+		}
+	}
 	if scales := y.bind("wp_fractional_scale_manager_v1", 1); scales != 0 {
 		y.hear(y.make(scales, 1, "wp_fractional_scale_v1", 0, y.surface), func(_ uint32, a *wlArgs) { y.exact = a.int(0) })
 	}
@@ -185,15 +188,7 @@ func (y *wayland) told(event uint32, a *wlArgs) {
 // scale gives and the grid of them. The answer goes with the frame drawn so, or by itself.
 // False once the window was told to stop while posting the grid.
 func (y *wayland) follow() bool {
-	scale := y.exact
-	if scale == 0 { // the largest of its screens', which the compositor shrinks on the others
-		for screen := range y.onto {
-			scale = max(scale, scaleOne*y.screens[screen])
-		}
-	}
-	if scale <= 0 {
-		scale = y.scale
-	}
+	scale := y.scaled()
 	if !y.asked && scale == y.scale && y.width > 0 {
 		return true
 	}
@@ -201,7 +196,7 @@ func (y *wayland) follow() bool {
 	if scale != y.scale {
 		y.scale = scale
 		y.mu.Lock() // for SetCell, on whatever goroutine
-		y.density = y.per * float64(scale) / scaleOne
+		y.density = y.per * scale.float()
 		y.mu.Unlock()
 		recelled = y.setCell(y.Cell())
 	}
@@ -251,34 +246,63 @@ func (y *wayland) follow() bool {
 	return y.dress() && (!y.regrid() || !y.settled || y.postGrid())
 }
 
-// step is the fewest logical pixels that are whole pixels of the screen, and how many of those
-func (y *wayland) step() (logical, pixels int) {
-	a, b := scaleOne, y.scale
-	for b != 0 {
-		a, b = b, a%b
+// scaled is the scale of the window's screen: as the compositor names it, which may be rounded
+// where the size of a screen it is on tells it whole; or by none that names one the largest of
+// its screens', which the compositor shrinks on the others
+func (y *wayland) scaled() ratio {
+	largest := 0
+	for output := range y.onto {
+		s := y.screens[output]
+		if s == nil {
+			continue
+		}
+		if r, ok := s.ratio(); ok && (ratio{r.pixels * scaleOne, r.to}).of(1) == y.exact {
+			return r
+		}
+		largest = max(largest, s.scale)
 	}
-	return scaleOne / a, y.scale / a
+	switch {
+	case y.exact > 0:
+		return ratio{y.exact, scaleOne}.least()
+	case largest > 0:
+		return ratio{largest, 1}
+	}
+	return y.scale
 }
 
-// whole is the size of the cells' surface along n logical pixels of the window's
+// spareMost is the most logical pixels of a window that its cells' surface leaves, less than a
+// cell of most sizes
+const spareMost = 15
+
+// whole is the size of the cells' surface along n logical pixels of the window's: the largest
+// that is whole pixels of the screen, or at a scale that has none so near the nearest to that
 func (y *wayland) whole(n int) int {
-	step, _ := y.step()
-	return max(n/step, 1) * step
+	best := n
+	for less := n; less >= max(n-spareMost, 1); less-- {
+		if y.scale.off(less) < y.scale.off(best) {
+			best = less
+		}
+	}
+	return best
 }
 
 // sized is the cells' surface in pixels of the screen
 func (y *wayland) sized() [2]int {
-	return [2]int{y.whole(y.width) * y.scale / scaleOne, y.whole(y.height) * y.scale / scaleOne}
+	return [2]int{y.scale.of(y.whole(y.width)), y.scale.of(y.whole(y.height))}
 }
 
 // spans is the least size that holds n cells of size pixels each, or as many as fit in most,
 // one at least; most 0 is no bound
 func (y *wayland) spans(n, size, most int) int {
-	step, pixels := y.step()
 	if most > 0 {
-		n = min(n, y.whole(most)/step*pixels/size)
+		n = min(n, y.scale.of(y.whole(most))/size)
 	}
-	return (max(n, 1)*size + pixels - 1) / pixels * step
+	need := max(n, 1) * size
+	for l := need * y.scale.to / y.scale.pixels; ; l++ {
+		if y.scale.of(y.whole(l)) >= need {
+			return l
+		}
+	}
 }
 
 // dress commits the window's own surface where that has something to say: that it is as the
@@ -323,8 +347,7 @@ func (y *wayland) canvas() [2]int {
 	if _, gpu := y.globals["zwp_linux_dmabuf_v1"]; gpu {
 		return [2]int{1, 1}
 	}
-	pixels := func(n int) int { return (n*y.scale + scaleOne/2) / scaleOne }
-	return [2]int{pixels(y.width), pixels(y.height)}
+	return [2]int{y.scale.of(y.width), y.scale.of(y.height)}
 }
 
 // commit has do hand the compositor a frame drawn on the cells' surface, together with what

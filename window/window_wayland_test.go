@@ -577,8 +577,8 @@ func TestAnyOrderOfSizesScalesAndZoomsLeavesWholeCells(t *testing.T) {
 						wrong = fmt.Sprintf("a grid of %dx%d cells of %dx%d in %dx%d pixels", cols, rows, w.cw, w.ch, w.winW, w.winH)
 					}
 					for _, side := range [][2]int{{y.whole(y.width), w.winW}, {y.whole(y.height), w.winH}} {
-						if side[0]*y.scale != side[1]*scaleOne {
-							wrong = fmt.Sprintf("%d logical pixels at a scale of %d/120 for %d of the screen's", side[0], y.scale, side[1])
+						if side[0]*y.scale.pixels != side[1]*y.scale.to {
+							wrong = fmt.Sprintf("%d logical pixels at a scale of %v for %d of the screen's", side[0], y.scale, side[1])
 						}
 					}
 				})
@@ -587,6 +587,40 @@ func TestAnyOrderOfSizesScalesAndZoomsLeavesWholeCells(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestTheCellsSurfaceIsWholePixelsOrTheNearest: at any scale a compositor may name, the cells'
+// surface leaves less of the window than spareMost, and is whole pixels of the screen where any
+// size so near is, or else the nearest: a fifth of one off at the most at the scales GNOME gives
+// screens; and a window that spans cells holds them
+func TestTheCellsSurfaceIsWholePixelsOrTheNearest(t *testing.T) {
+	y := newWayland(newWindow(Config{Font: atlas.Hack(), Cols: 10, Rows: 5}), false)
+	for named := 60; named <= 480; named++ {
+		y.scale = ratio{named, scaleOne}.least()
+		for n := 1; n < 1500; n += 1 + n/40 {
+			got := y.whole(n)
+			if got > n || got < n-spareMost || got < 1 {
+				t.Fatalf("at %d/120 a surface of %d logical pixels in %d", named, got, n)
+			}
+			off := float64(y.scale.off(got)) / float64(y.scale.to)
+			if n > spareMost && (off > 0 && y.scale.to <= spareMost+1 || off > 0.2 && slices.Contains([]int{179, 209, 211, 269, 320, 331}, named)) {
+				t.Fatalf("at %d/120 a surface of %d logical pixels in %d is %.3f off a whole pixel", named, got, n, off)
+			}
+			if size := 7 + n%40; y.scale.of(y.whole(y.spans(n, size, 0))) < n*size {
+				t.Fatalf("at %d/120 a window of %d cells of %d pixels has no room for them", named, n, size)
+			}
+		}
+	}
+	for _, c := range []struct {
+		mode, logical [2]int
+		want          ratio
+		ok            bool
+	}{{[2]int{2560, 1440}, [2]int{1712, 963}, ratio{160, 107}, true}, {[2]int{1080, 1920}, [2]int{1104, 621}, ratio{40, 23}, true},
+		{[2]int{1280, 800}, [2]int{853, 533}, ratio{}, false}, {[2]int{1280, 800}, [2]int{0, 0}, ratio{}, false}} {
+		if got, ok := (&monitor{mode: c.mode, logical: c.logical}).ratio(); got != c.want || ok != c.ok {
+			t.Errorf("%v pixels for %v logical are %v, %v, want %v, %v", c.mode, c.logical, got, ok, c.want, c.ok)
+		}
 	}
 }
 

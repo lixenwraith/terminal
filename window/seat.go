@@ -52,7 +52,7 @@ type wheel struct {
 // theme is the user's pointer in pictures, for a compositor with no shapes
 type theme struct {
 	loaded, surface, view uintptr
-	scale                 int
+	scale                 ratio
 }
 
 // listen binds the seat and what the window hears of it
@@ -393,7 +393,7 @@ func (y *wayland) pointed(event uint32, a *wlArgs) {
 // more has a pixel's own corner on it at any scale
 func (y *wayland) moveTo(x, at float64) {
 	pixel := func(v float64, of int) int {
-		return int(math.Floor((v + 1.0/512 - float64((of-y.whole(of))/2)) * float64(y.scale) / scaleOne))
+		return int(math.Floor((v + 1.0/512 - float64((of-y.whole(of))/2)) * y.scale.float()))
 	}
 	y.px, y.py = pixel(x, y.width), pixel(at, y.height)
 	y.point(heldButton(y.state), terminal.MouseActionMove)
@@ -477,7 +477,7 @@ func (y *wayland) aim(serial uint32) {
 	}
 	t := &y.theme
 	if t.scale != y.scale {
-		size := pointerSize(os.Getenv("XCURSOR_SIZE")) * y.scale / scaleOne
+		size := pointerSize(os.Getenv("XCURSOR_SIZE")) * y.scale.pixels / y.scale.to
 		loaded := wlThemeLoad(cmp.Or(os.Getenv("XCURSOR_THEME"), "default"), int32(size), y.shm)
 		if loaded == 0 {
 			return
@@ -499,7 +499,7 @@ func (y *wayland) aim(serial uint32) {
 		t.view = y.make(y.views, 1, "wp_viewport", 0, t.surface)
 	}
 	image := *arrow.image
-	points := func(pixels uint32) int { return (int(pixels)*scaleOne + y.scale/2) / y.scale }
+	points := func(pixels uint32) int { return ratio{y.scale.to, y.scale.pixels}.of(int(pixels)) }
 	y.send(t.surface, 1, wlCursorPicture(image), 0, 0)
 	y.send(t.view, 2, max(points(image.width), 1), max(points(image.height), 1))
 	y.send(t.surface, 9, 0, 0, int(image.width), int(image.height))

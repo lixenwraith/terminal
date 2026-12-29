@@ -27,6 +27,7 @@ What a compositor is asked for, and what a window has where it is not there:
 - `wl_compositor` 4, `wl_subcompositor`, `wl_shm`, `xdg_wm_base` and `wp_viewporter`: it is X11's.
 - `wp_fractional_scale_manager_v1`: the screens' scale in whole numbers, which the compositor
   shrinks to a fractional one: smooth, and not sharp.
+- `zxdg_output_manager_v1`: the scale as it was named, rounded or not.
 - `wp_cursor_shape_manager_v1`: the pointer of the user's theme, by `libwayland-cursor`.
 - `zwp_primary_selection_device_manager_v1`: no primary selection, as on Windows.
 - `xdg_system_bell_v1`: a bell nobody hears.
@@ -43,6 +44,11 @@ scale is stretched all the same where the two differ by a rounding.
 - So the cells are on a surface of their own over the window's, a subsurface, whose size is always
   a whole number of the screen's pixels: steps of 4 logical pixels at 1.25, 2 at 1.5, 5 at 1.6. A
   whole number added to an edge rounds as the edge does, and no pixel is stretched at any place.
+- A scale of no such step under 16, as GNOME's 1.7391 of a 1920x1080 screen, has the size that is
+  nearest whole pixels of the last 16: a fifth of a pixel off at the most, and 15 logical ones spared.
+- GNOME gives a screen a scale that makes its logical size whole, 1.4953 for 2560x1440 at "150 %", and
+  names it in 120ths, 1.4917, by which every window there is stretched. A screen whose logical size has
+  its mode's own shape tells the scale by the two (`zxdg_output_v1`), and that is taken.
 - The window's own surface is the backdrop, one pixel that the compositor stretches, and shows
   past the cells by less than such a step. A compositor that draws on the CPU fades a pixel it
   stretches, so that one gets a picture of the window's size.
@@ -56,6 +62,7 @@ Run and read back from the screen, by GL's cells, by GL's picture and by the mem
   screen, and in any order of those and of zooms: no pixel other than the raster's.
 - Hyprland 0.57.2 at 1, 1.2, 1.25, 1.333, 1.5 and 2, by GL's cells and by the memory, tiled with its
   gaps, round corners and borders: the same. That was in an emulated machine with no GPU.
+- alterm at 1.4953 under GNOME 46, which names 1.4917: no pixel other, 21,644 of 171,072 before.
 - alterm at 1.25 under sway, Hyprland and, by `TERMINAL_WINDOW=wayland`, GNOME 46: its text is that of
   a screen at 1 with a line as many pixels tall, no pixel other, where through XWayland a tenth to a
   sixth of them are.

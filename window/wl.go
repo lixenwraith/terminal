@@ -145,6 +145,8 @@ var protocols = []struct {
 	{"wp_viewport", 1, "destroy: set_source:ffff set_destination:ii", ""},
 	{"wp_fractional_scale_manager_v1", 1, "destroy: get_fractional_scale:no", ""},
 	{"wp_fractional_scale_v1", 1, "destroy:", "preferred_scale:u"},
+	{"zxdg_output_manager_v1", 1, "destroy: get_xdg_output:no", ""},
+	{"zxdg_output_v1", 1, "destroy:", "logical_position:ii logical_size:ii done:"},
 	{"zxdg_decoration_manager_v1", 1, "destroy: get_toplevel_decoration:no", ""},
 	{"zxdg_toplevel_decoration_v1", 1, "destroy: set_mode:u unset_mode:", "configure:u"},
 	{"wp_cursor_shape_manager_v1", 1, "destroy: get_pointer:no get_tablet_tool_v2:no", ""},
@@ -271,14 +273,57 @@ func cString(s string) *byte {
 // compositor is a connection to a Wayland compositor. Its calls and what its events run are
 // the one thread's that opened it.
 type compositor struct {
-	display uintptr
-	id      uintptr
-	gone    bool
-	heard   map[uintptr]func(event uint32, a *wlArgs) // what each object's events run, nil for none
-	listed  uintptr                                   // the registry
-	globals map[string][2]uint32                      // the name and the version of each it has, the first of a kind
-	screens map[uintptr]int                           // every output, with its scale in whole numbers
+	display  uintptr
+	id       uintptr
+	gone     bool
+	heard    map[uintptr]func(event uint32, a *wlArgs) // what each object's events run, nil for none
+	listed   uintptr                                   // the registry
+	globals  map[string][2]uint32                      // the name and the version of each it has, the first of a kind
+	screens  map[uintptr]*monitor                      // every output
+	measures uintptr                                   // what tells their logical sizes, 0 for nothing
 }
+
+// monitor is an output: its scale in whole numbers, and its size in pixels and in logical ones
+type monitor struct {
+	scale         int
+	mode, logical [2]int
+}
+
+// ratio is the screen's pixels to a logical one, where its logical size is its mode's to the
+// pixel, as GNOME has it, turned or not; false where that was rounded, as sway's may be
+func (s *monitor) ratio() (ratio, bool) {
+	for _, l := range [2][2]int{s.logical, {s.logical[1], s.logical[0]}} {
+		if l[0] > 0 && s.mode[0]*l[1] == s.mode[1]*l[0] {
+			return ratio{s.mode[0], l[0]}.least(), true
+		}
+	}
+	return ratio{}, false
+}
+
+// ratio is a scale: so many pixels to so many logical ones
+type ratio struct{ pixels, to int }
+
+// scaleOne is what a scale named by the fractional scale's protocol is out of
+const scaleOne = 120
+
+// least is the same ratio in the smallest numbers
+func (r ratio) least() ratio {
+	a, b := r.pixels, r.to
+	for b != 0 {
+		a, b = b, a%b
+	}
+	return ratio{r.pixels / a, r.to / a}
+}
+
+// of is n logical pixels in pixels, to the nearest, and off how far from it, in parts of one
+// that are r.to to a pixel
+func (r ratio) of(n int) int { return (2*n*r.pixels + r.to) / (2 * r.to) }
+func (r ratio) off(n int) int {
+	part := n * r.pixels % r.to
+	return min(part, r.to-part)
+}
+
+func (r ratio) float() float64 { return float64(r.pixels) / float64(r.to) }
 
 // compositors are the connections open, by the id libwayland hands the dispatcher
 var (
@@ -308,7 +353,7 @@ func (c *compositor) connect() error {
 		return errors.New("window: cannot connect to the Wayland compositor; is WAYLAND_DISPLAY set?")
 	}
 	c.id, c.heard = connections.Add(1), map[uintptr]func(uint32, *wlArgs){}
-	c.globals, c.screens = map[string][2]uint32{}, map[uintptr]int{}
+	c.globals, c.screens = map[string][2]uint32{}, map[uintptr]*monitor{}
 	compositors.Store(c.id, c)
 	c.listed = c.make(c.display, 1, "wl_registry", 0)
 	c.hear(c.listed, func(event uint32, a *wlArgs) {
@@ -355,16 +400,32 @@ func (c *compositor) take(at [2]uint32, name string, most uint32) uintptr {
 	return c.call(c.listed, 0, way.interfaces[name], version, 0, at[0], name, version, 0)
 }
 
-// screen keeps an output and its scale: a surface is told which it is on of those bound alone
+// screen keeps an output: a surface is told which it is on of those bound alone
 func (c *compositor) screen(at [2]uint32) {
-	const scaled = 3
-	screen := c.take(at, "wl_output", 2)
-	c.screens[screen] = 1
-	c.hear(screen, func(event uint32, a *wlArgs) {
-		if event == scaled {
-			c.screens[screen] = a.int(0)
+	output, s := c.take(at, "wl_output", 2), &monitor{scale: 1}
+	c.screens[output] = s
+	c.hear(output, func(event uint32, a *wlArgs) {
+		switch event {
+		case 1:
+			if a.uint(0)&1 != 0 { // the mode it is in
+				s.mode = [2]int{a.int(1), a.int(2)}
+			}
+		case 3:
+			s.scale = a.int(0)
 		}
 	})
+	c.measure(output, s)
+}
+
+// measure asks for an output's logical size
+func (c *compositor) measure(output uintptr, s *monitor) {
+	if c.measures != 0 {
+		c.hear(c.make(c.measures, 1, "zxdg_output_v1", 0, output), func(event uint32, a *wlArgs) {
+			if event == 1 {
+				s.logical = [2]int{a.int(0), a.int(1)}
+			}
+		})
+	}
 }
 
 // make sends a request that makes an object of an interface, 0 in args where its id goes, of
