@@ -354,21 +354,12 @@ Closes with `lxt_waits` beside `lxt_blocked_ns`, in the headers and the crate.
 - Priority: P2
 - Affected files: `window/`
 
-No window tells an input method where the program's cursor is, so on X11 ibus
+Only on Wayland is an input method told where the program's cursor is, so on X11 ibus
 shows its candidates under the window's lower left corner. Closes with the
 cursor's cell handed on, from the window's thread, as `SetCursor` moves it and as
 a zoom or a resize moves the grid: on X11 the context's `XNSpotLocation`
 (`XSetICValues`), which ibus and fcitx5 both followed in the style the window
 asks for, and on Windows `ImmSetCandidateWindow`.
-
-## A Wayland window reads no input method
-
-- Priority: P1
-- Affected files: `window/seat.go`
-
-Dead keys and Compose sequences alone are composed there: who uses ibus or fcitx has the window on
-X11 by `TERMINAL_WINDOW`. Closes with `zwp_text_input_v3`: its text posted as typed, what is being
-composed drawn at the cursor, and the cursor's cell told to it.
 
 ## A Wayland window has no touch screen or pen
 
@@ -385,9 +376,10 @@ pointer's left button, over the cells and the window's own bar.
 - Affected files: `window/`
 
 A program that reads keys and no text gets none of the letters a Chinese or a
-Japanese method composes with, on X11 as on Windows, until its player turns the
-method off. Closes with a call or a `Config` field that keeps the window's keys
-from the method: `XUnsetICFocus` on X11, `ImmAssociateContext` on Windows.
+Japanese method composes with, on any system, until its player turns the method off.
+Closes with a call or a `Config` field that keeps the window's keys from the
+method: `XUnsetICFocus` on X11, `ImmAssociateContext` on Windows, and on Wayland a
+text input that is not enabled, which saves a key 1.4 ms under GNOME too.
 
 ## An input method started after the X window is not read
 

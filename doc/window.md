@@ -28,6 +28,7 @@ What a compositor is asked for, and what a window has where it is not there:
   shrinks to a fractional one: smooth, and not sharp.
 - `zxdg_output_manager_v1`: the scale as it was named, rounded or not.
 - `zxdg_decoration_manager_v1`: a title bar of the window's own.
+- `zwp_text_input_manager_v3`: no input method, dead keys and Compose sequences alone.
 - `wp_cursor_shape_manager_v1`: the pointer of the user's theme, by `libwayland-cursor`.
 - `zwp_primary_selection_device_manager_v1`: no primary selection, as on Windows.
 - `xdg_system_bell_v1`: a bell nobody hears.
@@ -110,8 +111,29 @@ cells: its title in its own font, and the buttons to minimize, to maximize and t
   click does.
 
 Each of these was run by a pointer under GNOME Shell 46 with no screen, at 1.25: every edge and corner,
-a tile, full screen and back, with alterm, one that opens maximized too, and vif as it opens. By hand on a desktop, with alterm at
-1: a drag of the bar and the button that maximizes and gives back.
+a tile, full screen and back, with alterm, one that opens maximized too, and vif as it opens. By hand
+on a desktop, with alterm at 1: a drag of the bar and the button that maximizes and gives back.
+
+## An input method
+
+On Wayland the compositor passes on what the user's input method has, ibus under GNOME, fcitx5 or
+another under sway, Hyprland and KDE.
+
+- The text it ends with is typed, a key a character, as on X11.
+- The text it is composing lies over the cells at the program's cursor, hidden or not, underlined and the
+  part it marks reversed, in the cell's own colors and pixel for pixel. The program is told none of it,
+  and no frame waits for it: it is on a surface of its own.
+- One too long for the rest of the row begins further left, and one too long for the row shows the part
+  its cursor is in. Before a program's first frame there is no cursor, so nothing is shown.
+- It is told where the cursor's cell is as frames move that, and shows its candidates there.
+- A dead key shows what it is until the next one, where the method composes those, as ibus does.
+
+Run with fcitx5 5.1.7 under sway (hangul, pinyin, anthy) and ibus 1.5.29 under GNOME 46 (hangul, libpinyin,
+the layout `us+intl`), typed on a played keyboard. Not run: KDE, Hyprland, and by hand.
+
+A key goes past the method first, a game's too. From GNOME's playing it to the window's event, medians of
+two runs of 100: 2.0 and 2.1 ms, on X11 with `XMODIFIERS=@im=ibus` 2.3 and 2.4, and with no input method
+0.6 to 0.8 on either.
 
 ## What differs on Wayland
 
@@ -131,8 +153,7 @@ a tile, full screen and back, with alterm, one that opens maximized too, and vif
   `Blocked` says, and does all else meanwhile.
 - `NoRefreshWait` tears nothing, and is worth a refresh where a program draws as a key comes, and
   nothing after a rest ([below](#a-key-on-its-way-to-the-screen)).
-- An input method (ibus, fcitx) is not read: dead keys and Compose sequences are, by the locale's
-  table. Its user has the window on X11 by `TERMINAL_WINDOW=x11`.
+- An input method composes in the window, not in one of its own ([below](#an-input-method)).
 - `Config.Class` is the window's app id ([below](#whose-window-it-is)). A title longer than 1,024
   bytes is cut, as one request carries no more.
 - A finger on a touchpad scrolls a step in 10 logical pixels, as through XWayland. One on a touch

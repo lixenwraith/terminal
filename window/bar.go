@@ -7,7 +7,6 @@ import (
 
 	"github.com/lixenwraith/color"
 	"github.com/lixenwraith/terminal"
-	"github.com/lixenwraith/terminal/glyph"
 )
 
 // bar is what a Wayland window draws of itself where the compositor draws no title bar, as
@@ -16,9 +15,8 @@ import (
 // pointer drags the window's edges. Each shows with the window's own surface's next commit.
 type bar struct {
 	shade, ground, strip patch
-	letters              *glyph.Textures // the title's, apart from the cells', whose drawer keeps count of its own
-	drawn                look            // the strip as its picture has it
-	shaded               shadow          // and the shadow
+	drawn                look   // the strip as its picture has it
+	shaded               shadow // and the shadow
 
 	part    uintptr // the surface the pointer is in, the strip's or the shadow's, 0 for neither
 	x, at   float64 // and where there
@@ -83,22 +81,27 @@ func (y *wayland) crowned() int {
 		return 0
 	}
 	if y.bar == nil {
-		y.bar = &bar{letters: glyph.NewTextures(y.font), ground: y.piece(), shade: y.piece(), strip: y.piece()}
+		y.bar = &bar{ground: y.piece(), shade: y.piece(), strip: y.piece()}
 		y.send(y.bar.ground.place, 3, y.surface)
 		y.send(y.bar.shade.place, 3, y.bar.ground.surface)
-		none := y.make(y.surfaces, 1, "wl_region", 0)
-		y.send(y.bar.ground.surface, 5, none) // the pointer goes through to the shadow
-		y.destroy(none, 0)
+		y.deafen(y.bar.ground) // the pointer goes through to the shadow
 	}
 	return y.whole(barMost)
 }
 
-// piece is a surface of the bar's, with no picture yet
+// piece is a surface over the cells', with no picture yet
 func (y *wayland) piece() (p patch) {
 	p.surface = y.make(y.surfaces, 0, "wl_surface", 0)
 	p.view = y.make(y.views, 1, "wp_viewport", 0, p.surface)
 	p.place = y.make(y.subsurfaces, 1, "wl_subsurface", 0, p.surface, y.surface)
 	return p
+}
+
+// deafen has the pointer go through a patch to what is under it
+func (y *wayland) deafen(p patch) {
+	none := y.make(y.surfaces, 1, "wl_region", 0)
+	y.send(p.surface, 5, none)
+	y.destroy(none, 0)
 }
 
 // lay places a patch on the window and commits it, to show with the window's own commit
@@ -218,7 +221,7 @@ func (y *wayland) drawStrip(b *buffer, now look) {
 	if len(cells) == 0 || a.Height > b.height {
 		return
 	}
-	r := y.bar.letters.At(a).Raster()
+	r := y.letters.At(a).Raster()
 	r.SetBGRA(true)
 	r.DrawIn(b.pix[((b.height-a.Height)/2*b.width+(b.width-len(cells)*a.Width)/2)*4:], b.width*4)
 	r.Flush(cells, len(cells), 1)
@@ -226,16 +229,7 @@ func (y *wayland) drawStrip(b *buffer, now look) {
 
 // titleCells are the cells of a title, cut to room for them with an ellipsis behind what is left
 func titleCells(title string, room int, ink, ground color.RGB) (cells []terminal.Cell) {
-	for _, r := range typeable(title) {
-		cell := terminal.Cell{Rune: r, Fg: ink, Bg: ground, Attrs: terminal.AttrBold}
-		switch terminal.RuneWidth(r) {
-		case 1:
-			cells = append(cells, cell)
-		case 2:
-			cell.Attrs |= terminal.AttrWide
-			cells = append(cells, cell, terminal.Cell{Fg: ink, Bg: ground, Attrs: terminal.AttrBold | terminal.AttrSpacer})
-		}
-	}
+	cells = appendText(nil, title, terminal.Cell{Fg: ink, Bg: ground, Attrs: terminal.AttrBold})
 	if len(cells) <= room {
 		return cells
 	}

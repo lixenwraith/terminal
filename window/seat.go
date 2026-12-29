@@ -93,6 +93,10 @@ func (y *wayland) listen() {
 			y.blur()
 		}
 	})
+	if texts := y.bind("zwp_text_input_manager_v3", 1); texts != 0 {
+		y.method.text = y.make(texts, 1, "zwp_text_input_v3", 0, y.self)
+		y.hear(y.method.text, y.composes)
+	}
 	for sel := range y.held {
 		s := &y.held[sel]
 		s.kind = &selectionKinds[sel]

@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	github.com/lixenwraith/color v0.3.0
-	github.com/lixenwraith/terminal v0.47.0
+	github.com/lixenwraith/terminal v0.48.0
 	golang.org/x/sys v0.51.0
 )
 

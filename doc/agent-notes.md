@@ -564,6 +564,11 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   are tested by events made up. Its `rect` has its own border in it, `window_rect` has not.
 - GNOME's first word to a window that opens maximized is that size, and then 0 by 0 for whatever it
   was to be: a gesture is run from a window opened in each state. sway's first word is always 0 by 0.
+- An input method is played by the test's second connection (`zwp_input_method_v2`), which sway passes on
+  once a keyboard gives the window the focus. A real one runs with no screen: `dbus-run-session fcitx5`
+  under sway, its `profile` naming the method and `ActiveByDefault` in its `config`; and under GNOME, which
+  starts ibus itself, `org.gnome.desktop.input-sources sources "[('ibus','libpinyin')]"`. ibus-hangul begins
+  in Latin (`initial-input-mode`), and a test's keys go through the seat's virtual keyboard as `keyval`s.
 - A place given for `show_window_menu` is the window's surface's, which begins under the bar.
 
 ## termbench

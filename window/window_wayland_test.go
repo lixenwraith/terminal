@@ -34,7 +34,7 @@ import (
 )
 
 // What the test's second program speaks besides a window: the screen read back, a keyboard and
-// a pointer played, and the selections held or read with no window
+// a pointer played, an input method, and the selections held or read with no window
 func init() {
 	protocols = append(protocols, []struct {
 		name             string
@@ -43,6 +43,9 @@ func init() {
 	}{
 		{"zwlr_screencopy_manager_v1", 2, "capture_output:nio capture_output_region:nioiiii destroy:", ""},
 		{"zwlr_screencopy_frame_v1", 2, "copy:o destroy: copy_with_damage:2o", "buffer:uuuu flags:u ready:uuu failed: damage:2uuuu"},
+		{"zwp_input_method_manager_v2", 1, "get_input_method:on destroy:", ""},
+		{"zwp_input_method_v2", 1, "commit_string:s set_preedit_string:sii delete_surrounding_text:uu commit:u get_input_popup_surface:no " +
+			"grab_keyboard:n destroy:", "activate: deactivate: surrounding_text:suu text_change_cause:u content_type:uu done: unavailable:"},
 		{"zwp_virtual_keyboard_manager_v1", 1, "create_virtual_keyboard:on", ""},
 		{"zwp_virtual_keyboard_v1", 1, "keymap:uhu key:uuu modifiers:uuuu destroy:", ""},
 		{"zwlr_virtual_pointer_manager_v1", 1, "create_virtual_pointer:?on destroy:", ""},
@@ -965,6 +968,304 @@ func TestThePointerIsPostedByTheCellUnderIt(t *testing.T) {
 	keys.set(keyLeftCtrl, false)
 	to(1270, 790)
 	next(t, w, terminal.EventMouseLeave)
+}
+
+// scribe is an input method of the test's
+type scribe struct {
+	p        *peer
+	method   uintptr
+	on       bool
+	done     int
+	of, says uint32 // the content it is told of
+}
+
+// scribe has the peer be the seat's input method
+func (p *peer) scribe(t testing.TB) *scribe {
+	t.Helper()
+	maker := p.bind("zwp_input_method_manager_v2", 1)
+	if maker == 0 {
+		t.Skip("the compositor takes no input method")
+	}
+	c := &scribe{p: p}
+	c.method = p.make(maker, 0, "zwp_input_method_v2", p.seat, 0)
+	p.hear(c.method, func(event uint32, a *wlArgs) {
+		switch event {
+		case 0:
+			c.on = true
+		case 1:
+			c.on = false
+		case 4:
+			c.says, c.of = a.uint(0), a.uint(1)
+		case 5:
+			c.done++
+		}
+	})
+	p.answered()
+	return c
+}
+
+// writes has the method type a text and go on composing another, with a part of that marked
+func (c *scribe) writes(typed string, now composed) {
+	if typed != "" {
+		c.p.send(c.method, 0, typed)
+	}
+	if now.text != "" {
+		c.p.send(c.method, 1, now.text, now.from, now.to)
+	}
+	c.p.answered()
+	c.p.send(c.method, 3, c.done)
+	c.p.answered()
+}
+
+// TestAComposedTextLiesAtTheCursor: what an input method composes is on the screen at the cell of the
+// program's cursor, pixel for pixel in the window's font, underlined and what is marked reversed,
+// the cells around it as they were: at any scale, zoom, text and place, as the window changes under
+// it; and nothing of it is left behind it or once the method lost the window
+func TestAComposedTextLiesAtTheCursor(t *testing.T) {
+	for _, bar := range []bool{false, true} {
+		t.Run(fmt.Sprintf("a bar of its own %v", bar), func(t *testing.T) {
+			s := swaying(t, "")
+			s.typist(t, "us", "")
+			c := s.scribe(t)
+			open := opens
+			if bar {
+				open = barred
+			}
+			w := open(t, Config{Cols: 30, Rows: 8, Zoom: glyph.Zoom{Least: 4, Most: 40, Step: 0.5}, OddLines: true, Backdrop: color.RGB{G: 40, B: 90}})
+			until(t, "the method to have the window", func() bool { s.answered(); return c.on })
+			rng := rand.New(rand.NewPCG(5, 6))
+			var now composed
+			var cells []terminal.Cell
+			var cursor terminal.Cursor
+			frame := func(w *Window) func(*glyph.Raster) {
+				cols, rows := w.Size()
+				if len(cells) != cols*rows {
+					cells = newPlayer(Config{Cols: cols, Rows: rows}).cells
+				}
+				cursor.X, cursor.Y = min(cursor.X, cols-1), min(cursor.Y, rows-1)
+				w.SetCursor(cursor)
+				w.Flush(cells, cols, rows)
+				return func(ref *glyph.Raster) {
+					ref.SetCursor(cursor)
+					if now.text == "" {
+						ref.Flush(cells, cols, rows)
+						return
+					}
+					at := cursor.Y*cols + cursor.X
+					ink, _ := terminal.Cursor{Shape: terminal.CursorBar}.Colors(cells[at], cells[at])
+					_, ground := terminal.CellColors(cells[at])
+					line, caret := composition{composed: now.sound(), spot: spot{cols: cols, ink: ink, ground: ground}}.line()
+					first := min(cursor.X, cols-len(line))
+					over := slices.Clone(cells)
+					copy(over[cursor.Y*cols+first:], line)
+					ref.SetCursor(terminal.Cursor{X: first + caret, Y: cursor.Y, Visible: caret >= 0, Shape: terminal.CursorBar})
+					ref.Flush(over, cols, rows)
+				}
+			}
+			texts := []string{"", "", "´", "ni hao", "한글", "漢字かな交じり文 and more of it, longer than any row there is", "aé漢"}
+			var did []string
+			for range 50 {
+				what := ""
+				switch rng.IntN(6) {
+				case 0:
+					what = "output HEADLESS-1 scale " + []string{"1", "1.25", "1.5", "2", "1.333333", "1.6"}[rng.IntN(6)]
+					s.do(what)
+				case 1:
+					what = fmt.Sprintf("fullscreen disable, floating enable, resize set %d %d, move position %d %d", 90+rng.IntN(400), 80+rng.IntN(300), rng.IntN(60), rng.IntN(60))
+					s.do(what)
+				case 2:
+					dp := 8 + rng.Float64()*20
+					what = fmt.Sprintf("a cell of %.2f dp", dp)
+					w.SetCell(dp)
+				case 3:
+					cols, rows := w.Size()
+					cursor = terminal.Cursor{X: rng.IntN(cols), Y: rng.IntN(rows), Visible: rng.IntN(2) == 0}
+					what = fmt.Sprintf("the cursor %+v", cursor)
+				default:
+					now.text = texts[rng.IntN(len(texts))]
+					now.from, now.to = rng.IntN(len(now.text)+2)-1, rng.IntN(len(now.text)+2)-1
+					what = fmt.Sprintf("%q, %d to %d", now.text, now.from, now.to)
+					c.writes("", now)
+				}
+				did = append(did, what)
+				s.answered()
+				if _, wrong := appears(s.peer, w, frame, 3*time.Second); wrong != "" {
+					t.Fatalf("after %s: %s", strings.Join(did, "; "), wrong)
+				}
+			}
+			now = composed{"left", 0, 4}
+			c.writes("", now)
+			if _, wrong := appears(s.peer, w, frame, 3*time.Second); wrong != "" {
+				t.Fatal(wrong)
+			}
+			s.send(c.method, 6) // the method ends
+			now = composed{}
+			if _, wrong := appears(s.peer, w, frame, 3*time.Second); wrong != "" {
+				t.Errorf("once the method is gone: %s", wrong)
+			}
+		})
+	}
+}
+
+// TestAComposedTextFitsItsRow: the cells of a composed text are its characters in order, as many as
+// the row has room for and none half of a wide one, the marked ones reversed and no other, with the
+// cursor or the mark's end among them
+func TestAComposedTextFitsItsRow(t *testing.T) {
+	rng := rand.New(rand.NewPCG(7, 8))
+	letters := []rune("ab é漢字한…\t\u0301🙂")
+	ink, ground := color.RGB{R: 200}, color.RGB{B: 9}
+	for range 30000 {
+		var b strings.Builder
+		for range rng.IntN(14) {
+			b.WriteRune(letters[rng.IntN(len(letters))])
+		}
+		if rng.IntN(20) == 0 {
+			b.WriteByte(0xff)
+		}
+		c := composed{b.String(), rng.IntN(50) - 5, rng.IntN(50) - 5}
+		is := c.sound()
+		cols := 1 + rng.IntN(20)
+		cells, caret := composition{composed: is, spot: spot{cols: cols, ink: ink, ground: ground}}.line()
+		if len(cells) == 0 || len(cells) > cols || caret >= len(cells) {
+			t.Fatalf("%+v in %d cells has %d, its cursor at %d", c, cols, len(cells), caret)
+		}
+		if stands := is.from >= 0 && is.from == is.to; stands != (caret >= 0) {
+			t.Fatalf("%+v in %d cells: its cursor is at %d", c, cols, caret)
+		}
+		text, marked := "", ""
+		for i, cell := range cells {
+			if cell.Attrs&terminal.AttrWide != 0 && (i+1 == len(cells) || cells[i+1].Attrs&terminal.AttrSpacer == 0) ||
+				cell.Attrs&terminal.AttrSpacer != 0 && (i == 0 || cells[i-1].Attrs&terminal.AttrWide == 0) {
+				t.Fatalf("%+v in %d cells has half a character at %d", c, cols, i)
+			}
+			if cell.Attrs&terminal.AttrUnderline == 0 {
+				t.Fatalf("%+v in %d cells is not underlined at %d", c, cols, i)
+			}
+			if cell.Attrs&terminal.AttrSpacer == 0 {
+				text += string(cell.Rune)
+				if cell.Fg == ground {
+					marked += string(cell.Rune)
+				}
+			}
+		}
+		shown := func(s string) string {
+			return strings.Map(func(r rune) rune {
+				if r == '\t' || r == 0x301 {
+					return -1
+				}
+				return r
+			}, s)
+		}
+		all := shown(is.text) + " "
+		if len(cells) < cols && strings.TrimRight(text, " ") != strings.TrimRight(all, " ") || !strings.Contains(" "+all+" ", strings.TrimSpace(text)) {
+			t.Fatalf("%+v in %d cells reads %q", c, cols, text)
+		}
+		if is.from >= 0 && !strings.Contains(" "+shown(is.text[is.from:is.to])+" ", strings.TrimSpace(marked)) || is.from < 0 && marked != "" {
+			t.Fatalf("%+v in %d cells has %q marked", c, cols, marked)
+		}
+	}
+}
+
+// TestWhatAnInputMethodEndsWithIsTyped: its text comes a character at a time as keys of their own,
+// whatever is composed on, no control character of it, and while it says so alone; and the method is
+// told that the window is a terminal's and where the cursor is, as that moves
+func TestWhatAnInputMethodEndsWithIsTyped(t *testing.T) {
+	s := swaying(t, "output HEADLESS-1 scale 1.25\nfor_window [title=test] floating enable, move position 10 10\n")
+	keys := s.typist(t, "us", "")
+	var mu sync.Mutex
+	var of uintptr
+	var told [][4]int
+	marshal := wlMarshal
+	wlMarshal = func(proxy uintptr, op uint32, iface uintptr, version, flags uint32, args *wlArgs) uintptr {
+		if mu.Lock(); proxy == of && op == 6 {
+			told = append(told, [4]int{args.int(0), args.int(1), args.int(2), args.int(3)})
+		}
+		mu.Unlock()
+		return marshal(proxy, op, iface, version, flags, args)
+	}
+	t.Cleanup(func() { wlMarshal = marshal })
+	w := opens(t, Config{Cols: 40, Rows: 8})
+	inside(w, func() { mu.Lock(); of = w.way.method.text; mu.Unlock() })
+	c := s.scribe(t)
+	until(t, "the method to have the window", func() bool { s.answered(); return c.on })
+	if c.of != 13 {
+		t.Errorf("the method is told of a purpose %d, want a terminal's, 13", c.of)
+	}
+	w.SetKeyReport(terminal.KeyReportReleases, terminal.KeySourceHost)
+	quiet(w)
+	has := func(what, want string) {
+		t.Helper()
+		for _, r := range want {
+			for _, action := range []terminal.KeyAction{terminal.KeyPress, terminal.KeyRelease} {
+				ev := next(t, w, terminal.EventKey)
+				if ev.Key != terminal.KeyRune || ev.Rune != r || ev.Action != action {
+					t.Errorf("%s: %+v, want %q with action %v", what, ev, r, action)
+				}
+			}
+		}
+		inside(w, func() { w.way.answered() })
+		if len(w.events) > 0 {
+			t.Errorf("%s: %+v behind it", what, <-w.events)
+		}
+	}
+	c.writes("漢字", composed{})
+	has("a text", "漢字")
+	c.writes("é", composed{"n", 1, 1})
+	has("one with another composed on", "é")
+	c.writes("", composed{"ni", 2, 2})
+	has("one composed alone", "")
+	c.writes("a\tb\n\x1b[c", composed{})
+	has("one with control characters", "ab[c")
+
+	cols, rows := w.Size()
+	var cw, ch, winH int
+	inside(w, func() { cw, ch, winH = w.cw, w.ch, w.way.height })
+	at := func(x, y int, visible bool) {
+		t.Helper()
+		w.SetCursor(terminal.Cursor{X: x, Y: y, Visible: visible})
+		w.Flush(newPlayer(Config{Cols: cols, Rows: rows}).cells, cols, rows)
+		want := [4]int{x * cw * 4 / 5, y * ch * 4 / 5, 0, 0}
+		var last [4]int
+		until(t, fmt.Sprintf("the method to be told of the cursor at %d, %d", x, y), func() bool {
+			mu.Lock()
+			defer mu.Unlock()
+			if len(told) > 0 {
+				last = told[len(told)-1]
+			}
+			return last[0] == want[0] && last[1] == want[1] && last[2] > 0 && last[3] > 0 && last[1]+last[3] <= winH
+		})
+	}
+	at(7, 3, true)
+	at(39, 7, true)
+	at(5, 0, false)
+	mu.Lock()
+	n := len(told)
+	mu.Unlock()
+	for range 5 {
+		w.Flush(newPlayer(Config{Cols: cols, Rows: rows}).cells, cols, rows)
+		inside(w, func() {})
+	}
+	if mu.Lock(); len(told) != n {
+		t.Errorf("the method is told %d times more of a cursor that stands", len(told)-n)
+	}
+	mu.Unlock()
+
+	// A key the method lets through is the window's, and one it takes stops the one that repeats
+	keys.set(keyLeftCtrl, false)
+	quiet(w)
+	keys.set(30, true)
+	next(t, w, terminal.EventKey)
+	inside(w, func() {
+		if w.way.repeating == 0 {
+			t.Error("a key held does not repeat with a method there")
+		}
+	})
+	c.writes("", composed{"a", 1, 1})
+	until(t, "the repeat to end", func() (is bool) {
+		inside(w, func() { is = w.way.repeating == 0 })
+		return is
+	})
+	keys.set(30, false)
 }
 
 // clips is another program that holds and reads the selections with no window, as a clipboard's
