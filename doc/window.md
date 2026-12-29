@@ -75,7 +75,8 @@ Run and read back from the screen, by GL's cells, by GL's picture and by the mem
 `WINDOW_TEST_WAYLAND=$WAYLAND_DISPLAY go test -count=1 -run PixelForPixel -v .` in `window/` opens
 a window on the desktop it is run on, reads the screen back by the compositor's screencopy
 (Hyprland, sway) and says whether it is pixel for pixel at the scale there. A pointer that the
-compositor draws over it, and the corners it rounds, are left out.
+compositor draws over it, and the corners it rounds, are left out. GNOME lets no program read the
+screen: there it says which presenter drew, `"cells"` on a GPU, and that a frame of it was shown.
 
 A compositor stretches a window itself while it animates its size, as Hyprland does one that opens
 or is moved to another tile: its letters are then soft, for as long as that lasts, some tenths of a

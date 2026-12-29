@@ -483,14 +483,22 @@ func TestTheCellsReachTheScreenPixelForPixel(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer p.close()
-		if p.copies == 0 {
-			t.Skip("the compositor lets no program read its screen (wlr-screencopy)")
-		}
 		w := opens(t, cfg)
 		name(w)
-		at, wrong := appears(p, w, frame, 20*time.Second)
 		cols, rows := w.Size()
 		said := fmt.Sprintf("%dx%d cells by %q at a scale of %.4f", cols, rows, by(w), w.Density())
+		if p.copies == 0 { // no wlr-screencopy, as on GNOME
+			frame(w)
+			until(t, "the compositor to show a frame", func() (shown bool) {
+				inside(w, func() { shown = w.way.frames > 0 && !w.unshown })
+				return shown
+			})
+			time.Sleep(3 * time.Second) // for who looks at it
+			t.Skipf("SHOWN, NOT READ BACK: %s, a frame of it shown; the compositor lets no program read its screen", said)
+		}
+		at, wrong := appears(p, w, frame, 20*time.Second)
+		cols, rows = w.Size()
+		said = fmt.Sprintf("%dx%d cells by %q at a scale of %.4f", cols, rows, by(w), w.Density())
 		if wrong != "" {
 			t.Fatalf("NOT pixel for pixel: %s, %s", said, wrong)
 		}
