@@ -32,6 +32,9 @@ Each host that draws was run without its real hardware:
   compositor, a 4K display, FreeBSD on a desktop, `ssh -X` over a real link, a
   server of the other byte order, a visual with red in the low byte; `SetCell` and a
   server that goes away on a GPU, and `SetFullscreen` under a manager but openbox.
+- The window on Wayland: its tests under sway 1.9 with no screen, and pixel for pixel under
+  Hyprland 0.57.2 in an emulated machine, by software GL and by the copy. Not run: a GPU,
+  NVIDIA's driver above all, KWin, FreeBSD, a real keyboard and touchpad, two screens of two scales.
 - The Android view: its tests, and a Go drawer over its texture. A pinch, each step
   of which is a size of its own, under a drawer's own thread, what it costs there, and the
   styles and a `Take`'s slots as a Java one paints them, need an app on a device.
@@ -357,6 +360,25 @@ cursor's cell handed on, from the window's thread, as `SetCursor` moves it and a
 a zoom or a resize moves the grid: on X11 the context's `XNSpotLocation`
 (`XSetICValues`), which ibus and fcitx5 both followed in the style the window
 asks for, and on Windows `ImmSetCandidateWindow`.
+
+## A Wayland window has no title bar of its own
+
+- Priority: P1
+- Affected files: `window/window_wayland.go`, `window/window_unix.go` (`hosts`)
+
+GNOME draws none for a Wayland window, so the window is X11's there, stretched at a fractional
+scale. Closes with a bar the window draws where the compositor has no `zxdg_decoration_manager_v1`
+or leaves it to the window: its title, three buttons, a drag, a double click, the window's menu
+and edges to resize it by, on a surface beside the cells'; and `hosts` then refusing no such one.
+
+## A Wayland window reads no input method
+
+- Priority: P1
+- Affected files: `window/seat.go`
+
+Dead keys and Compose sequences alone are composed there: who uses ibus or fcitx has the window on
+X11 by `TERMINAL_WINDOW`. Closes with `zwp_text_input_v3`: its text posted as typed, what is being
+composed drawn at the cursor, and the cursor's cell told to it.
 
 ## An active input method takes a game's letters
 

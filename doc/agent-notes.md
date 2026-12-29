@@ -519,6 +519,41 @@ techniques, a bullet each. Delete a note the code has since made impossible.
 - The Windows window's key test holds keys with `SetKeyboardState`, a lock's low
   bit its toggle, which `keyMods` reads as `GetKeyState` has them.
 
+## The window on Wayland
+
+- Its tests start a sway of their own with no screen (`WLR_BACKENDS=headless WLR_RENDERER=pixman`,
+  Ubuntu's `sway`), told by its i3 socket, and skip without one: read `-v`. A second connection
+  of the test's reads the screen (`zwlr_screencopy`), plays a keyboard and a pointer
+  (`zwp_virtual_keyboard`, `zwlr_virtual_pointer`) and holds the selections (`zwlr_data_control`).
+  `grim` resamples at a fractional scale, so its picture says nothing of pixels.
+- `WAYLAND_DEBUG=client` on a program prints each request and event, the quickest look at a fault.
+- sway sizes a tile as it is mapped and names the scale some ms later, with the surface's `enter`;
+  GNOME names it ahead of the first configure; Hyprland names 1, then the screen's.
+- sway without a keyboard gives no window the focus: a test makes its virtual one first. It takes a
+  selection by a serial once, and silently drops another by the same or an older one.
+- A window put back from full screen before its answer to that arrived has sway take the full size
+  for the floating one: a test lets each change land.
+- Mesa's CPU renderer takes the first frame's buffer as the context is made current: a
+  `wl_egl_window_resize` behind that holds from the second frame on.
+- A swap at interval 1 waits for a frame's callback, which a window out of sight never gets: it hung
+  under sway for good. So the interval is 0 and the window waits for the callback as for any event.
+- wlroots' pixman renderer fades a buffer it stretches to nothing at its edges, and drops the
+  viewport's source offset: a pixel stretched is no backdrop there.
+- `wl_proxy_add_dispatcher` hands every event of every object to one callback, so the 2,000 that
+  purego has are not used up; a second on one proxy is refused with a line on stderr.
+- A request longer than 4,096 bytes ends the connection: a title is cut ahead of it.
+- Hyprland needs a DRM device, screen or none. It runs in qemu with no KVM on a virtio GPU: a
+  Debian sid root (`debootstrap`, `linux-image-amd64 hyprland seatd libgl1-mesa-dri`) as an ext4 of
+  `mkfs.ext4 -d`, `-cpu max -smp 4 -device virtio-gpu-pci,xres=1200,yres=900`, a 9p share, `seatd -g
+  root`, `LIBSEAT_BACKEND=seatd`, `Hyprland --i-am-really-stupid -c X.lua` (named so, a config is
+  Lua). It is up in a minute, and a window's first frame takes seconds. `hyprctl eval "hl.monitor({...})"`
+  sets another scale, its answer late. It paints the pointer into its screencopy.
+- GNOME Shell 46 runs with no screen and takes its own picture: a `dbus-daemon --system`, then under
+  `dbus-run-session` `gnome-shell --headless --unsafe-mode --virtual-monitor 1200x900@60`, the scale by
+  `org.gnome.Mutter.DisplayConfig`'s `ApplyMonitorsConfig` (the experimental feature
+  `scale-monitor-framebuffer` on), its overview closed by the property `OverviewActive`, notices off,
+  and `org.gnome.Shell.Screenshot`. `mutter --nested` draws at the logical size and shows no scale.
+
 ## termbench
 
 - Where the linker puts a build's functions moves a row by up to 5 %, on every scene at

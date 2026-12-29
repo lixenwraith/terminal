@@ -124,6 +124,7 @@ var (
 	eglDestroySurface      func(dpy, surface uintptr) uint32
 	eglDestroyContext      func(dpy, ctx uintptr) uint32
 	eglTerminate           func(dpy uintptr) uint32
+	eglGetConfigAttrib     func(dpy, config uintptr, attrib int32, value *int32) uint32
 	eglGetError            func() int32
 
 	glCreateShader            func(kind uint32) uint32
@@ -168,7 +169,8 @@ const (
 	eglOpenGLBit, eglOpenGLAPI                    = 0x0008, 0x30A2
 	eglRedSize, eglGreenSize, eglBlueSize         = 0x3024, 0x3023, 0x3022
 	eglContextClientVersion, eglOpenGLESAPI       = 0x3098, 0x30A0
-	eglPlatformX11                                = 0x31D5
+	eglAlphaSize, eglPlatformX11                  = 0x3021, 0x31D5
+	eglPlatformWayland                            = 0x31D8
 	glVertexShader, glFragmentShader              = 0x8B31, 0x8B30
 	glCompileStatus, glLinkStatus, glInfoLogLen   = 0x8B81, 0x8B82, 0x8B84
 	glTexture2D, glTextureMinFilter, glTextureMag = 0x0DE1, 0x2801, 0x2800
@@ -188,7 +190,7 @@ type symbol struct {
 }
 
 var loaded struct {
-	mu     sync.Mutex // held while load binds, so a call that comes meanwhile waits, and by openIM and closeIM
+	mu     sync.Mutex // held while load or loadWayland binds, so a call that comes meanwhile waits, and by openIM and closeIM
 	done   bool
 	err    error
 	gl     *glLib  // the GL library bound, nil where EGL or none loads
@@ -251,7 +253,7 @@ func load() error {
 	loaded.mu.Lock()
 	defer loaded.mu.Unlock()
 	if !loaded.done {
-		loaded.done, loaded.gl = true, nil
+		loaded.done = true
 		loaded.err = bindLib(libX11, xSyms, []symbol{{"XkbSetDetectableAutoRepeat", &xkbSetDetectableAutoRepeat},
 			{"XSetIOErrorExitHandler", &xSetIOErrorExitHandler}})
 		if loaded.err == nil {
@@ -262,7 +264,7 @@ func load() error {
 				loaded.ended, loaded.lost = purego.NewCallback(imEnded), purego.NewCallback(serverLost)
 				loaded.xGone = xSetIOErrorHandler(loaded.lost)
 			}
-			loaded.noGL = bindGL()
+			loaded.gl, loaded.noGL = bindGL()
 		}
 	}
 	return loaded.err
@@ -309,9 +311,9 @@ var xSyms = []symbol{
 	{"XFilterEvent", &xFilterEvent}, {"Xutf8LookupString", &xutf8LookupString},
 }
 
-// bindGL binds EGL and the first GL library that loads; its error is why neither
-// draws
-func bindGL() error {
+// bindGL binds EGL and the first GL library that loads, which it returns; its error is why
+// neither draws
+func bindGL() (*glLib, error) {
 	if err := bindLib(libEGL, []symbol{
 		{"eglGetDisplay", &eglGetDisplay}, {"eglInitialize", &eglInitialize},
 		{"eglBindAPI", &eglBindAPI}, {"eglChooseConfig", &eglChooseConfig},
@@ -319,9 +321,9 @@ func bindGL() error {
 		{"eglMakeCurrent", &eglMakeCurrent}, {"eglSwapBuffers", &eglSwapBuffers},
 		{"eglSwapInterval", &eglSwapInterval}, {"eglDestroySurface", &eglDestroySurface},
 		{"eglDestroyContext", &eglDestroyContext}, {"eglTerminate", &eglTerminate},
-		{"eglGetError", &eglGetError},
+		{"eglGetError", &eglGetError}, {"eglGetConfigAttrib", &eglGetConfigAttrib},
 	}, []symbol{{"eglGetPlatformDisplay", &eglGetPlatformDisplay}}); err != nil {
-		return err
+		return nil, err
 	}
 	var tried []string
 	for i := range glLibs {
@@ -349,12 +351,12 @@ func bindGL() error {
 			{"glViewport", &glViewport}, {"glClearColor", &glClearColor}, {"glClear", &glClear},
 			{"glDrawArrays", &glDrawArrays}, {"glFinish", &glFinish}, {"glGetString", &glGetString},
 		}, nil)
-		if err == nil {
-			loaded.gl = &glLibs[i]
+		if err != nil {
+			return nil, err
 		}
-		return err
+		return &glLibs[i], nil
 	}
-	return fmt.Errorf("window: no GL library loads: %s", strings.Join(tried, "; "))
+	return nil, fmt.Errorf("window: no GL library loads: %s", strings.Join(tried, "; "))
 }
 
 // bindSyms binds a library's entry points; an optional one it lacks stays nil
@@ -400,16 +402,19 @@ void main() { gl_FragColor = texture2D(frame, uv); }` + "\x00"
 
 var quad = []float32{-1, -1, 1, -1, -1, 1, 1, 1}
 
-// newGPU starts EGL on the display and reads the renderer the GL library bound
+// newGPU starts EGL on an X display
+func newGPU(xdpy uintptr) (*gpu, error) { return startGPU(eglPlatformX11, xdpy) }
+
+// startGPU starts EGL on a display and reads the renderer the GL library bound
 // draws with, in a context of its own current with no surface, so a window GL is
 // not kept for never takes one
-func newGPU(xdpy uintptr) (*gpu, error) {
+func startGPU(platform uint32, native uintptr) (*gpu, error) {
 	g := &gpu{}
 	// EGL 1.5 names the platform; an older one guesses it from the pointer
 	if eglGetPlatformDisplay != nil {
-		g.display = eglGetPlatformDisplay(eglPlatformX11, xdpy, 0)
+		g.display = eglGetPlatformDisplay(platform, native, 0)
 	} else {
-		g.display = eglGetDisplay(xdpy)
+		g.display = eglGetDisplay(native)
 	}
 	if g.display == 0 || eglInitialize(g.display, nil, nil) == 0 {
 		return nil, eglErr("eglInitialize")
@@ -422,9 +427,13 @@ func newGPU(xdpy uintptr) (*gpu, error) {
 	var n int32
 	attribs := []int32{eglSurfaceType, eglWindowBit, eglRenderableType, gl.bit,
 		eglRedSize, 8, eglGreenSize, 8, eglBlueSize, 8, eglNone}
-	if eglChooseConfig(g.display, attribs, &g.config, 1, &n) == 0 || n == 0 {
+	var configs [256]uintptr
+	if eglChooseConfig(g.display, attribs, &configs[0], int32(len(configs)), &n) == 0 || n == 0 {
 		g.release()
 		return nil, fmt.Errorf("window: no EGL config draws to a window with %s", gl.path)
+	}
+	if g.config = configs[0]; platform == eglPlatformWayland {
+		g.config = g.plain(configs[:n])
 	}
 	if probe := eglCreateContext(g.display, g.config, 0, gl.context); probe != 0 {
 		if eglMakeCurrent(g.display, 0, 0, probe) != 0 {
@@ -436,24 +445,53 @@ func newGPU(xdpy uintptr) (*gpu, error) {
 	return g, nil
 }
 
+// plain is the config of 8 bits a channel, with no alpha where there is one: EGL has those of
+// 10 bits first, where a Wayland compositor takes them, which the pixels would be rounded to.
+// An X display has one depth, and the first of its configs is of it.
+func (g *gpu) plain(configs []uintptr) uintptr {
+	best, least := configs[0], int32(math.MaxInt32)
+	for _, config := range configs {
+		var red, alpha int32
+		eglGetConfigAttrib(g.display, config, eglRedSize, &red)
+		eglGetConfigAttrib(g.display, config, eglAlphaSize, &alpha)
+		if red == 8 && alpha < least {
+			best, least = config, alpha
+		}
+	}
+	return best
+}
+
 // attach makes the context that draws to w, current on the calling thread and
 // holding nothing yet but the color it clears to
 func (g *gpu) attach(w *Window) error {
-	if g.surface = eglCreateWindowSurface(g.display, g.config, w.win, nil); g.surface == 0 {
-		return eglErr("eglCreateWindowSurface")
-	}
 	if g.context = eglCreateContext(g.display, g.config, 0, loaded.gl.context); g.context == 0 {
 		return eglErr("eglCreateContext")
+	}
+	if err := g.resurface(w); err != nil {
+		return err
+	}
+	clearTo(w.back)
+	return nil
+}
+
+// resurface makes the surface the context draws to, again where there was one: a driver may
+// take the first frame's pixels as it is made, at the size the window has then
+func (g *gpu) resurface(w *Window) error {
+	if g.surface != 0 {
+		eglMakeCurrent(g.display, 0, 0, 0)
+		eglDestroySurface(g.display, g.surface)
+	}
+	if g.surface = eglCreateWindowSurface(g.display, g.config, w.win, nil); g.surface == 0 {
+		return eglErr("eglCreateWindowSurface")
 	}
 	if eglMakeCurrent(g.display, g.surface, g.surface, g.context) == 0 {
 		return eglErr("eglMakeCurrent")
 	}
-	interval := int32(1) // the refreshes a swap waits for
-	if w.gap > 0 {
+	interval := int32(1)           // the refreshes a swap waits for
+	if w.gap > 0 || w.way != nil { // a Wayland window waits for them itself
 		interval = 0
 	}
 	eglSwapInterval(g.display, interval)
-	clearTo(w.back)
 	return nil
 }
 
@@ -609,6 +647,9 @@ func (g *gpu) draw(w *Window) {
 // swap shows what was drawn; false where it failed
 func (g *gpu) swap(w *Window) bool {
 	w.took()
+	if w.way != nil {
+		return w.way.commit(func() bool { return eglSwapBuffers(g.display, g.surface) != 0 })
+	}
 	return eglSwapBuffers(g.display, g.surface) != 0
 }
 

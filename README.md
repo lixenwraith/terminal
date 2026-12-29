@@ -13,8 +13,8 @@ redraws in cell-based programs: TUIs, dashboards, games.
   terminals on Linux, macOS and the BSDs and Windows consoles with VT
   processing.
 - The same program where there is no terminal, on a host that draws the cells
-  itself: a browser page (js/wasm, on a canvas), a desktop window (X11 on Linux
-  and FreeBSD, Win32 on Windows) or an Android view.
+  itself: a browser page (js/wasm, on a canvas), a desktop window (Wayland or X11 on
+  Linux and FreeBSD, Win32 on Windows) or an Android view.
 - Imports `github.com/lixenwraith/color` (RGB, palettes, blending),
   `golang.org/x/sys` and `golang.org/x/term`; the desktop window, a module of
   its own, alone adds `github.com/ebitengine/purego`.
@@ -174,35 +174,41 @@ regular; `atlas.HackFamily` has the bold and the italics too.
 `CGO_ENABLED=0 go build` builds it, for these three systems alone: a program
 built for other targets too opens the window in a file under that constraint.
 
-- Linux and FreeBSD: Xlib, EGL and a GL library are loaded at run time:
-  `libX11.so.6`, `libEGL.so.1`, and `libGLESv2.so.2` or, where GLES 2 is not
-  installed, as in a Steam Linux Runtime, desktop OpenGL from `libOpenGL.so.0`
-  or `libGL.so.1`. A GPU draws the cells. Where GL draws on the CPU (llvmpipe,
-  softpipe, swrast) or loads not at all, as on a server with no GPU or over
-  `ssh -X`, Xlib alone draws: the X server copies the rows a frame changed, on
-  a 24- or 32-bit TrueColor display. A FreeBSD build adds
+- Linux and FreeBSD: a Wayland window where a compositor is that draws title bars, and
+  else X11's; a user has either by `TERMINAL_WINDOW=wayland` or `x11`
+  ([doc/window.md](doc/window.md#wayland-or-x11)). On Wayland the cells are drawn at the
+  screen's own pixels at any scale, a fractional one too, and `Density` is that scale times
+  `Config.Scale`; what else differs there is
+  [listed](doc/window.md#what-differs-on-wayland).
+- Their libraries are loaded at run time: `libwayland-client.so.0`, `libxkbcommon.so.0`
+  and `libwayland-egl.so.1`, or `libX11.so.6`; `libEGL.so.1`, and `libGLESv2.so.2` or,
+  where GLES 2 is not installed, as in a Steam Linux Runtime, desktop OpenGL from
+  `libOpenGL.so.0` or `libGL.so.1`. A GPU draws the cells. Where GL draws on the CPU
+  (llvmpipe, softpipe, swrast) or loads not at all, as on a server with no GPU or over
+  `ssh -X`, the rows a frame changed are copied: by the X server, on a 24- or 32-bit
+  TrueColor display, or to the compositor in shared memory. A FreeBSD build adds
   `-gcflags=github.com/ebitengine/purego/internal/fakecgo=-std`.
 - Windows 10 1703 and later, amd64 and arm64: a Win32 window on user32, gdi32
   and kernel32 alone, with no purego in the binary; `-ldflags=-H=windowsgui`
   builds a program with no console. A cell is `Config.Scale` times the
   display's scale, and F11 and Alt+Enter toggle a borderless full screen.
-- A window at rest wakes for nothing. An X server that goes away closes its windows
-  as their close button does, by an `EventClosed` the program ends on; with a libX11
+- A window at rest wakes for nothing. An X server or a compositor that goes away closes its
+  windows as their close button does, by an `EventClosed` the program ends on; with a libX11
   before 1.7 Xlib ends the process there instead.
 - On X11 text is typed through the input method `XMODIFIERS` names (ibus, fcitx)
   or else Xlib's own, which reads dead keys and Compose sequences by the locale's
   table. Where none opens, a layout's own characters are typed all the same.
-- On X11 `Config.Class`, or the program's file name where it is empty, is the window's
-  class, by which a manager's rules, a dock and a desktop entry know it
+- `Config.Class`, or the program's file name where it is empty, is the window's class on X11
+  and its app id on Wayland, by which a manager's rules, a dock and a desktop entry know it
   ([doc/window.md](doc/window.md#whose-window-it-is)).
 - `Config.Backdrop` is the window's color where it has no cell: past its whole cells,
   and all over from its opening to its first frame. It is black unless named; a
   program with a background of its own names that, and `SetBackdrop` another while the
   window is open, which the next frame flushed takes.
-- `Config.NoRefreshWait` has a GPU's window on X11 show a frame without waiting for the
-  screen's refresh, so what a key changed is seen up to a whole one sooner. With no
-  compositor a frame may be shown torn, and a program that flushes without end has 250 a
-  second shown ([doc/window.md](doc/window.md#the-screens-refresh)).
+- `Config.NoRefreshWait` has a GPU's window on X11, and any on Wayland, show a frame without
+  waiting for the screen's refresh, so what a key changed is seen up to a whole one sooner.
+  On X11 with no compositor a frame may be shown torn, and a program that flushes without
+  end has 250 a second drawn ([doc/window.md](doc/window.md#the-screens-refresh)).
 - Ctrl with `=`, `-` or the wheel zooms once `Config.Zoom` names a range with a
   step, as `glyph.Zoom{Least: 4, Most: 40, Step: 0.5}` does, and Ctrl with `0`
   goes back to the font's own size. Ctrl-Shift-V and Shift-Insert post the
@@ -215,19 +221,19 @@ built for other targets too opens the window in a file under that constraint.
   high as wide, or with `Config.OddLines` as many high as asked, one of 17 being 8 wide,
   and each glyph is drawn for it. `Cell` reads the size that holds, and the grid
   follows as an `EventResize`. `Density` says how many pixels a dp is, `Config.Scale`
-  times a Windows display's own scale, so a cell `n` pixels high is one of
+  times the display's own scale on Windows and Wayland, so a cell `n` pixels high is one of
   `n/Density()`. Where a cell is larger than the window the grid is one column or one
   row, the cell cut at the window's edges. The window keeps its size, and an edge
   dragged from then on stops at whole cells
   ([doc/window.md](doc/window.md#the-cell-and-the-window-manager)).
 - `SetFullscreen` takes the window to full screen and back, whatever
-  `Config.NoFullscreenChords` is: on Windows over its monitor, and on X11 by asking
-  the window manager. `Fullscreen` reads the state last reported, which a manager's
+  `Config.NoFullscreenChords` is: on Windows over its monitor, and else by asking
+  the window manager or the compositor. `Fullscreen` reads the state last reported, which a manager's
   own shortcut changes too. With no manager, or one that has no full screen, the call
   does nothing and `Fullscreen` stays false.
 - The Terminal's `SetTitle`, `Copy` and `Bell` are the window's: `Copy` hands
-  text to the clipboard, or on X11 to the primary selection, the text last
-  selected, which a middle click pastes, unless it is past what one request of the
+  text to the clipboard, or on X11 and Wayland to the primary selection, the text last
+  selected, which a middle click pastes, unless it is past what one request of an X
   server's carries, 16 MB on most. The window's own `Paste` posts either's text as
   that `EventPaste`. Windows keeps no primary selection and takes no copy to it.
 - `AskSelection` hands either's text to a program that asked for it, as one that a terminal
@@ -280,7 +286,7 @@ to which each frame adds the glyphs it is the first to name. The `android` entry
             └── Host (interface)   a screen that draws the cells itself, and its input
                   ├── Page           //go:build js && wasm — OpenPage: a browser page, syscall/js
                   ├── android.View   an Android view; the app's drawer takes its frames
-                  └── window.Window  its own module — Xlib, EGL, GLES 2 or OpenGL; on Windows Win32, GDI
+                  └── window.Window  its own module — libwayland or Xlib, EGL, GLES 2 or OpenGL; on Windows Win32, GDI
 
 Shared code carries no build tags: cell diffing, ANSI generation, escape parsing.
 Platform specifics are isolated in the `Backend` implementations and in the
@@ -1084,8 +1090,9 @@ script, which draws them, rather than as a module a page calls into.
   or desktop OpenGL, pixel for pixel as `glyph.Raster` would, its textures
   taking the rows of cells a frame changed and the glyphs it brought, and a frame
   that changed none not drawn again; where GL draws on the CPU or not at all, the
-  raster draws the window's own cell and the X server copies the rows a frame
-  changed and moves the ones that scrolled ([doc/window.md](doc/window.md)); on
+  raster draws the window's own cell and the rows a frame changed are copied, by the X
+  server, which moves the ones that scrolled, or into memory a Wayland compositor reads
+  ([doc/window.md](doc/window.md)); on
   Windows GDI does, in its own byte order. Each draws at the cell's own size, so a
   display at 125 or 150 % filters nothing on the way.
   [In a desktop window](#in-a-desktop-window) builds it.

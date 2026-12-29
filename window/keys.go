@@ -126,9 +126,8 @@ func (w *Window) filtered(ev *xEvent) bool {
 	return kept
 }
 
-// typed posts text the input method made, a press with no keycode, a character at
-// a time as a terminal sends it. The last is typed by the key the method took last,
-// and held until that comes up, where Xlib composed it of that press, whose time it
+// typed posts text the input method made, a press with no keycode. Its last character is
+// typed by the key the method took last, and held until that comes up, where Xlib composed it of that press, whose time it
 // has, or a method's server sends what the key types, as ibus's does past ASCII;
 // any other is of no key.
 func (w *Window) typed(ev *xEvent) bool {
@@ -138,14 +137,8 @@ func (w *Window) typed(ev *xEvent) bool {
 		buf = make([]byte, n)
 		n = int(xutf8LookupString(w.ic, ev, &buf[0], int32(len(buf)), nil, 0))
 	}
-	text := strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
-			return -1
-		}
-		return r
-	}, string(buf[:max(n, 0)]))
-	none := terminal.Event{Type: terminal.EventKey, Key: terminal.KeyRune}
-	key, code := none, uint32(0)
+	text := typeable(string(buf[:max(n, 0)]))
+	key, code := terminal.Event{Type: terminal.EventKey, Key: terminal.KeyRune}, uint32(0)
 	if by := w.taken; by.int32At(84) != 0 {
 		own, composed := keyOf(&by), by.uint64At(56) == ev.uint64At(56)
 		switch {
@@ -157,16 +150,31 @@ func (w *Window) typed(ev *xEvent) bool {
 			key, code = own, uint32(by.int32At(84))
 		}
 	}
+	w.spell(text, key, code)
+	return true
+}
+
+// typeable is text without its control characters
+func typeable(text string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, text)
+}
+
+// spell posts text as typed, a character at a time as a terminal sends it, the last by the key
+// held, until that comes up, where code names one
+func (w *Window) spell(text string, key terminal.Event, code uint32) {
 	for i, r := range text {
 		if code != 0 && i+utf8.RuneLen(r) == len(text) {
 			key.Text = string(r)
 			w.keys.Down(code, key, w.keys.Held(code))
 		} else {
-			none.Text = string(r)
-			w.keys.Tap(none)
+			w.keys.Tap(terminal.Event{Type: terminal.EventKey, Key: terminal.KeyRune, Text: string(r)})
 		}
 	}
-	return true
 }
 
 // modifierMask is the state bit a modifier key's keysym sets, 0 for another key

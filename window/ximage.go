@@ -12,7 +12,7 @@ import (
 )
 
 // presenter shows a window's frames in it: a GPU draws their cells, GL draws the
-// raster's picture of each as a texture, or the X server copies that picture
+// raster's picture of each as a texture, or the X server or the window copies that picture
 type presenter interface {
 	// cell takes the window's cell, w.cw by w.ch pixels, and w.tex, which draws it
 	cell(w *Window)
@@ -25,14 +25,14 @@ type presenter interface {
 }
 
 // newPresenter draws cells with GL where a context starts on a renderer of a
-// GPU's, or the raster's picture where that GPU draws no cell, and else has the X
-// server copy the picture, which outdraws a renderer on the CPU; GL's software
-// renderer is kept where the server's visual takes no such copy
+// GPU's, or the raster's picture where that GPU draws no cell, and else has the
+// picture copied, which outdraws a renderer on the CPU; GL's software renderer is
+// kept where an X server's visual takes no such copy
 func newPresenter(w *Window) (presenter, error) {
-	noGL := loaded.noGL
+	h, noGL := w.host.(connected), loaded.noGL
 	var soft *gpu
 	if loaded.gl != nil {
-		g, err := newGPU(w.dpy)
+		g, err := h.gpu()
 		switch {
 		case err != nil:
 			noGL = err
@@ -53,7 +53,7 @@ func newPresenter(w *Window) (presenter, error) {
 			g.release()
 		}
 	}
-	x, err := newXImage(w.dpy, w.win)
+	x, err := h.copier()
 	if err == nil {
 		if soft != nil {
 			soft.release()
@@ -69,6 +69,16 @@ func newPresenter(w *Window) (presenter, error) {
 		soft.release()
 	}
 	return nil, fmt.Errorf("%v; %v", noGL, err)
+}
+
+func (w *Window) gpu() (*gpu, error) { return newGPU(w.dpy) }
+
+func (w *Window) copier() (presenter, error) {
+	x, err := newXImage(w.dpy, w.win)
+	if err != nil {
+		return nil, err
+	}
+	return x, nil
 }
 
 // software reports a GL renderer that draws on the CPU: Mesa's llvmpipe, softpipe

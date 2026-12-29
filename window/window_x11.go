@@ -4,10 +4,8 @@ package window
 
 import (
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"sync/atomic"
 	"time"
@@ -18,8 +16,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// native is the X window on its display and what shows frames in it
+// native is the X window on its display and what shows frames in it. A Wayland window's
+// display, its presenter and how its frames are paced are here too, win what GL draws to.
 type native struct {
+	way        *wayland // the window where it is Wayland's, nil on X
 	dpy, win   uintptr
 	deleteAtom uintptr
 	presenter  presenter
@@ -35,6 +35,13 @@ type native struct {
 
 	gap  time.Duration // how far apart swaps that wait for no refresh are kept, 0 where they wait
 	turn time.Time     // when the frame behind the last such swap may be shown
+
+	// What a Wayland window's thread waits on besides, none of it an X window's: whether the
+	// compositor has yet to show the last frame, a held key's next repeat, and what another
+	// goroutine has for the thread to do
+	unshown bool
+	repeat  <-chan time.Time
+	calls   chan func()
 
 	// The input method keys are read through and the window's context there, 0 with
 	// none, whether it knows the keys are the window's, and the last press it took
@@ -134,71 +141,6 @@ type xColor struct {
 	flags, _         byte
 }
 
-// run opens the window on $DISPLAY, reports to opened once the window manager has
-// placed it (settle), and is its thread until Close. A server that goes is one
-// EventClosed, found gone while the window is open or as it closes.
-func (w *Window) run(cfg Config, opened chan<- error) {
-	defer close(w.done)
-	defer w.refuseAll()
-	// Xlib and the GL context belong to the thread that made them
-	runtime.LockOSThread()
-	if err := w.open(cfg); err != nil {
-		opened <- err
-		return
-	}
-	gone, said := terminal.Event{Type: terminal.EventClosed}, false
-	defer func() {
-		if w.release(); w.lost && !said {
-			select {
-			case w.events <- gone:
-			default:
-			}
-		}
-	}()
-	w.settle(cfg.Fullscreen || cfg.Maximized)
-	wake := make(chan struct{})
-	end, err := w.watch(wake)
-	if err != nil {
-		opened <- err
-		return
-	}
-	defer end()
-	opened <- nil
-
-	var due <-chan time.Time // the turn of a frame that came ahead of it
-	for w.pump() {
-		ready := w.ready
-		if due != nil { // the newest frame is the one shown then, whatever comes meanwhile
-			ready = nil
-		}
-		select {
-		case <-w.stop:
-			return
-		case <-wake:
-		case <-ready:
-			if due = w.early(); due == nil {
-				w.present()
-			}
-		case <-due:
-			due = nil
-			w.present()
-		case a := <-w.asks:
-			w.keys.Ask(a.report, a.allow, w.detectable)
-		case <-w.iconify:
-			xIconifyWindow(w.dpy, w.win, xDefaultScreen(w.dpy))
-			xFlush(w.dpy)
-		case <-w.told:
-			w.heed()
-		}
-	}
-	if w.lost {
-		w.refuseAll() // ahead of Close, for which the thread waits
-		if said = w.post(gone); said {
-			<-w.stop
-		}
-	}
-}
-
 func (w *Window) open(cfg Config) error {
 	if err := w.create(cfg); err != nil {
 		return err
@@ -211,37 +153,6 @@ func (w *Window) open(cfg Config) error {
 	w.presenter = p
 	w.recell()
 	return nil
-}
-
-// frameGap keeps frames apart where no swap waits for a refresh and a program flushes without
-// end: a window draws 250 a second and no more, and a frame behind another waits less than a
-// refresh of a 240 Hz screen. doc/window.md has what other gaps cost.
-const frameGap = 4 * time.Millisecond
-
-// The clock frames are kept apart by, which a test sets
-var now, after = time.Now, time.After
-
-// early is what a frame that came ahead of its turn waits on, nil for one shown at once
-func (w *Window) early() <-chan time.Time {
-	if left := w.turn.Sub(now()); left > 0 {
-		return after(left)
-	}
-	return nil
-}
-
-// took gives the frame behind the one a swap shows its turn, a gap from now at the latest,
-// however often a dragged edge drew that one again. A rest saves a turn up: a frame drawn for
-// the cursor alone, set ahead of its own, does not hold that back.
-func (w *Window) took() {
-	if w.gap == 0 {
-		return
-	}
-	at := now()
-	if w.turn = w.turn.Add(w.gap); w.turn.Before(at) {
-		w.turn = at
-	} else if last := at.Add(w.gap); w.turn.After(last) {
-		w.turn = last
-	}
 }
 
 // created counts the windows this process made, and idsAhead bounds the ids one skips
@@ -318,7 +229,9 @@ func (w *Window) recolored(width, height int) bool {
 	if !w.edged {
 		return false
 	}
-	w.edged = false
+	if w.edged = false; w.way != nil {
+		return w.way.recolored() || width < w.winW || height < w.winH
+	}
 	xSetBackground(w.dpy, w.win, w.pixel(w.back))
 	return width < w.winW || height < w.winH
 }
@@ -326,9 +239,7 @@ func (w *Window) recolored(width, height int) bool {
 // identify names the window's program ahead of its map, as a manager reads that once then: the
 // class, and the process with the machine it runs on, which EWMH has beside it
 func (w *Window) identify(class string) {
-	if class == "" && len(os.Args) > 0 {
-		class = filepath.Base(os.Args[0])
-	}
+	class = classOf(class)
 	both := class + "\x00" + class + "\x00"
 	xChangeBytes(w.dpy, w.win, xaClass, xaString, 8, propModeReplace, both, int32(len(both)))
 	if machine, err := os.Hostname(); err == nil {
@@ -336,6 +247,14 @@ func (w *Window) identify(class string) {
 		xChangeBytes(w.dpy, w.win, xaClientMachine, xaString, 8, propModeReplace, machine, int32(len(machine)))
 		xChangeProperty(w.dpy, w.win, xInternAtom(w.dpy, "_NET_WM_PID", 0), xaCardinal, 32, propModeReplace, &pid, 1)
 	}
+}
+
+// classOf is the name a program's windows are known by, its file name for ""
+func classOf(class string) string {
+	if class == "" && len(os.Args) > 0 {
+		return filepath.Base(os.Args[0])
+	}
+	return class
 }
 
 // settle takes the size the window manager places the window at, so Size is the
@@ -398,39 +317,6 @@ func (w *Window) release() {
 	w.dpy = 0
 }
 
-// watch has a goroutine send on wake whenever the X connection has input. It waits on
-// that and on a pipe with no limit; end closes the pipe, and returns once the
-// goroutine is done with the connection.
-func (w *Window) watch(wake chan<- struct{}) (end func(), err error) {
-	var pipe [2]int
-	if err := unix.Pipe2(pipe[:], unix.O_CLOEXEC); err != nil {
-		return nil, fmt.Errorf("window: a pipe to wait on: %w", err)
-	}
-	fds := []unix.PollFd{{Fd: xConnectionNumber(w.dpy), Events: unix.POLLIN}, {Fd: int32(pipe[0]), Events: unix.POLLIN}}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for {
-			if _, err := unix.Poll(fds, -1); err != nil && err != unix.EINTR || fds[1].Revents != 0 {
-				return
-			}
-			if fds[0].Revents == 0 {
-				continue
-			}
-			select {
-			case wake <- struct{}{}:
-			case <-w.stop:
-				return
-			}
-		}
-	}()
-	return func() {
-		unix.Close(pipe[1]) // read as its end
-		<-done
-		unix.Close(pipe[0])
-	}, nil
-}
-
 // present shows the newest frame posted, by what it changed: a frame that changed
 // nothing, at the cell drawn last, is not drawn again
 func (w *Window) present() {
@@ -446,7 +332,15 @@ func (w *Window) draw() { w.presenter.draw(w) }
 // or a key it posts
 func (w *Window) press(ev *xEvent) bool {
 	code, state := uint32(ev.int32At(84)), uint32(ev.int32At(80))
-	keysym := lookup(ev, state)
+	return w.pressed(code, state, lookup(ev, state), keyOf(ev), func() {
+		xConvertSelection(w.dpy, w.selections[Clipboard], w.utf8, w.pasteAtom, w.win, ev.uint64At(56))
+		xFlush(w.dpy)
+	})
+}
+
+// pressed takes a key going down as its keysym and as the key in full it is: a chord the
+// window keeps, the paste's asking for the clipboard's text, or a key it posts
+func (w *Window) pressed(code, state uint32, keysym uint64, key terminal.Event, paste func()) bool {
 	if mask := modifierMask(keysym); mask != 0 {
 		w.modified(heldButton(state), modifiers(state|mask))
 	}
@@ -456,13 +350,12 @@ func (w *Window) press(ev *xEvent) bool {
 	if pasteKey(keysym, state) && !w.leaves.paste {
 		if code != w.pasteKey { // a repeat pastes nothing
 			w.pasteKey = code
-			xConvertSelection(w.dpy, w.selections[Clipboard], w.utf8, w.pasteAtom, w.win, ev.uint64At(56))
-			xFlush(w.dpy)
+			paste()
 		}
 		return true
 	}
-	if k := keyOf(ev); k.Key != terminal.KeyNone {
-		w.keys.Down(code, k, w.keys.Held(code))
+	if key.Key != terminal.KeyNone {
+		w.keys.Down(code, key, w.keys.Held(code))
 	}
 	return true
 }
@@ -634,6 +527,13 @@ func (w *Window) handle(ev *xEvent) bool {
 	}
 	return true
 }
+
+func (w *Window) minimize() {
+	xIconifyWindow(w.dpy, w.win, xDefaultScreen(w.dpy))
+	xFlush(w.dpy)
+}
+
+func (w *Window) descriptor() int32 { return xConnectionNumber(w.dpy) }
 
 // setTitle names the window, for a window manager that reads UTF-8 and one that
 // reads Latin-1 alone

@@ -2,6 +2,100 @@
 
 How the window shows a frame, and what that was measured to save.
 
+## Wayland or X11
+
+Under Linux and FreeBSD `Open` takes a Wayland compositor where one is, and else an X server. A
+program chooses neither, and no call or event of the window's is another on either.
+
+- It is a Wayland window where `WAYLAND_DISPLAY` is set, its libraries load, and the compositor
+  answers, has all that a window needs, and draws title bars. Where one of these is not so the
+  window is X11's, through XWayland where that runs.
+- A user has every window of every program on one of them by the variable `TERMINAL_WINDOW`,
+  `x11` or `wayland`. No other is tried then: where that one is not to be had `Open` returns why.
+- GNOME draws no title bar for a Wayland window, so the window is X11's there. With
+  `TERMINAL_WINDOW=wayland`, or with no `DISPLAY`, it opens bare: no title, no buttons and no
+  edge to drag, which leaves GNOME's own keys (Super and a drag, Alt+F4, Super+Up).
+- The libraries are opened at run time: `libwayland-client.so.0` from 1.20 on and
+  `libxkbcommon.so.0`, or the window is X11's; `libwayland-egl.so.1`, or frames are copied;
+  `libEGL.so.1` and a GL library, as on X11; and `libwayland-cursor.so.0` for a compositor that
+  has no pointer shapes, as GNOME before 48, where without it the pointer stays as it was.
+  Hyprland's own package brings them all, and FreeBSD's have the same names.
+- With no `WAYLAND_DISPLAY` nothing of this is opened or asked: a window on X costs what it did.
+
+What a compositor is asked for, and what a window has where it is not there:
+
+- `wl_compositor` 4, `wl_subcompositor`, `wl_shm`, `xdg_wm_base` and `wp_viewporter`: it is X11's.
+- `wp_fractional_scale_manager_v1`: the screens' scale in whole numbers, which the compositor
+  shrinks to a fractional one: smooth, and not sharp.
+- `wp_cursor_shape_manager_v1`: the pointer of the user's theme, by `libwayland-cursor`.
+- `zwp_primary_selection_device_manager_v1`: no primary selection, as on Windows.
+- `xdg_system_bell_v1`: a bell nobody hears.
+- `wl_seat`: no keys and no pointer.
+
+## Pixel for pixel on Wayland
+
+A compositor names its screen's scale in 120ths, and has the sizes of windows in logical pixels. A
+window drawn at its logical size is stretched, as XWayland's are; one drawn at that size times the
+scale is stretched all the same where the two differ by a rounding.
+
+- sway 1.9 rounds a window's two edges apart, so its size on the screen depends on its place. The
+  usual window of one surface was stretched by a pixel in 9 of 12 places at 1.25, 1.5 and 1.75.
+- So the cells are on a surface of their own over the window's, a subsurface, whose size is always
+  a whole number of the screen's pixels: steps of 4 logical pixels at 1.25, 2 at 1.5, 5 at 1.6. A
+  whole number added to an edge rounds as the edge does, and no pixel is stretched at any place.
+- The window's own surface is the backdrop, one pixel that the compositor stretches, and shows
+  past the cells by less than such a step. A compositor that draws on the CPU fades a pixel it
+  stretches, so that one gets a picture of the window's size.
+- The two change together: as the size does, the cells' surface waits for the window's commit.
+- The size of a cell is in whole pixels of the screen, at `Density`: `Config.Scale` times the
+  scale. As a window comes to a screen of another its cell and its grid follow, its size stays.
+
+Run and read back from the screen, by a GPU's cells, by GL's picture and by the copy:
+
+- sway 1.9 at 1, 1.1, 1.25, 1.333, 1.5, 1.6, 1.75 and 2, tiled, floating at odd places, in full
+  screen, and in any order of those and of zooms: no pixel other than the raster's.
+- Hyprland 0.57.2 at 1, 1.2, 1.25, 1.333, 1.5 and 2, by the cells and by the copy, tiled with its
+  gaps, round corners and borders: the same. That was in an emulated machine with no GPU.
+- GNOME 46 at 1.25 and 1.5, by a program of two such surfaces and no cells: the same.
+- Not run: KDE's KWin, and any compositor on a GPU, NVIDIA's driver among them.
+
+`WINDOW_TEST_WAYLAND=$WAYLAND_DISPLAY go test -count=1 -run PixelForPixel -v .` in `window/` opens
+a window on the desktop it is run on, reads the screen back by the compositor's screencopy
+(Hyprland, sway) and says whether it is pixel for pixel at the scale there. A pointer that the
+compositor draws over it, and the corners it rounds, are left out.
+
+A compositor stretches a window itself while it animates its size, as Hyprland does one that opens
+or is moved to another tile: its letters are then soft, for as long as that lasts, some tenths of a
+second, and as sharp as before once it stands. Were it to stretch one that stands, a column or a
+row of letters would have a stem or a bar a pixel wider or fainter than the rest. `x11` in
+`TERMINAL_WINDOW` has every window back on XWayland: `hl.env("TERMINAL_WINDOW", "x11")` in
+Hyprland's `hyprland.lua`, `env = TERMINAL_WINDOW,x11` in the `hyprland.conf` of an older one, or
+`export TERMINAL_WINDOW=x11` in the profile of the user's shell for any desktop.
+
+## What differs on Wayland
+
+- The selections belong to the window with the keyboard's focus. `Paste` posts nothing without it
+  and `AskSelection` is refused at once, since a compositor tells no other window what they hold.
+  `Copy` without it reports true, and its text, the last one of several, is the selection as the
+  focus comes back.
+- A compositor takes one new selection by each key or button. A copy behind the same key as the
+  last is that one with another text: who reads it has the new one, but a clipboard's history,
+  told of selections, has the first alone.
+- `Suspend` minimizes the window where the compositor does that. Hyprland and sway minimize none,
+  and leave it as it is.
+- An edge dragged stops at whole cells, as on X11, by the window's own doing; a tiled or maximized
+  window has the size it is given, and the backdrop past its last whole cell.
+- A frame waits for the screen's refresh without the window's thread waiting: the compositor tells
+  it that the last one was shown. Out of sight it is told so of none, holds one frame, which
+  `Blocked` says, and does all else meanwhile.
+- `NoRefreshWait` tears nothing ([below](#the-screens-refresh)).
+- An input method (ibus, fcitx) is not read: dead keys and Compose sequences are, by the locale's
+  table. Its user has the window on X11 by `TERMINAL_WINDOW=x11`.
+- `Config.Class` is the window's app id ([below](#whose-window-it-is)). A title longer than 1,024
+  bytes is cut, as one request carries no more.
+- A finger on a touchpad scrolls a step in 10 logical pixels, as through XWayland.
+- Which screen a window opens on, and where, is the compositor's to say.
+
 ## A GPU, or the server's copy
 
 - GL's renderer is read first, in a context with no surface. A GPU's draws the
@@ -29,8 +123,9 @@ How the window shows a frame, and what that was measured to save.
   next frame: its thread, which alone draws, gives those named since to the masks of every
   size ahead of the frame.
 - Where the renderer is the CPU's (llvmpipe, softpipe, swrast), where EGL or no
-  GL library loads, or where no context starts, the X server copies that picture
-  instead. A display whose default visual is not 24- or 32-bit TrueColor, a byte
+  GL library loads, or where no context starts, that picture is copied instead: by the X
+  server, or on Wayland by the window into memory the compositor reads, two pictures or
+  three of which it holds one, each given the rows it missed as its turn comes. An X display whose default visual is not 24- or 32-bit TrueColor, a byte
   a channel, keeps GL's software renderer and the picture as a texture.
 - llvmpipe's cost is its draw: it samples the texture for every pixel of the
   window on the CPU, then hands the server the result whole. The copy draws
@@ -55,14 +150,15 @@ How the window shows a frame, and what that was measured to save.
 
 ## The screen's refresh
 
-A swap of GL's waits for the screen's refresh, unless `Config.NoRefreshWait` is set. The X
-server's copy and Windows' wait for none, and the field changes nothing there.
+A swap of GL's on X11, and any frame on Wayland, waits for the screen's refresh, unless
+`Config.NoRefreshWait` is set. The X server's copy and Windows' wait for none, and the field
+changes nothing there.
 
 - With the wait each frame is shown whole, and none is drawn that the screen has no refresh
   for. A frame waits up to a whole one, 16.7 ms at 60 Hz, a key's among them.
 - Without it a frame after a rest is shown at once. Where no compositor is, one that comes as
   the screen is being drawn is shown torn, the old above and the new below, until the next
-  refresh; under a compositor, which takes whole frames, it is not.
+  refresh; under a compositor, which takes whole frames, it is not, nor ever on Wayland.
 - A driver may wait all the same: NVIDIA's under GNOME's XWayland does, two swaps a refresh. Its
   user's word comes before the program's, both ways: Mesa's `vblank_mode`, NVIDIA's
   `__GL_SYNC_TO_VBLANK`. A window whose swaps wait so is bounded by them and loses nothing else.
@@ -94,7 +190,7 @@ flushed to shown, ms
 
 ## The cell and the window manager
 
-An X window manager resizes a window by the step its size hints give it, from a base
+On Wayland a window sizes itself by its cell ([above](#what-differs-on-wayland)). An X window manager resizes a window by the step its size hints give it, from a base
 of pixels on, and is told both again at each cell a zoom or `SetCell` leaves.
 
 - The pixels the window has past whole cells are the base, so its size is one the steps
@@ -212,6 +308,7 @@ The pixels past its whole cells, and all of them until its first frame, are
 - An X window is made with it as its background, which the server draws from the map on,
   ahead of any call of the window's, and wherever a resize uncovers. The server's copy
   clears to that, and a GL context to the same color.
+- On Wayland it is the window's own surface, on screen from its opening on.
 - On Windows it is the brush of the window's device context. The system has the window
   erased as it shows it, ahead of its first paint, and that fills it; once there is a frame
   an erase fills nothing, or a dragged edge would flicker.
@@ -224,10 +321,11 @@ The pixels past its whole cells, and all of them until its first frame, are
 
 ## Whose window it is
 
-An X window names its program before its manager maps it. Windows takes none of this.
+A window names its program before its manager maps it. Windows takes none of this.
 
-- Both parts of `WM_CLASS`, instance and class, are `Config.Class`, or the program's file name
-  where that is empty. A manager's rules match either.
+- Both parts of `WM_CLASS`, instance and class, and on Wayland the app id, are `Config.Class`, or
+  the program's file name where that is empty. A manager's rules match either, as sway's
+  `[app_id="alterm"]` and Hyprland's `match = { class = "alterm" }`.
 - A dock finds a window's desktop entry by them, GNOME's in this order: an entry whose
   `StartupWMClass` is the name, letter for letter; the one whose file is called that,
   `vif.desktop` for a program `vif`; and that in lower case. So an entry called as its program

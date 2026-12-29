@@ -230,6 +230,11 @@ func load() error {
 	return loaded.err
 }
 
+// hosts is this window's one
+func hosts() ([]hostKind, error) {
+	return []hostKind{{load, func(w *Window) host { return w }}}, nil
+}
+
 func register() error {
 	for _, p := range procs {
 		if err := p.Find(); err != nil {
