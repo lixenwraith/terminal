@@ -182,6 +182,28 @@ GNU screen 4.9.1        11 alone, behind DA1  no     no reply
   as each had just started.
 - An ask for eighteen colors is 177 bytes, once, and the answers some 440.
 
+## A selection for who asked
+
+`Paste` posts a selection's text as the user's paste. `AskSelection` hands it to who asked, by a
+channel of the ask's own, and posts no event: a full queue drops one, and its asker would wait
+for good.
+
+- The channel brings one text, `""` where the selection holds none, and is closed with none
+  where the ask is refused: the text is longer than it takes, the owner said nothing for a second,
+  from the ask on or from the last piece of a long text, the system has no such selection, on
+  Windows another program holds the clipboard open, or the window closes or its server goes.
+- 16 asks are out at most, and one past them is refused at once.
+- On X11 an ask is a window on the server that is never mapped, to which the owner writes: so the
+  user's paste, which comes to the window itself, is told from it, and an answer that comes too
+  late from the next ask's. It goes as the ask ends, and no ask is without its end.
+- With no owner an ask ends in a round trip. The server says nothing of an owner that goes before
+  it answered, so the owner's window is watched, and its end is an empty selection's answer.
+- A text too long is refused by its size, read ahead of it, and one that comes in pieces (INCR)
+  by the size named, or once the pieces are more. The rest of them are deleted unread: an owner
+  left with one, as xclip, hands nothing to anyone again, the user's paste among them.
+- An owner stopped for longer than the second answers a window that is gone, an X error ICCCM has
+  it take. xclip ends by that, as by any other program that did not wait.
+
 ## Where the window has no cell
 
 The pixels past its whole cells, and all of them until its first frame, are

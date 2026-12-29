@@ -285,19 +285,11 @@ func parseKeyParams(p []byte) (v keyParams, ok bool) {
 	return v, true
 }
 
-// protoKey decodes a key the protocol reports, CSI params final, and sends what
-// it means at the level in force. It is false for a sequence that is no key
-// report, which the legacy tables then read.
-//
-// In full (KeyReportFull) a key reads as the protocol reports it. Otherwise
-// each press reads as the key a legacy terminal sends for it reads (Alacritty's
-// encoding is the reference), so a game sees the same keys with the protocol
-// on: Shift goes into the character, Ctrl with a character becomes its control
-// key, Alt stays a modifier, and Super and the locks are not reported; keys a
-// legacy terminal sends nothing for (lone modifiers, media keys, F13 and up)
-// are dropped. At every level a modifier pressed or let go while a mouse button
-// is held is a drag in place, as a window reports it, so a drop's copy or move
-// can follow the key before the pointer moves.
+// protoKey decodes a key the protocol reports, CSI params final, and sends it: false for no
+// key report, which the legacy tables then read. In full it is as reported; else each press
+// reads as the key a legacy terminal sends (Alacritty's encoding is the reference), and one
+// that sends nothing (a lone modifier, a media key, F13 and up) is dropped. At every level a
+// modifier that changes while a mouse button is held is a drag in place, as in a window.
 func (r *inputReader) protoKey(params []byte, final byte) bool {
 	v, ok := parseKeyParams(params)
 	if !ok {

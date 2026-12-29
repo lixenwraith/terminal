@@ -121,7 +121,7 @@ int main(void) {
   every later poll returns one at once, and the descriptor stays readable.
 - `LXT_EVENT_MOUSE_LEAVE`, the pointer gone from a window, is Go's: no terminal says
   so, and `lxt_poll` never returns one. So are the calls the window alone has, as
-  `Paste`, `SetCell` and `SetBackdrop`: the library opens none.
+  `Paste`, `AskSelection` and `SetBackdrop`: the library opens none.
 - Keys in full: asked for with `LXT_KEY_REPORT_FULL`, a key event names the key
   apart from what it types, `LXT_KEY_REPORT_FULL` in its `report`: `rune` its
   character unshifted, `shifted` and `base` the one Shift types and the base

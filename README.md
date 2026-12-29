@@ -230,6 +230,14 @@ built for other targets too opens the window in a file under that constraint.
   selected, which a middle click pastes, unless it is past what one request of the
   server's carries, 16 MB on most. The window's own `Paste` posts either's text as
   that `EventPaste`. Windows keeps no primary selection and takes no copy to it.
+- `AskSelection` hands either's text to a program that asked for it, as one that a terminal
+  emulator's child asks by OSC 52, and never as a paste: once, by the channel it returns, an
+  empty text at once, and closed with none where that is longer than the ask takes or its
+  owner says nothing for a second
+  ([doc/window.md](doc/window.md#a-selection-for-who-asked)). A phone's view and a page have
+  neither it nor `Paste`: Android gives its clipboard to the app's own code, and a browser
+  asks its user before a page reads one. There, and nested, a program answers its own asker
+  that nothing is held.
 
 ### On Android
 

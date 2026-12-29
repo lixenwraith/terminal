@@ -1,9 +1,8 @@
-// The library on a pseudo-terminal, the parent playing the terminal: the child draws a
-// frame with a cluster and a plane, names the window, copies and rings, reads a key,
-// is told the terminal's background, follows a resize through the hook and the queue, watches the ready descriptor, takes a
-// kill itself or as an event, restores the screen, and calls from three threads at once.
-// It runs this program again, as the library refuses a forked child. --guard PATH has one
-// under a shell die of a SIGKILL instead, lxt-guard at PATH its guard.
+// The library on a pseudo-terminal, the parent playing the terminal: the child draws with it,
+// asks for its background, reads keys, follows a resize, watches the ready descriptor, takes
+// a kill itself or as an event, and calls from three threads at once. It runs this program
+// again, as the library refuses a forked child. --guard PATH has one under a shell die of a
+// SIGKILL instead, lxt-guard at PATH its guard.
 #define _DEFAULT_SOURCE
 #define _DARWIN_C_SOURCE
 #include <errno.h>

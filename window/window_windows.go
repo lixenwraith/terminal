@@ -2,6 +2,7 @@ package window
 
 import (
 	"fmt"
+	"math"
 	"runtime"
 	"strings"
 	"sync"
@@ -257,6 +258,7 @@ func register() error {
 // taking its messages until Close
 func (w *Window) run(cfg Config, opened chan<- error) {
 	defer close(w.done)
+	defer w.refuseAll()
 	// A window's messages come to the thread that made it
 	runtime.LockOSThread()
 	if err := w.open(cfg); err != nil {
@@ -790,20 +792,50 @@ func (w *Window) offer(_ Selection, text string) {
 	}
 }
 
-// paste posts the clipboard's text as one paste, its line ends made LF
+// paste posts the clipboard's text as one paste
 func (w *Window) paste() {
-	if ok, _, _ := procOpenClipboard.Call(w.hwnd); ok == 0 {
-		return
+	if text, _ := w.clipboard(math.MaxInt); text != "" {
+		w.post(terminal.Event{Type: terminal.EventPaste, Text: text})
 	}
-	var text string
-	if data, _, _ := procGetClipboardData.Call(cfUnicodeText); data != 0 {
-		if p, _, _ := procGlobalLock.Call(data); p != 0 {
-			text = windows.UTF16PtrToString(at[uint16](p))
-			procGlobalUnlock.Call(data)
+}
+
+// asking is nothing: the clipboard answers an ask as it is asked
+type asking struct{}
+
+// begin hands an ask the clipboard's text, the one selection takes lets here
+func (w *Window) begin(a *ask) {
+	text, ok := w.clipboard(a.most)
+	w.hand(a, text, ok)
+}
+
+func (w *Window) forget(*ask) {}
+
+// clipboard is the clipboard's text, its line ends made LF, "" where it holds none; false for
+// one longer than most bytes, or while another program has the clipboard open
+func (w *Window) clipboard(most int) (text string, ok bool) {
+	if ok, _, _ := procOpenClipboard.Call(w.hwnd); ok == 0 {
+		return "", false
+	}
+	defer procCloseClipboard.Call()
+	data, _, _ := procGetClipboardData.Call(cfUnicodeText)
+	if data == 0 {
+		return "", true
+	}
+	p, _, _ := procGlobalLock.Call(data)
+	if p == 0 {
+		return "", false
+	}
+	defer procGlobalUnlock.Call(data)
+	// Two units are a byte at least, as CR LF is: a text of more is too long, and read no further
+	units := at[uint16](p)
+	for n, unit := 0, units; *unit != 0; n, unit = n+1, (*uint16)(unsafe.Add(unsafe.Pointer(unit), 2)) {
+		if n/2 > most {
+			return "", false
 		}
 	}
-	procCloseClipboard.Call()
-	if text != "" {
-		w.post(terminal.Event{Type: terminal.EventPaste, Text: strings.ReplaceAll(text, "\r\n", "\n")})
+	text = strings.ReplaceAll(windows.UTF16PtrToString(units), "\r\n", "\n")
+	if len(text) > most {
+		return "", false
 	}
+	return text, true
 }

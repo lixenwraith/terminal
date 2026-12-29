@@ -72,6 +72,8 @@ var (
 	xIconifyWindow      func(dpy, win uintptr, screen int32) int32
 	xConvertSelection   func(dpy, selection, target, property, requestor uintptr, time uint64) int32
 	xSetSelectionOwner  func(dpy, selection, owner uintptr, time uint64) int32
+	xGetSelectionOwner  func(dpy, selection uintptr) uintptr
+	xDeleteProperty     func(dpy, win, property uintptr) int32
 	xSendEvent          func(dpy, win uintptr, propagate int32, mask int64, ev *xEvent) int32
 	// XChangeProperty again, for a property of bytes
 	xChangeBytes            func(dpy, win, property, typ uintptr, format, mode int32, data string, n int32) int32
@@ -205,14 +207,15 @@ type xErrorEvent struct {
 	code, request, minor uint8
 }
 
-// The error and the requests of an answer to a selection's requestor
-const badWindow, opChangeProperty, opSendEvent = 3, 18, 25
+// The error and the requests of an answer to a selection's requestor, and of the watch
+// on a selection's owner
+const badWindow, opChangeAttributes, opChangeProperty, opSendEvent = 3, 2, 18, 25
 
 // xError is the process's X error handler: an answer to a selection's requestor
-// that is gone by then is dropped, and any other error goes to the handler Xlib
-// had, which ends the process
+// that is gone by then is dropped, as is a watch on an owner that is, and any other error
+// goes to the handler Xlib had, which ends the process
 func xError(dpy uintptr, e *xErrorEvent) uintptr {
-	if e.code == badWindow && (e.request == opChangeProperty || e.request == opSendEvent) {
+	if e.code == badWindow && (e.request == opChangeProperty || e.request == opSendEvent || e.request == opChangeAttributes) {
 		return 0
 	}
 	r, _, _ := purego.SyscallN(loaded.xError, dpy, uintptr(unsafe.Pointer(e)))
@@ -291,7 +294,8 @@ var xSyms = []symbol{
 	{"XPending", &xPending}, {"XNextEvent", &xNextEvent},
 	{"XLookupString", &xLookupString}, {"XFlush", &xFlush}, {"XIconifyWindow", &xIconifyWindow},
 	{"XConvertSelection", &xConvertSelection}, {"XGetWindowProperty", &xGetWindowProperty},
-	{"XSetSelectionOwner", &xSetSelectionOwner}, {"XSendEvent", &xSendEvent}, {"XChangeProperty", &xChangeBytes},
+	{"XSetSelectionOwner", &xSetSelectionOwner}, {"XGetSelectionOwner", &xGetSelectionOwner},
+	{"XDeleteProperty", &xDeleteProperty}, {"XSendEvent", &xSendEvent}, {"XChangeProperty", &xChangeBytes},
 	{"XMaxRequestSize", &xMaxRequestSize}, {"XExtendedMaxRequestSize", &xExtendedMaxRequestSize},
 	{"XSetErrorHandler", &xSetErrorHandler}, {"XSetIOErrorHandler", &xSetIOErrorHandler},
 	{"XFree", &xFree}, {"XBell", &xBell}, {"XSync", &xSync},

@@ -160,11 +160,10 @@ type Terminal interface {
 	SetTitle(title string)
 
 	// AskColors asks the terminal for its own colors, and an EventColors follows once it has
-	// answered for each it has, or two seconds on where it never does; no call waits, nor any
-	// frame or key. Where the terminal tells of a change (mode 2031), as of one light for one
-	// dark, they are asked for again, and an EventColors follows where one is another: of any
-	// other terminal the program asks again. A text console, or a program shown no color, is
-	// asked nothing, and a host answers at once with what its cells are drawn in
+	// answered for each it has, or two seconds on where it never does: no frame and no key
+	// waits. Where it tells of a change (mode 2031) they are asked for again, an EventColors
+	// following where one is another. A text console, or a program shown no color, is asked
+	// nothing, and a host answers at once with what its cells are drawn in
 	AskColors(which ...TermColor)
 
 	// Color is one of the terminal's own colors as it last answered, known false for one not
@@ -1063,12 +1062,11 @@ func (t *termImpl) SetCursorColor(rgb color.RGB, on bool) {
 	}
 }
 
-// setCursor changes the cursor frames end at. A frame held, the screen's return
-// from a suspend or a frame flushed within cursorWait takes it; else it goes out on
-// its own. One right behind a frame waits too, as it may be ahead of the next, but
-// goes at once where no frame came for the last such call: the program places its
-// cursor behind its frames. A color alone waits colorWait, and none is sent for a
-// hidden cursor.
+// setCursor changes the cursor frames end at. A frame held, the screen's return from a
+// suspend or a frame flushed within cursorWait takes it; else it goes out on its own. One
+// right behind a frame waits too, but goes at once where no frame came for the last such
+// call: the program places its cursor behind its frames. A color alone waits colorWait, and
+// none is sent for a hidden cursor.
 func (t *termImpl) setCursor(set func(c *Cursor)) {
 	t.mu.Lock()
 	defer t.mu.Unlock()

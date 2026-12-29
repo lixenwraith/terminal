@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"image"
 	"maps"
+	"math"
 	"math/bits"
 	"math/rand/v2"
 	"os"
@@ -991,6 +992,343 @@ func TestACopyIsWhatAPasteReads(t *testing.T) {
 	}
 	if got := pasted(wins[1], Primary); got != "selected" {
 		t.Errorf("after a copy to the clipboard the primary selection pastes %.20q, want its own text", got)
+	}
+}
+
+// owner is another program's window that holds a selection on a connection of its own, and
+// what it makes of an ask for it: one of the ways below
+type owner struct {
+	dpy, win   uintptr
+	how, text  string
+	incr, utf8 uintptr
+	rest       map[uintptr]string // what is still to come of a text in pieces, by the window it goes to
+	giving     atomic.Int32       // how many of those there are
+	stop, done chan struct{}
+}
+
+// ownerPiece is as much of a text as an owner gives at once
+const ownerPiece = 1 << 16
+
+// owns has another program own sel until its end is called: one that hands over text "whole",
+// in "pieces" with their size named or of "unknown" size, "refuses", says "nothing", "goes" as
+// it is asked, or gives one piece of the text and then says nothing, "stalls", or is "gone"
+func owns(t *testing.T, sel Selection, how, text string) (o *owner) {
+	t.Helper()
+	o = &owner{how: how, text: text, rest: map[uintptr]string{}, stop: make(chan struct{}), done: make(chan struct{})}
+	owned := make(chan struct{})
+	go func() {
+		defer close(o.done)
+		runtime.LockOSThread()
+		o.dpy = xOpenDisplay(0)
+		defer func() { xCloseDisplay(o.dpy) }()
+		o.win = xCreateSimpleWindow(o.dpy, xRootWindow(o.dpy, xDefaultScreen(o.dpy)), 0, 0, 1, 1, 0, 0, 0)
+		o.incr, o.utf8 = xInternAtom(o.dpy, "INCR", 0), xInternAtom(o.dpy, "UTF8_STRING", 0)
+		of := []uintptr{Clipboard: xInternAtom(o.dpy, "CLIPBOARD", 0), Primary: xaPrimary}[sel]
+		xSetSelectionOwner(o.dpy, of, o.win, 0)
+		xSync(o.dpy, 0)
+		close(owned)
+		for {
+			for xPending(o.dpy) > 0 {
+				var ev xEvent
+				if xNextEvent(o.dpy, &ev); ev.int32At(0) == xSelectionRequest {
+					o.asked(&ev)
+				} else if ev.int32At(0) == xPropertyNotify && ev.int32At(56) == 1 { // deleted: the next piece is asked for
+					o.piece(uintptr(ev.uint64At(32)), uintptr(ev.uint64At(40)))
+				}
+				xSync(o.dpy, 0)
+			}
+			select {
+			case <-o.stop:
+				return
+			case <-time.After(time.Millisecond):
+			}
+		}
+	}()
+	<-owned
+	return o
+}
+
+func (o *owner) end() {
+	close(o.stop)
+	<-o.done
+}
+
+func (o *owner) asked(ev *xEvent) {
+	requestor, property := uintptr(ev.uint64At(40)), uintptr(ev.uint64At(64))
+	switch o.how {
+	case "nothing":
+		return
+	case "goes":
+		o.goes()
+		return
+	case "refuses":
+		property = 0
+	case "whole":
+		xChangeBytes(o.dpy, requestor, property, o.utf8, 8, propModeReplace, o.text, int32(len(o.text)))
+	default:
+		size := uintptr(len(o.text))
+		if o.how == "unknown" {
+			size = 0
+		}
+		o.rest[requestor] = o.text
+		o.giving.Add(1)
+		xSelectInput(o.dpy, requestor, xPropertyMask)
+		xChangeProperty(o.dpy, requestor, property, o.incr, 32, propModeReplace, &size, 1)
+	}
+	var notify xEvent
+	*(*int32)(unsafe.Pointer(&notify)) = xSelectionNotify
+	notify[3], notify[4], notify[5] = int64(o.dpy), int64(requestor), int64(ev.uint64At(48))
+	notify[6], notify[7], notify[8] = int64(ev.uint64At(56)), int64(property), int64(ev.uint64At(72))
+	xSendEvent(o.dpy, requestor, 0, 0, &notify)
+}
+
+// goes ends the owner's window, once however many ask
+func (o *owner) goes() {
+	if o.win != 0 {
+		xDestroyWindow(o.dpy, o.win)
+		o.win = 0
+	}
+}
+
+func (o *owner) piece(requestor, property uintptr) {
+	rest, asked := o.rest[requestor]
+	if !asked || len(rest) < len(o.text) && (o.how == "stalls" || o.how == "gone") {
+		if asked && o.how == "gone" {
+			o.goes()
+		}
+		return
+	}
+	piece := rest[:min(len(rest), ownerPiece)]
+	if o.rest[requestor] = rest[len(piece):]; piece == "" {
+		delete(o.rest, requestor)
+		o.giving.Add(-1)
+	}
+	xChangeBytes(o.dpy, requestor, property, o.utf8, 8, propModeReplace, piece, int32(len(piece)))
+}
+
+// TestASelectionIsHandedToWhoAskedForIt: a program's ask brings the selection's text once by its
+// channel, whatever pieces it comes in: nothing at once where none owns the selection or its
+// owner goes, and no text of one that is too long or whose owner says nothing for a second. One
+// refused in pieces is taken to its end all the same, or its owner may give no more. The
+// user's own paste of it, asked for around it, is a paste each time, and the ask is none.
+func TestASelectionIsHandedToWhoAskedForIt(t *testing.T) {
+	xvfb(t)
+	w, err := Open(Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 10})
+	if err != nil {
+		t.Skip(err)
+	}
+	defer w.Close()
+	long := strings.Repeat("0123456789abcdé\n", 3*ownerPiece/17)
+	for _, c := range []struct {
+		how, text string
+		sel       Selection
+		most      int
+		want      string
+		handed    bool
+		waits     time.Duration
+	}{
+		{how: "whole", text: "héllo\nworld ✓", most: 1 << 20, want: "héllo\nworld ✓", handed: true},
+		{how: "whole", text: "selected", sel: Primary, most: len("selected"), want: "selected", handed: true},
+		{how: "whole", text: "selected", most: len("selected") - 1},
+		{how: "whole", text: long, most: 100},
+		{how: "whole", most: 0, handed: true},
+		{how: "pieces", text: long, most: len(long), want: long, handed: true},
+		{how: "unknown", text: long, most: math.MaxInt, want: long, handed: true},
+		{how: "pieces", text: long, most: len(long) - 1},
+		{how: "unknown", text: long, most: len(long) - 1},
+		{how: "refuses", text: long, most: 1 << 20, handed: true},
+		{how: "goes", text: long, most: 1 << 20, handed: true},
+		{how: "gone", text: long, most: 1 << 20, handed: true},
+		{how: "nothing", text: long, most: 1 << 20, waits: askWait},
+		{how: "stalls", text: long, most: 1 << 20, waits: askWait},
+		{how: "none", most: 1 << 20, handed: true},
+	} {
+		t.Run(fmt.Sprintf("%s, %d bytes of %d", c.how, len(c.text), c.most), func(t *testing.T) {
+			var o *owner
+			if c.how != "none" {
+				o = owns(t, c.sel, c.how, c.text)
+				defer o.end()
+			}
+			pastes := 0
+			if (c.how == "whole" || c.how == "pieces") && c.text != "" { // whose owner hands every one over
+				pastes = 2
+				w.Paste(c.sel)
+			}
+			start := time.Now()
+			got := w.AskSelection(c.sel, c.most)
+			if pastes > 0 {
+				time.Sleep(50 * time.Millisecond)
+				w.Paste(c.sel)
+			}
+			select {
+			case text, handed := <-got:
+				if took := time.Since(start); text != c.want || handed != c.handed || took < c.waits || took > c.waits+700*time.Millisecond {
+					t.Errorf("%d bytes, %.20q, handed over %v after %v; want %d, %v, in %v", len(text), text, handed, took, len(c.want), c.handed, c.waits)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("no answer")
+			}
+			if _, more := <-got; more {
+				t.Error("a second answer")
+			}
+			for until := time.Now().Add(askWait / 2); c.how == "pieces" || c.how == "unknown"; time.Sleep(time.Millisecond) {
+				if n := o.giving.Load(); n == 0 {
+					break
+				} else if time.Now().After(until) {
+					t.Errorf("the owner has %d texts to give still", n)
+					break
+				}
+			}
+			for until := time.After(5 * time.Second); pastes > 0; {
+				select {
+				case ev := <-w.Events():
+					if ev.Type != terminal.EventPaste {
+						break
+					}
+					if pastes--; ev.Text != c.text {
+						t.Errorf("the user's paste is %d bytes, %.20q; want %d", len(ev.Text), ev.Text, len(c.text))
+					}
+				case <-until:
+					t.Fatalf("%d of the user's pastes did not come", pastes)
+				}
+			}
+			time.Sleep(20 * time.Millisecond)
+			for len(w.events) > 0 {
+				if ev := <-w.events; ev.Type == terminal.EventPaste {
+					t.Errorf("a paste nobody made: %.20q", ev.Text)
+				}
+			}
+		})
+	}
+	if _, handed := <-w.AskSelection(Primary+1, 1); handed {
+		t.Error("a selection there is not was handed over")
+	}
+	w.Copy(Clipboard, "its own")
+	if text := <-w.AskSelection(Clipboard, 100); text != "its own" {
+		t.Errorf("the window's own copy is %q", text)
+	}
+}
+
+// TestAsksWithoutEndLeaveNoWindowOnTheServer: a thousand asks, some read, some refused and most
+// abandoned, whether their owner answers, says nothing, is slow or is none, are no more than 16
+// windows on the X server at any time, the ones past those refused at once, and none at last
+func TestAsksWithoutEndLeaveNoWindowOnTheServer(t *testing.T) {
+	xvfb(t)
+	w, err := Open(Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 10})
+	if err != nil {
+		t.Skip(err)
+	}
+	defer w.Close()
+	lib, err := purego.Dlopen(libX11, purego.RTLD_NOW|purego.RTLD_GLOBAL)
+	if err != nil {
+		t.Skip(err)
+	}
+	var xQueryTree func(dpy, win uintptr, root, parent *uintptr, children **byte, n *uint32) int32
+	purego.RegisterLibFunc(&xQueryTree, lib, "XQueryTree")
+	dpy := xOpenDisplay(0)
+	defer xCloseDisplay(dpy)
+	windows := func() int {
+		var root, parent uintptr
+		var children *byte
+		var n uint32
+		xQueryTree(dpy, xRootWindow(dpy, xDefaultScreen(dpy)), &root, &parent, &children, &n)
+		if children != nil {
+			xFree(children)
+		}
+		return int(n)
+	}
+	before, most := windows(), 0
+	read, refused, abandoned := 0, 0, 0
+	long := strings.Repeat("x", 3*ownerPiece)
+	for _, how := range []string{"whole", "pieces", "nothing", "stalls", "goes", "none"} {
+		var o *owner
+		if how != "none" {
+			o = owns(t, Clipboard, how, long)
+		}
+		own := windows()
+		for i := range 170 {
+			got := w.AskSelection(Clipboard, len(long)-i%2) // every other text too long
+			select {
+			case _, handed := <-got:
+				if !handed {
+					refused++
+				}
+			default:
+				if i%5 == 0 && (how == "whole" || how == "pieces") {
+					<-got
+					read++
+				} else {
+					abandoned++
+				}
+			}
+			most = max(most, windows()-own)
+		}
+		for until := time.Now().Add(5 * time.Second); windows() > own && time.Now().Before(until); {
+			time.Sleep(5 * time.Millisecond)
+		}
+		if n := windows() - own; how != "goes" && n != 0 { // whose own window went too
+			t.Errorf("owner %q: %d windows of asks are left", how, n)
+		}
+		if o != nil {
+			o.end()
+		}
+	}
+	for until := time.Now().Add(5 * time.Second); windows() != before && time.Now().Before(until); {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if n := windows(); n != before || most > asksMost || most == 0 {
+		t.Errorf("%d windows at last for %d before, %d of asks at most, want %d", n, before, most, asksMost)
+	}
+	if read == 0 || refused == 0 || abandoned == 0 {
+		t.Errorf("%d asks read, %d refused, %d abandoned; want some of each", read, refused, abandoned)
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.wanted) != 0 {
+		t.Errorf("%d asks are out still", len(w.wanted))
+	}
+}
+
+// TestAWindowThatEndsRefusesTheAsksOut: an ask out as its window closes, or its server goes,
+// is refused then, and any behind that at once
+func TestAWindowThatEndsRefusesTheAsksOut(t *testing.T) {
+	cfg := Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 10}
+	for _, killed := range []bool{false, true} {
+		server := xvfb(t)
+		if killed && xSetIOErrorExitHandler == nil {
+			t.Skip("this Xlib ends the process as a server goes")
+		}
+		within(t, "the window that owns the selection", func() {
+			silent := newWindow(cfg) // whose events nobody takes
+			if err := silent.open(cfg); err != nil {
+				t.Log(err)
+				return
+			}
+			defer silent.release()
+			silent.offer(Clipboard, "never handed over")
+			xSync(silent.dpy, 0)
+			w, err := Open(cfg)
+			if err != nil {
+				t.Log(err)
+				return
+			}
+			defer w.Close()
+			out := w.AskSelection(Clipboard, 100)
+			time.Sleep(50 * time.Millisecond)
+			start := time.Now()
+			if killed {
+				kill(server, silent)
+			} else {
+				w.Close()
+			}
+			_, handed := <-out
+			if took := time.Since(start); handed || took > askWait/2 {
+				t.Errorf("killed %v: an ask out was handed over %v after %v", killed, handed, took)
+			}
+			if _, handed := <-w.AskSelection(Clipboard, 100); handed || time.Since(start) > askWait/2 {
+				t.Errorf("killed %v: an ask after that was handed over %v", killed, handed)
+			}
+		})
 	}
 }
 

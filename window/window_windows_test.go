@@ -773,6 +773,50 @@ func TestACopyIsWhatAPasteReads(t *testing.T) {
 	}
 }
 
+// TestASelectionIsHandedToWhoAskedForIt: a program's ask brings the clipboard's text by its
+// channel, apart from the user's paste of it: an empty one's at once, and none of one too long,
+// of one another window holds open, of the primary selection Windows lacks, or once closed
+func TestASelectionIsHandedToWhoAskedForIt(t *testing.T) {
+	w, err := Open(Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 10})
+	if err != nil {
+		t.Skip(err)
+	}
+	defer w.Close()
+	const text = "héllo\nworld ✓ 𝄞"
+	ask := func(what string, sel Selection, most int, want string, handed bool) {
+		t.Helper()
+		select {
+		case got, ok := <-w.AskSelection(sel, most):
+			if got != want || ok != handed {
+				t.Errorf("%s: %q, handed over %v; want %q, %v", what, got, ok, want, handed)
+			}
+		case <-time.After(5 * time.Second):
+			t.Errorf("%s: no answer", what)
+		}
+	}
+	w.Copy(Clipboard, text)
+	w.Paste(Clipboard)
+	ask("a text", Clipboard, len(text), text, true)
+	ask("one byte longer than it may be", Clipboard, len(text)-1, "", false)
+	ask("far longer", Clipboard, 2, "", false)
+	ask("the primary selection", Primary, 100, "", false)
+	w.Copy(Clipboard, "")
+	ask("no text", Clipboard, 0, "", true)
+	pastes := 0
+	for len(w.events) > 0 {
+		if ev := <-w.events; ev.Type == terminal.EventPaste {
+			if pastes++; ev.Text != text {
+				t.Errorf("the user's paste is %q, want %q", ev.Text, text)
+			}
+		}
+	}
+	if pastes != 1 {
+		t.Errorf("%d pastes, want the user's", pastes)
+	}
+	w.Close()
+	ask("once closed", Clipboard, 100, "", false)
+}
+
 // TestTheTitleSetIsTheWindowsName: a title set while the window is open is the
 // text the system holds for it
 func TestTheTitleSetIsTheWindowsName(t *testing.T) {
