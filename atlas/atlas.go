@@ -34,7 +34,7 @@ var (
 	hack, family         *glyph.Font
 )
 
-// Hack is the regular face, from a cell of 6x12 on and its own 12x24, every rune of the font a
+// Hack is the regular face, from a cell of 4x7 on and its own 12x24, every rune of the font a
 // cell draws as itself and, for those it lacks, DejaVu Sans Mono's: a bold or an italic cell is
 // drawn regular
 func Hack() *glyph.Font {

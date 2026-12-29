@@ -27,7 +27,7 @@ DEJAVU = "https://github.com/dejavu-fonts/dejavu-fonts/releases/download/version
 REPO = Path(__file__).resolve().parents[2]
 MAGIC = b"TGF2"
 HEADER = struct.Struct("<4s4H18hI")  # glyph/README.md lays it out
-LEAST, OWN = 12, 24  # the pixels a line is tall at the smallest cell and at the font's own
+LEAST, OWN = 7, 24  # the pixels a line is tall at the smallest cell and at the font's own
 
 # The general categories left out, with the wide and fullwidth runes: what a cell
 # draws as a space or U+FFFD. Go's terminal.OneColumn is the

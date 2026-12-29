@@ -171,8 +171,8 @@ func TestTheKeyboardHidesTheRowsUnderItAndTheStrip(t *testing.T) {
 
 // TestAPinchZoomsTheCellWithinBounds: a pinch scales the cell in the range's
 // steps, and the grid the same pixels hold follows, posted as a resize where the
-// view's first grid was not; it stops at Most, and short of Least at the font's
-// smallest cell, which a 420 dpi phone reaches at 5 dp.
+// view's first grid was not; it stops at Most and at Least, or short of that at the
+// font's smallest cell, which a screen of 160 dpi reaches at 8 dp.
 func TestAPinchZoomsTheCellWithinBounds(t *testing.T) {
 	v := testView(false, 2.625)
 	v.Resize(1008, 2244)
@@ -188,9 +188,12 @@ func TestAPinchZoomsTheCellWithinBounds(t *testing.T) {
 	if v.Zoom(10); v.Cell() != pinch.Most {
 		t.Fatalf("zoomed in past the bound to %g dp", v.Cell())
 	}
-	v.Zoom(0.01)
-	if v.Cell() != 5 || v.size.Width != 7 || v.size.Height != 14 || v.Aspect() != 0.5 {
-		t.Fatalf("zoomed out to %g dp, a %dx%d cell, want 5 and 7x14, the smallest being 6x12", v.Cell(), v.size.Width, v.size.Height)
+	if v.Zoom(0.01); v.Cell() != pinch.Least || v.size.Width != 5 || v.size.Height != 10 || v.Aspect() != 0.5 {
+		t.Fatalf("zoomed out to %g dp, a %dx%d cell, want %g and 5x10", v.Cell(), v.size.Width, v.size.Height, pinch.Least)
+	}
+	v = testView(false, 1)
+	if v.Zoom(0.01); v.Cell() != 8 || v.size.Width != 4 || v.size.Height != 8 {
+		t.Fatalf("zoomed out to %g dp, a %dx%d cell, want 8 and 4x8", v.Cell(), v.size.Width, v.size.Height)
 	}
 }
 
@@ -206,7 +209,7 @@ func TestAZoomHandsTheDrawerItsTextureWithTheZoomedGrid(t *testing.T) {
 		cells[i] = terminal.Cell{Rune: rune('a' + i), Fg: color.RGB{R: 0xff}}
 	}
 	for _, raster := range []bool{false, true} {
-		v, d := testView(raster, 1), &phone{t: t} // 12 dp is the smallest cell's 12 pixels
+		v, d := testView(raster, 1), &phone{t: t} // 12 dp is 12 pixels
 		v.Resize(4*small/2, 2*small)
 		d.hold(v.Atlas())
 		// taken is how many slots a take brings, whose cells are to be the grid's at a height

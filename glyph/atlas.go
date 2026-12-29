@@ -127,9 +127,13 @@ func Parse(data []byte) (*Font, error) {
 func (f *Font) Sizes() (least, own int) { return f.least, f.own }
 
 // Strike is the font in a cell height pixels tall, or as tall as its smallest, and half as
-// wide: of an odd height the row more is left between lines, as in a cell of 8 by 17
+// wide: of an odd height the row more is left between lines, as in a cell of 8 by 17, and under
+// 12 there is a row less, as in one of 5 by 9
 func (f *Font) Strike(height int) *Atlas {
 	height = max(height, f.least)
+	if height < 2*narrow {
+		return f.at((height+1)/2, height)
+	}
 	return f.at(height/2, height)
 }
 
@@ -139,9 +143,9 @@ func (f *Font) at(width, height int) *Atlas {
 }
 
 // Cell is the font in the cell dp tall on a screen of density pixels to a dp: whole pixels,
-// twice as many high as wide, and never under its smallest
+// twice as many high as wide, and never under the smallest that is
 func (f *Font) Cell(density, dp float64) *Atlas {
-	return f.Strike(2 * int(math.Round(density*dp/2)))
+	return f.Strike(2 * max(int(math.Round(density*dp/2)), (f.least+1)/2))
 }
 
 // Len is how many glyphs the font holds
@@ -215,13 +219,13 @@ func styled(attrs terminal.Attr) int {
 type Zoom struct{ Least, Most, Step float64 }
 
 // Scale is a cell dp tall scaled by a zoom's factor: a step of the range, within it
-// and never under f's smallest cell at the density; a range of no step keeps the
-// cell
+// and never under the smallest that f's Cell is at the density; a range of no step keeps
+// the cell
 func (z Zoom) Scale(f *Font, density, dp, by float64) float64 {
 	if z.Step <= 0 {
 		return dp
 	}
-	least := max(z.Least, math.Ceil(float64(f.least)/density/z.Step)*z.Step)
+	least := max(z.Least, math.Ceil(float64(f.Cell(density, 0).Height)/density/z.Step)*z.Step)
 	return min(max(math.Round(dp*by/z.Step)*z.Step, least), z.Most)
 }
 
