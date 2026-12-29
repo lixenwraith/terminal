@@ -68,6 +68,8 @@ Run and read back from the screen, by GL's cells, by GL's picture and by the mem
   sixth of them are.
 - On a desktop, by its GPU's cells: Hyprland at 1.6, a tile among others, the same. By hand there:
   workspaces, a zoom, keys, both selections, the pointer, tiles resized and full screen.
+- On a desktop under GNOME at 1: the window opens, its GPU's cells draw it, and GNOME says that a frame
+  was shown. Its pixels were not read back, which GNOME lets no program do.
 - A screen turned off, one taken away, and GL's context lost meanwhile, under sway: the newest frame
   is there as it comes back. No machine that slept was tried.
 - Not run: KDE's KWin, FreeBSD, and NVIDIA's driver so far as is known.
@@ -108,7 +110,7 @@ cells: its title in its own font, and the buttons to minimize, to maximize and t
   click does.
 
 Each of these was run by a pointer under GNOME Shell 46 with no screen, at 1.25: every edge and corner,
-a tile, full screen and back, with alterm, and vif as it opens. Not on a desktop so far.
+a tile, full screen and back, with alterm, and vif as it opens. By hand on a desktop: not so far.
 
 ## What differs on Wayland
 
