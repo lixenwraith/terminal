@@ -533,6 +533,8 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   selection by a serial once, and silently drops another by the same or an older one.
 - A window put back from full screen before its answer to that arrived has sway take the full size
   for the floating one: a test lets each change land.
+- sway's screen that is none copies nothing once powered on or enabled again until something on it
+  changes, some 100 ms later at the soonest, and lists no window while it is disabled.
 - Mesa's CPU renderer takes the first frame's buffer as the context is made current: a
   `wl_egl_window_resize` behind that holds from the second frame on.
 - A swap at interval 1 waits for a frame's callback, which a window out of sight never gets: it hung

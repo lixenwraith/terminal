@@ -239,7 +239,11 @@ func (p *peer) screen(output uintptr, changed bool) (picture, error) {
 			}
 		}
 	})
-	if !p.until(5*time.Second, func() bool { return done || err != nil }) {
+	wait := time.Second // a look asked for as a screen comes on may never be answered
+	if os.Getenv(realWayland) != "" {
+		wait = 5 * time.Second
+	}
+	if !p.until(wait, func() bool { return done || err != nil }) {
 		err = errors.New("the compositor copied no screen")
 	}
 	p.destroy(frame, 1)
@@ -375,8 +379,9 @@ func appears(p *peer, w *Window, frame func(*Window) func(*glyph.Raster), wait t
 		want := drawn(w, frame(w))
 		for output := range p.screens {
 			on, err := p.screen(output, false)
-			if err != nil {
-				return at, err.Error()
+			if err != nil { // of a screen taken away
+				wrong = err.Error()
+				continue
 			}
 			at, differ, within, ok := want.find(on)
 			// A pointer the compositor draws itself is in the picture of its screen
@@ -1178,9 +1183,10 @@ func TestTheCompositorAndTheWindowAgreeOnItsState(t *testing.T) {
 	}
 }
 
-// TestAWindowOutOfSightHoldsItsFrameAndAnswers: a window on a workspace nobody looks at is shown
-// no frame, says how long it has held one, and does all else it is told meanwhile, its closing
-// too; shown again it has the newest. One that waits for no refresh goes on.
+// TestAWindowOutOfSightHoldsItsFrameAndAnswers: a window on a workspace nobody looks at, or with
+// its screen off or taken away, is shown no frame, says how long it has held one, and does all
+// else it is told meanwhile, its closing too; in sight again it has the newest, with GL's context
+// lost since, as a sleep may lose it. One that waits for no refresh goes on.
 func TestAWindowOutOfSightHoldsItsFrameAndAnswers(t *testing.T) {
 	for _, with := range presentersThere {
 		for _, free := range []bool{false, true} {
@@ -1198,25 +1204,44 @@ func TestAWindowOutOfSightHoldsItsFrameAndAnswers(t *testing.T) {
 					w.Flush(p.cells, cols, rows)
 				}
 				flush()
-				s.do("workspace 2")
-				s.answered()
-				for range 12 {
-					flush()
-					time.Sleep(5 * time.Millisecond)
-				}
-				if held := w.Blocked(); !free && held < 50*time.Millisecond {
-					t.Errorf("out of sight a frame is held for %v", held)
-				} else if free {
-					until(t, "a frame that waits for no refresh", func() bool { return w.Blocked() == 0 })
-				}
-				w.SetTitle("told out of sight")
-				until(t, "the title", func() bool { return s.views()[0].Name == "told out of sight" })
-				s.do("workspace 1")
-				if _, wrong := appears(s.peer, w, func(w *Window) func(*glyph.Raster) {
-					cols, rows := w.Size()
-					return func(ref *glyph.Raster) { ref.Flush(p.cells, cols, rows) }
-				}, 3*time.Second); wrong != "" {
-					t.Errorf("in sight again: %s", wrong)
+				for _, way := range [][2]string{{"workspace 2", "workspace 1"}, {"output HEADLESS-1 power off", "output HEADLESS-1 power on"},
+					{"output HEADLESS-1 disable", "output HEADLESS-1 enable"}} {
+					s.do(way[0])
+					s.answered()
+					for range 12 {
+						flush()
+						time.Sleep(5 * time.Millisecond)
+					}
+					if held := w.Blocked(); !free && held < 50*time.Millisecond {
+						t.Errorf("%s: a frame is held for %v", way[0], held)
+					} else if free {
+						until(t, "a frame that waits for no refresh", func() bool { return w.Blocked() == 0 })
+					}
+					w.SetTitle(way[0])
+					titled := func() bool { return slices.ContainsFunc(s.views(), func(v view) bool { return v.Name == way[0] }) }
+					within(t, "an answer out of sight", func() { inside(w, func() { w.way.answered() }) })
+					if len(s.views()) > 0 { // sway lists none that has no screen
+						until(t, "the title", titled)
+					}
+					if with == "cells" {
+						inside(w, func() {
+							g := context(w.presenter)
+							eglMakeCurrent(g.display, 0, 0, 0)
+							eglDestroyContext(g.display, g.context)
+						})
+						flush()
+					}
+					if s.do(way[1]); free { // whose newest was handed on: sway copies a screen come on once that changes
+						time.Sleep(100 * time.Millisecond)
+						flush()
+					}
+					if _, wrong := appears(s.peer, w, func(w *Window) func(*glyph.Raster) {
+						cols, rows := w.Size()
+						return func(ref *glyph.Raster) { ref.Flush(p.cells, cols, rows) }
+					}, 3*time.Second); wrong != "" {
+						t.Errorf("%s: %s", way[1], wrong)
+					}
+					until(t, "the title, in sight again", titled)
 				}
 				s.do("workspace 2")
 				flush()
