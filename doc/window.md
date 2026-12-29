@@ -69,11 +69,12 @@ compositor draws over it, and the corners it rounds, are left out.
 A compositor stretches a window itself while it animates its size, as Hyprland does one that opens
 or is moved to another tile: its letters are then soft, for as long as that lasts, some tenths of a
 second, and as sharp as before once it stands. As a tile's size changes the last frame stands in
-its middle, cut at the edges, until the program has drawn one of the new grid, as on X11. Were it to stretch one that stands, a column or a
-row of letters would have a stem or a bar a pixel wider or fainter than the rest. `x11` in
-`TERMINAL_WINDOW` has every window back on XWayland: `hl.env("TERMINAL_WINDOW", "x11")` in
-Hyprland's `hyprland.lua`, `env = TERMINAL_WINDOW,x11` in the `hyprland.conf` of an older one, or
-`export TERMINAL_WINDOW=x11` in the profile of the user's shell for any desktop.
+its middle, cut at the edges, until the program has drawn one of the new grid, as on X11. Were it
+to stretch one that stands, a column or a row of letters would have a stem or a bar a pixel wider
+or fainter than the rest. `x11` in `TERMINAL_WINDOW` has every window back on XWayland:
+`hl.env("TERMINAL_WINDOW", "x11")` in Hyprland's `hyprland.lua`, `env = TERMINAL_WINDOW,x11` in the
+`hyprland.conf` of an older one, or `export TERMINAL_WINDOW=x11` in the profile of the user's shell
+for any desktop.
 
 ## What differs on Wayland
 
