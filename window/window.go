@@ -1,15 +1,16 @@
 //go:build linux || freebsd || windows
 
 // Package window is a desktop window as a terminal.Host, drawn as glyph.Raster draws.
-// On X11, under Linux and FreeBSD, Xlib opens it and a GPU draws the cells through
-// EGL and GLES 2 or desktop OpenGL, or the server copies the raster's rows a frame
-// changed where GL draws on the CPU or not at all; on Windows GDI copies them. Neither
-// needs cgo. Ctrl with =, - or the wheel zooms in Config.Zoom; Ctrl with 0 undoes it.
+// Under Linux and FreeBSD libwayland or Xlib opens it and a GPU draws the cells through EGL
+// and GLES 2 or desktop OpenGL, or where GL draws on the CPU or not at all the raster does, in
+// memory a compositor shares or for the X server to copy; on Windows GDI copies it. None needs
+// cgo. Ctrl with =, - or the wheel zooms in Config.Zoom; Ctrl with 0 undoes it.
 package window
 
 import (
 	"cmp"
 	"errors"
+	"fmt"
 	"math"
 	"slices"
 	"sync"
@@ -22,8 +23,8 @@ import (
 )
 
 // Config is the window as it opens: its title, the font cells are drawn with, the
-// grid it is sized for and the window's pixels to a dp, at least 1, which Windows
-// multiplies by its display's scale
+// grid it is sized for and the window's pixels to a dp, at least 1, which Windows and
+// Wayland multiply by the display's scale
 type Config struct {
 	Title      string
 	Font       *glyph.Font
@@ -39,26 +40,26 @@ type Config struct {
 	// one a pixel less, 8 by 17: a program that takes a cell for half as wide as it is tall
 	// leaves it false, and has the even height next to that
 	OddLines bool
-	// Maximized or Fullscreen is the state the window opens in, on X11 asked of the
-	// window manager; the grid follows the size that gives, as it follows any resize.
-	// Windows has no manager to toggle full screen: F11 and Alt+Enter do there.
+	// Maximized or Fullscreen is the state the window opens in, asked of X11's window
+	// manager or the Wayland compositor; the grid follows the size that gives, as it follows
+	// any resize. Windows has no manager to toggle full screen: F11 and Alt+Enter do there.
 	Maximized, Fullscreen bool
 	// NoPasteChords leaves the program Ctrl-Shift-V and Shift-Insert, for keys of its
 	// own that may call Paste, and NoFullscreenChords Windows' F11 and Alt+Enter, for
 	// ones that may call SetFullscreen
 	NoPasteChords, NoFullscreenChords bool
-	// Class is the name X11 knows the program's windows by, both parts of WM_CLASS, which a
-	// manager's rules, a dock and a desktop entry match: "" for the program's file name.
-	// Windows has none.
+	// Class is the name the program's windows are known by, both parts of X11's WM_CLASS and
+	// Wayland's app id, which a manager's rules, a dock and a desktop entry match: "" for the
+	// program's file name. Windows has none.
 	Class string
 	// Backdrop is the color of the window where it has no cell: the pixels past its whole
 	// cells, and all of them from its opening to its first frame; black where none is named,
 	// and until SetBackdrop names another
 	Backdrop color.RGB
-	// NoRefreshWait has GL show a frame with no wait for the screen's refresh, up to a whole
-	// one: a frame after a rest is shown at once, and those of a program that flushes without
-	// end 4 ms apart. With no compositor one may be shown torn, and a driver may wait all the
-	// same. Windows' copy and an X server's wait for no refresh, whatever is asked here.
+	// NoRefreshWait has GL, and a Wayland window, show a frame with no wait for the screen's
+	// refresh, up to a whole one: those of a program that flushes without end come 4 ms apart.
+	// On X11 with no compositor one may be shown torn, and a driver may wait all the same.
+	// Windows' copy and an X server's wait for no refresh, whatever is asked here.
 	NoRefreshWait bool
 }
 
@@ -68,6 +69,7 @@ type Config struct {
 // NewWithHost's Terminal calls, closes it. Ctrl-Shift-V and Shift-Insert post the clipboard's
 // text as a paste, as Paste does, unless its Config leaves them to the program.
 type Window struct {
+	host    host
 	font    *glyph.Font
 	least   float64 // the height of the font's smallest cell, in pixels
 	own     float64 // and of its own, in dp
@@ -128,6 +130,23 @@ type Window struct {
 	away       bool // the pointer left the window: its next move is reported in whatever cell
 }
 
+// host is the window on its window system, called on the window's thread alone but for takes:
+// a Window itself is Windows' and X11's
+type host interface {
+	run(cfg Config, opened chan<- error) // opens it, reports so, and is its thread until Close
+	present()                            // shows the newest frame posted, by what it changed
+	draw()                               // shows the frame last shown, in the window as it now is
+	recell()                             // takes the cell a zoom or the scale left
+	setTitle(title string)
+	askFullscreen(on bool)
+	ring()
+	takes(sel Selection, n int) bool // whether a text of n bytes is copied to sel
+	offer(sel Selection, text string)
+	request(sel Selection) // posts sel's text as a paste
+	begin(a *ask)          // asks sel's owner for its text, which hand answers the ask with
+	forget(a *ask)         // lets go of an ask as it ends
+}
+
 type keyAsk struct {
 	report terminal.KeyReport
 	allow  terminal.KeySource
@@ -145,18 +164,43 @@ const eventQueue = 256
 // zoomStep is the factor one press or wheel step zooms the cell by, as on a page
 const zoomStep = 1.1
 
-// Open opens the window and starts its thread; it returns once the window is
-// placed on screen, so Size is the grid it then holds
+// Open opens the window and starts its thread; it returns once the window is placed on
+// screen, so Size is the grid it then holds. Under Linux and FreeBSD that is a Wayland
+// window where a compositor is there with all it needs, and else X11's, or what a user has
+// TERMINAL_WINDOW name, "wayland" or "x11".
 func Open(cfg Config) (*Window, error) {
 	if cfg.Font == nil || cfg.Cols < 1 || cfg.Rows < 1 {
 		return nil, errors.New("window: a font and a grid of at least one cell are required")
 	}
-	if err := load(); err != nil {
+	tries, err := hosts()
+	for _, try := range tries {
+		w, lacks := try.open(cfg)
+		if lacks == nil {
+			return w, nil
+		}
+		if err == nil {
+			err = lacks
+		} else {
+			err = fmt.Errorf("%w; %w", err, lacks)
+		}
+	}
+	return nil, err
+}
+
+// hostKind is a window system a window may open on: its libraries, and the host there
+type hostKind struct {
+	load func() error
+	host func(w *Window) host
+}
+
+func (k hostKind) open(cfg Config) (*Window, error) {
+	if err := k.load(); err != nil {
 		return nil, err
 	}
 	w := newWindow(cfg)
+	w.host = k.host(w)
 	opened := make(chan error, 1)
-	go w.run(cfg, opened)
+	go w.host.run(cfg, opened)
 	if err := <-opened; err != nil {
 		return nil, err
 	}
@@ -184,6 +228,7 @@ func newWindow(cfg Config) *Window {
 		iconify: make(chan struct{}, 1),
 		told:    make(chan struct{}, 1),
 	}
+	w.host = w
 	w.leaves.paste, w.leaves.fullscreen = cfg.NoPasteChords, cfg.NoFullscreenChords
 	w.keys.Post = func(ev terminal.Event) { w.post(ev) }
 	w.setCell(cfg.Cell)
@@ -364,8 +409,8 @@ func (w *Window) setGrid(cols, rows int) { w.grid.Store(uint64(cols)<<32 | uint6
 // 0 for the font's own, which a program keeps for the next run
 func (w *Window) Cell() float64 { return math.Float64frombits(w.dp.Load()) }
 
-// Density is the window's pixels to a dp: Config.Scale, on Windows times its display's
-// scale, which changes as the window moves to another. A cell n pixels high is one of
+// Density is the window's pixels to a dp: Config.Scale, on Windows and Wayland times its
+// display's scale, which changes as the window moves to another. A cell n pixels high is one of
 // n/Density() dp, so a zoom of the program's own steps by the display's pixels.
 func (w *Window) Density() float64 {
 	w.mu.Lock()
@@ -415,11 +460,23 @@ func (w *Window) setCell(dp float64) bool {
 func (w *Window) cell() (int, int) { return w.cw, w.ch }
 
 // rasterize takes the newest frame posted and draws its changed cells in the raster,
-// and the cursor over them. The cells a frame has outside the window, as many as a
-// cell grown many times leaves the last one, are left out, the rest lying as before.
+// and the cursor over them
 func (w *Window) rasterize() {
+	width, height, cursor, sync := w.take(w.raster)
+	if sync {
+		w.raster.Sync()
+	}
+	w.raster.SetCursor(cursor)
+	w.raster.FlushExtras(w.cells, w.plane, width, height)
+}
+
+// take takes the newest frame posted into cells and plane, for what draws it, which is told the
+// clusters named. The cells a frame has outside the window, as many as a cell grown many times
+// leaves the last one, are left out, the rest lying as before.
+func (w *Window) take(drawer interface{ SetCluster(rune, string) }) (width, height int, cursor terminal.Cursor, sync bool) {
 	w.mu.Lock()
-	width, height, sync, cursor := w.frameW, w.frameH, w.sync, w.cursor
+	defer w.mu.Unlock()
+	width, height, sync, cursor = w.frameW, w.frameH, w.sync, w.cursor
 	x, y := outside(width, w.cw, w.winW), outside(height, w.ch, w.winH)
 	if w.cut = x+y > 0; !w.cut {
 		w.cells = append(w.cells[:0], w.frame...)
@@ -431,15 +488,10 @@ func (w *Window) rasterize() {
 		width, height, cursor.X, cursor.Y = width-2*x, height-2*y, cursor.X-x, cursor.Y-y
 	}
 	w.plane = part(w.plane, w.extras, x, y, width, height)
-	w.tellNames(w.raster)
+	w.tellNames(drawer)
 	w.takeEdge()
 	w.posted, w.sync = time.Time{}, false
-	w.mu.Unlock()
-	if sync {
-		w.raster.Sync()
-	}
-	w.raster.SetCursor(cursor)
-	w.raster.FlushExtras(w.cells, w.plane, width, height)
+	return width, height, cursor, sync
 }
 
 // outside is how many of n cells, size pixels each and centered in room pixels, lie
@@ -460,8 +512,8 @@ func (w *Window) zoom(by float64) bool { return !w.rescale(by) || w.refit() }
 // refit has the window follow the cell setCell left: the grid its pixels hold is
 // posted as a resize, as a resized window's is
 func (w *Window) refit() bool {
-	w.recell()
-	w.present() // the newest frame again, drawn at the size
+	w.host.recell()
+	w.host.present() // the newest frame again, drawn at the size
 	return !w.regrid() || w.postGrid()
 }
 
@@ -488,9 +540,9 @@ func (w *Window) fit(width, height int) bool {
 	}
 	w.winW, w.winH = width, height
 	if w.cut { // cells left out may be in the window now
-		w.present()
+		w.host.present()
 	} else {
-		w.draw()
+		w.host.draw()
 	}
 	return w.regrid()
 }
@@ -558,8 +610,9 @@ func (w *Window) cellAt(px, py int) (int, int) {
 	return min(max(x, 0), cols-1), min(max(y, 0), rows-1)
 }
 
-// Suspend minimizes the window, as a terminal's process stops at Ctrl+Z; it
-// returns at once, the window's thread doing it
+// Suspend minimizes the window, as a terminal's process stops at Ctrl+Z; it returns at
+// once, the window's thread doing it. A Wayland compositor that minimizes none, as Hyprland
+// and sway, leaves it where it is.
 func (w *Window) Suspend() error {
 	select {
 	case w.iconify <- struct{}{}:
@@ -580,17 +633,18 @@ const (
 // Copy hands text to sel, where any program's paste finds it until another copy
 // takes its place, and reports whether it went: none does to a selection the system
 // has not, nor on X11 past what one request of the server's carries, 16 MB on most.
-// It returns at once, the window's thread doing it.
+// It returns at once, the window's thread doing it; on Wayland, where a window without the
+// keyboard's focus may set no selection, one that has none copies as that comes back.
 func (w *Window) Copy(sel Selection, text string) bool {
-	if !w.takes(sel, len(text)) {
+	if !w.host.takes(sel, len(text)) {
 		return false
 	}
 	w.tell(func() { w.copies[sel] = &text })
 	return true
 }
 
-// Paste posts sel's text as one terminal.EventPaste, as the paste chord posts
-// the clipboard's, and nothing where it holds none
+// Paste posts sel's text as one terminal.EventPaste, as the paste chord posts the
+// clipboard's, and nothing where it holds none, nor on Wayland without the keyboard's focus
 func (w *Window) Paste(sel Selection) {
 	if sel <= Primary {
 		w.tell(func() { w.pastes[sel] = true })
@@ -619,12 +673,13 @@ const (
 // AskSelection asks for sel's text for a program, apart from any paste of the user's: the
 // channel brings it once, "" where sel holds none, at once where nothing does. It is closed
 // with none where the text is longer than most bytes, its owner is silent for a second, sel
-// is no selection of the system's, 16 asks are out already or the window closes.
+// is no selection of the system's, 16 asks are out already or the window closes, and on
+// Wayland at once where the window has not the keyboard's focus, without which it is told none.
 func (w *Window) AskSelection(sel Selection, most int) <-chan string {
 	a := &ask{sel: sel, most: max(most, 0), text: make(chan string, 1)}
 	taken := false
 	w.tell(func() {
-		if taken = !w.ended && len(w.wanted) < asksMost && w.takes(sel, 0); taken {
+		if taken = !w.ended && len(w.wanted) < asksMost && w.host.takes(sel, 0); taken {
 			w.wanted = append(w.wanted, a)
 		}
 	})
@@ -654,7 +709,7 @@ func (w *Window) hand(a *ask, text string, ok bool) {
 	if a.wait != nil {
 		a.wait.Stop()
 	}
-	w.forget(a)
+	w.host.forget(a)
 	a.tellAsker(text, ok)
 }
 
@@ -674,16 +729,16 @@ func (w *Window) refuseAll() {
 // SetTitle names the window from here on, as Config.Title named it
 func (w *Window) SetTitle(title string) { w.tell(func() { w.title = &title }) }
 
-// Bell sounds the X server's bell, or Windows' own
+// Bell sounds the X server's bell, the Wayland compositor's where it has one, or Windows' own
 func (w *Window) Bell() { w.tell(func() { w.bell = true }) }
 
 // SetFullscreen takes the window to full screen, or back to the size and place it had,
 // whatever Config.NoFullscreenChords is, and returns at once; the grid follows, posted
-// as a resize. On X11 the window manager is asked, as Config.Fullscreen has it asked:
-// with none, or one that has no full screen, nothing comes of it.
+// as a resize. The window manager or the compositor is asked, as Config.Fullscreen has it
+// asked: with none, or one that has no full screen, nothing comes of it.
 func (w *Window) SetFullscreen(on bool) { w.tell(func() { w.fill = &on }) }
 
-// Fullscreen is whether the window is in full screen, as last reported: on X11 by its
+// Fullscreen is whether the window is in full screen, as last reported: by its window
 // manager, whose own shortcuts count too, and never where that has no full screen
 func (w *Window) Fullscreen() bool { return w.filled.Load() }
 
@@ -706,23 +761,23 @@ func (w *Window) heed() {
 	w.copies, w.pastes, w.title, w.bell, w.sized, w.fill = [2]*string{}, [2]bool{}, nil, false, false, nil
 	w.mu.Unlock()
 	if bell {
-		w.ring()
+		w.host.ring()
 	}
 	if title != nil {
-		w.setTitle(*title)
+		w.host.setTitle(*title)
 	}
 	for sel := Clipboard; sel <= Primary; sel++ {
 		if copies[sel] != nil {
-			w.offer(sel, *copies[sel])
+			w.host.offer(sel, *copies[sel])
 		}
 		if pastes[sel] {
-			w.request(sel)
+			w.host.request(sel)
 		}
 	}
 	for _, a := range wanted {
 		if !a.begun {
 			a.begun = true
-			w.begin(a)
+			w.host.begin(a)
 		} else if a.late.Load() {
 			w.hand(a, "", false)
 		}
@@ -731,7 +786,7 @@ func (w *Window) heed() {
 		w.refit()
 	}
 	if fill != nil {
-		w.askFullscreen(*fill)
+		w.host.askFullscreen(*fill)
 	}
 }
 

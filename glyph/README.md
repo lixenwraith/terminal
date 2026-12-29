@@ -271,8 +271,9 @@ drawer runs elsewhere hands its encoder to `Frames.SetEncoder`: the next frame i
 new slots.
 
 A raster draws in R, G, B, A, or in the B, G, R, A a screen may take (`Raster.SetBGRA`), so a
-copy converts nothing. A changed cell is its two colors mixed by the glyph's shades, and none
-but the two where the glyph covers whole pixels alone.
+copy converts nothing, or in memory that a host shares with who shows it (`Raster.DrawIn`), its
+rows as far apart as the host's picture has them, so there is no copy. A changed cell is its two
+colors mixed by the glyph's shades, and none but the two where the glyph covers whole pixels alone.
 
 `Raster.Changed` is what the last `Flush` changed, as a host's copy of the picture
 follows it: the rows of cells that moved, then each run of rows drawn. A frame

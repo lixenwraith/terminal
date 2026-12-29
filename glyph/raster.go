@@ -16,6 +16,8 @@ type Raster struct {
 	*glyphs
 	cols, rows int
 	pix        []byte           // RGBA, cols*cw by rows*ch
+	stride     int              // the bytes from a row of pixels to the next
+	given      bool             // pix is the caller's, by DrawIn
 	prev       []terminal.Cell  // the frame drawn, so an unchanged cell is skipped
 	under      []uint32         // its underlines' colors, as underlines has them
 	next       []uint32         // the frame's being drawn, until it draws
@@ -84,6 +86,13 @@ func (r *Raster) Sync() { r.prev = r.prev[:0] }
 // Pix is the framebuffer: RGBA rows of Bounds' width, top row first, BGRA once
 // SetBGRA asked
 func (r *Raster) Pix() []byte { return r.pix }
+
+// DrawIn has the raster draw in pix from the next frame on, drawn whole: memory of the caller's,
+// which Pix then is, a row of pixels every stride bytes and what lies between two left as it is.
+// A frame it has no room for is dropped. Memory shared with who shows it is then copied by none.
+func (r *Raster) DrawIn(pix []byte, stride int) {
+	r.pix, r.stride, r.given, r.prev = pix, stride, true, r.prev[:0]
+}
 
 // Bounds is the framebuffer size in pixels
 func (r *Raster) Bounds() (width, height int) { return r.cols * r.atlas.Width, r.rows * r.atlas.Height }
@@ -158,10 +167,16 @@ func (r *Raster) FlushExtras(cells []terminal.Cell, extras [][]terminal.Extra, w
 	if width < 0 || height < 0 || len(cells) < n {
 		return
 	}
+	line := width * r.atlas.Width * 4
+	if r.given && n > 0 && (line > r.stride || (height*r.atlas.Height-1)*r.stride+line > len(r.pix)) {
+		return
+	}
 	if width != r.cols || height != r.rows {
 		r.cols, r.rows = width, height
-		r.pix, r.runs = make([]byte, n*r.size()*4), make([]Rows, 0, (height+1)/2)
-		r.prev = r.prev[:0]
+		if !r.given {
+			r.pix, r.stride = make([]byte, n*r.size()*4), line
+		}
+		r.runs, r.prev = make([]Rows, 0, (height+1)/2), r.prev[:0]
 	}
 	cells = cells[:n]
 	was, over := r.over, r.overlay(cells)
@@ -262,7 +277,7 @@ func (r *Raster) drawCursor(cells []terminal.Cell) {
 		if r.bgra {
 			ink.R, ink.B = ink.B, ink.R
 		}
-		stride, kind := r.cols*r.atlas.Width*4, r.over.kind
+		stride, kind := r.stride, r.over.kind
 		if kind == lineHollow && r.over.to-r.over.from == 2 {
 			kind += 1 + i - r.over.from // a half of it
 		}
@@ -357,8 +372,8 @@ func (r *Raster) scroll(cells []terminal.Cell, top int) bool {
 			if saved < scrollRows || 2*saved < run.Last-run.First {
 				continue
 			}
-			line := w * r.size() * 4
-			copy(r.pix[run.First*line:run.Last*line], r.pix[(run.First+by)*line:])
+			line := r.atlas.Height * r.stride
+			copy(r.pix[run.First*line:min(run.Last*line, len(r.pix))], r.pix[(run.First+by)*line:])
 			copy(r.prev[run.First*w:run.Last*w], r.prev[(run.First+by)*w:])
 			if len(r.under) > 0 {
 				copy(r.under[run.First*w:run.Last*w], r.under[(run.First+by)*w:])
@@ -371,8 +386,8 @@ func (r *Raster) scroll(cells []terminal.Cell, top int) bool {
 }
 
 // Frame is the terminal.FrameEncoder of a drawer that shows the raster's pixels:
-// little-endian words cols and rows, then Pix. It draws the cells that differ from
-// its own last frame, every one for a nil changed.
+// little-endian words cols and rows, then Pix, its own. It draws the cells that differ
+// from its own last frame, every one for a nil changed.
 func (r *Raster) Frame(dst []byte, cells []terminal.Cell, cols, rows int, changed []uint64) []byte {
 	if changed == nil {
 		r.Sync()
@@ -396,7 +411,7 @@ func (r *Raster) paint(row []terminal.Cell, x, y int, fg, bg color.RGB) {
 		fg.R, fg.B, bg.R, bg.B = fg.B, fg.R, bg.B, bg.R
 	}
 	w, h := r.atlas.Width, r.atlas.Height
-	stride := r.cols * w * 4
+	stride := r.stride
 	pix := r.pix[y*h*stride+x*w*4:]
 	fore, back := pixel(fg), pixel(bg)
 	slot := r.look(ch, attrs)
