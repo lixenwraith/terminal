@@ -110,7 +110,8 @@ cells: its title in its own font, and the buttons to minimize, to maximize and t
   click does.
 
 Each of these was run by a pointer under GNOME Shell 46 with no screen, at 1.25: every edge and corner,
-a tile, full screen and back, with alterm, one that opens maximized too, and vif as it opens. By hand on a desktop: not so far.
+a tile, full screen and back, with alterm, one that opens maximized too, and vif as it opens. By hand on a desktop, with alterm at
+1: a drag of the bar and the button that maximizes and gives back.
 
 ## What differs on Wayland
 
