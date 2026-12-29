@@ -17,29 +17,21 @@ import (
 // program: "wayland" or "x11", unset for the first of the two that has all a window needs
 const hostEnv = "TERMINAL_WINDOW"
 
-// hosts are the window systems a window is tried on, in turn. Where the compositor draws no
-// title bar a window has none if its user asked for Wayland, or there is no X server.
+// hosts are the window systems a window is tried on, in turn
 func hosts() ([]hostKind, error) {
 	x11 := hostKind{load, func(w *Window) host { return w }}
-	way := func(bare bool) hostKind {
-		return hostKind{loadWayland, func(w *Window) host { return newWayland(w, bare) }}
-	}
-	switch named := os.Getenv(hostEnv); named {
-	case "x11":
+	wayland := hostKind{loadWayland, func(w *Window) host { return newWayland(w) }}
+	switch named := os.Getenv(hostEnv); {
+	case named == "x11":
 		return []hostKind{x11}, nil
-	case "wayland":
-		return []hostKind{way(true)}, nil
-	case "":
-	default:
+	case named == "wayland":
+		return []hostKind{wayland}, nil
+	case named != "":
 		return nil, fmt.Errorf("window: %s is %q, want x11 or wayland", hostEnv, named)
-	}
-	switch {
 	case cmp.Or(os.Getenv("WAYLAND_DISPLAY"), os.Getenv("WAYLAND_SOCKET")) == "":
 		return []hostKind{x11}, nil
-	case os.Getenv("DISPLAY") == "":
-		return []hostKind{way(true)}, nil
 	}
-	return []hostKind{way(false), x11}, nil
+	return []hostKind{wayland, x11}, nil
 }
 
 // connected is a host on a display server's connection, X11's or Wayland's, as its thread

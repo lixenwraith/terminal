@@ -136,11 +136,11 @@ var protocols = []struct {
 	{name: "wl_subcompositor"}, {name: "wl_subsurface"}, {name: "wl_shm"}, {name: "wl_shm_pool"}, {name: "wl_buffer"},
 	{name: "wl_output"}, {name: "wl_seat"}, {name: "wl_pointer"}, {name: "wl_keyboard"},
 	{name: "wl_data_device_manager"}, {name: "wl_data_device"}, {name: "wl_data_source"}, {name: "wl_data_offer"},
-	{"xdg_wm_base", 4, "destroy: create_positioner:n get_xdg_surface:no pong:u", "ping:u"},
-	{"xdg_surface", 4, "destroy: get_toplevel:n get_popup:n?oo set_window_geometry:iiii ack_configure:u", "configure:u"},
-	{"xdg_toplevel", 4, "destroy: set_parent:?o set_title:s set_app_id:s show_window_menu:ouii move:ou resize:ouu " +
+	{"xdg_wm_base", 5, "destroy: create_positioner:n get_xdg_surface:no pong:u", "ping:u"},
+	{"xdg_surface", 5, "destroy: get_toplevel:n get_popup:n?oo set_window_geometry:iiii ack_configure:u", "configure:u"},
+	{"xdg_toplevel", 5, "destroy: set_parent:?o set_title:s set_app_id:s show_window_menu:ouii move:ou resize:ouu " +
 		"set_max_size:ii set_min_size:ii set_maximized: unset_maximized: set_fullscreen:?o unset_fullscreen: set_minimized:",
-		"configure:iia close: configure_bounds:4ii"},
+		"configure:iia close: configure_bounds:4ii wm_capabilities:5a"},
 	{"wp_viewporter", 1, "destroy: get_viewport:no", ""},
 	{"wp_viewport", 1, "destroy: set_source:ffff set_destination:ii", ""},
 	{"wp_fractional_scale_manager_v1", 1, "destroy: get_fractional_scale:no", ""},
@@ -561,16 +561,19 @@ type buffer struct {
 	held          bool // the compositor reads it yet
 }
 
+// The formats of a picture every compositor takes, the second with its last byte the share of a
+// pixel that covers what is behind, 255 for all, by which its colors are multiplied
+const xrgb8888, argb8888 = 1, 0
+
 // buffer makes a picture of width by height pixels, through the compositor's wl_shm
-func (c *compositor) buffer(shm uintptr, width, height int) (*buffer, error) {
+func (c *compositor) buffer(shm uintptr, width, height, format int) (*buffer, error) {
 	size := width * height * 4
 	fd, pix, err := memory(size)
 	if err != nil {
 		return nil, err
 	}
-	const xrgb8888 = 1
 	pool := c.make(shm, 0, "wl_shm_pool", 0, fd, size)
-	b := &buffer{proxy: c.make(pool, 0, "wl_buffer", 0, 0, width, height, width*4, xrgb8888), pix: pix, width: width, height: height}
+	b := &buffer{proxy: c.make(pool, 0, "wl_buffer", 0, 0, width, height, width*4, format), pix: pix, width: width, height: height}
 	c.destroy(pool, 1)
 	unix.Close(fd) // libwayland sends one of its own
 	c.hear(b.proxy, func(uint32, *wlArgs) { b.held = false })

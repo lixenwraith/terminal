@@ -12,6 +12,7 @@ import (
 	"image/png"
 	"io"
 	"maps"
+	"math"
 	"math/rand/v2"
 	"net"
 	"os"
@@ -160,6 +161,7 @@ type view struct {
 	Focused    bool
 	Fullscreen int `json:"fullscreen_mode"`
 	Rect       struct{ X, Y, Width, Height int }
+	Inner      struct{ Width, Height int } `json:"window_rect"` // less a border of sway's
 	Nodes      []view
 	Floating   []view `json:"floating_nodes"`
 }
@@ -534,11 +536,18 @@ func until(t testing.TB, what string, holds func() bool) {
 // order, its grid is the whole cells its surface has room for, the surface is whole pixels of
 // the screen, and the program's frame is on the screen pixel for pixel
 func TestAnyOrderOfSizesScalesAndZoomsLeavesWholeCells(t *testing.T) {
-	for seed, with := range presentersThere {
-		t.Run(with, func(t *testing.T) {
+	for seed, name := range append(presentersThere, "cells under a bar") {
+		t.Run(name, func(t *testing.T) {
 			s := swaying(t, "")
+			with, _, bar := strings.Cut(name, " ")
 			showing(t, with)
-			w := opens(t, Config{Cols: 30, Rows: 8, Zoom: glyph.Zoom{Least: 4, Most: 40, Step: 0.5}, OddLines: seed == 2, Backdrop: color.RGB{G: 40, B: 90}})
+			cfg := Config{Title: "test", Font: atlas.Hack(), Cols: 30, Rows: 8, Zoom: glyph.Zoom{Least: 4, Most: 40, Step: 0.5}, OddLines: seed == 2, Backdrop: color.RGB{G: 40, B: 90}}
+			var w *Window
+			if bar {
+				w = barred(t, cfg)
+			} else {
+				w = opens(t, cfg)
+			}
 			rng := rand.New(rand.NewPCG(uint64(seed), 7))
 			frame := func(w *Window) func(*glyph.Raster) {
 				cols, rows := w.Size()
@@ -569,7 +578,10 @@ func TestAnyOrderOfSizesScalesAndZoomsLeavesWholeCells(t *testing.T) {
 				}
 				did = append(did, what)
 				s.answered()
-				_, wrong := appears(s.peer, w, frame, 3*time.Second)
+				at, wrong := appears(s.peer, w, frame, 3*time.Second)
+				if wrong == "" && bar {
+					wrong = crowns(s, w, at)
+				}
 				inside(w, func() {
 					y := w.way
 					cols, rows := w.Size()
@@ -595,7 +607,7 @@ func TestAnyOrderOfSizesScalesAndZoomsLeavesWholeCells(t *testing.T) {
 // size so near is, or else the nearest: a fifth of one off at the most at the scales GNOME gives
 // screens; and a window that spans cells holds them
 func TestTheCellsSurfaceIsWholePixelsOrTheNearest(t *testing.T) {
-	y := newWayland(newWindow(Config{Font: atlas.Hack(), Cols: 10, Rows: 5}), false)
+	y := newWayland(newWindow(Config{Font: atlas.Hack(), Cols: 10, Rows: 5}))
 	for named := 60; named <= 480; named++ {
 		y.scale = ratio{named, scaleOne}.least()
 		for n := 1; n < 1500; n += 1 + n/40 {
@@ -1392,9 +1404,9 @@ func TestWhereNoCellIsAWaylandWindowIsItsBackdrop(t *testing.T) {
 	}
 }
 
-// TestAWindowOpensWhereItsUserHasIt: on the compositor where one is that draws title bars, on
-// the X server where there is none or it draws none, and on the one TERMINAL_WINDOW names, with
-// no other tried; a name that is neither's is an error
+// TestAWindowOpensWhereItsUserHasIt: on the compositor where one is, whether or not it draws
+// title bars, on the X server where there is none, and on the one TERMINAL_WINDOW names, with no
+// other tried; a name that is neither's is an error
 func TestAWindowOpensWhereItsUserHasIt(t *testing.T) {
 	bare := func(t *testing.T) { // a compositor that draws no title bar
 		path, err := exec.LookPath("weston")
@@ -1423,9 +1435,7 @@ func TestAWindowOpensWhereItsUserHasIt(t *testing.T) {
 		{"a compositor alone", "", func(t *testing.T) { swaying(t, "") }, false, "wayland"},
 		{"an X server alone", "", nil, true, "x11"},
 		{"a compositor that is gone", "", func(t *testing.T) { t.Setenv("WAYLAND_DISPLAY", "gone") }, true, "x11"},
-		{"no title bar", "", bare, true, "x11"},
-		{"no title bar and no X server", "", bare, false, "wayland"},
-		{"no title bar, Wayland named", "wayland", bare, true, "wayland"},
+		{"no title bar", "", bare, true, "wayland"},
 		{"X11 named", "x11", func(t *testing.T) { swaying(t, "") }, true, "x11"},
 		{"X11 named where it is not", "x11", func(t *testing.T) { swaying(t, "") }, false, ""},
 		{"Wayland named where it is not", "wayland", func(t *testing.T) { t.Setenv("WAYLAND_DISPLAY", "gone") }, true, ""},
@@ -1484,6 +1494,325 @@ func (l lacking) open(cfg Config) error {
 	return err
 }
 
+// barred opens a window on the test's compositor as on one that draws no title bar
+func barred(t testing.TB, cfg Config) *Window {
+	t.Helper()
+	cfg.Title, cfg.Font = cmp.Or(cfg.Title, "test"), cmp.Or(cfg.Font, atlas.Hack())
+	w, err := hostKind{loadWayland, func(w *Window) host { return lacking{newWayland(w), []string{"zxdg_decoration_manager_v1"}} }}.open(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(w.Close)
+	return w
+}
+
+// crowns is what is wrong with the bar of a window whose cells are at a point of the screen: that
+// it lies over them pixel for pixel as it was drawn, and the compositor counts it to the window
+func crowns(s *sway, w *Window, cells image.Point) (wrong string) {
+	var strip picture
+	var size [2]int
+	inside(w, func() {
+		y := w.way
+		if size = [2]int{y.width, y.height + y.crown}; y.crown == 0 {
+			return
+		}
+		b := y.bar.strip.picture
+		strip = picture{make([]uint32, b.width*b.height), b.width, b.height}
+		for i := range strip.pix {
+			strip.pix[i] = uint32(b.pix[4*i+2])<<16 | uint32(b.pix[4*i+1])<<8 | uint32(b.pix[4*i])
+		}
+	})
+	v := s.views()[0]
+	switch full := v.Fullscreen != 0; {
+	case full != (strip.pix == nil):
+		return fmt.Sprintf("in full screen, %v, a bar of %d pixels", full, strip.height)
+	case [2]int{v.Inner.Width, v.Inner.Height} != size:
+		return fmt.Sprintf("a window of %v with its bar is one of %v to the compositor", size, v.Inner)
+	case full:
+		return ""
+	}
+	for end := time.Now().Add(3 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		on, err := s.screen(slices.Collect(maps.Keys(s.screens))[0], false)
+		if err != nil {
+			return err.Error()
+		}
+		for top := cells.Y - strip.height; top > cells.Y-strip.height-2*spareMost; top-- {
+			same := true
+			for y := max(-top, 0); y < strip.height && same; y++ { // a window may be partly off the screen
+				from, to := max(-cells.X, 0), min(strip.width, on.width-cells.X)
+				same = slices.Equal(strip.pix[y*strip.width+from:y*strip.width+to], on.pix[(top+y)*on.width+cells.X+from:(top+y)*on.width+cells.X+to])
+			}
+			if same {
+				return ""
+			}
+		}
+		if time.Now().After(end) {
+			return "the bar is not over the cells as it was drawn"
+		}
+	}
+}
+
+// TestABarShowsWhatTheWindowIs: its title as it changes, less in a narrow window, and its
+// backdrop's color; none is drawn over a compositor's own
+func TestABarShowsWhatTheWindowIs(t *testing.T) {
+	s := swaying(t, "output HEADLESS-1 scale 1.25\nfor_window [title=test] floating enable\n")
+	w := barred(t, Config{Cols: 40, Rows: 5})
+	if cols, rows := w.Size(); cols != 40 || rows != 5 {
+		t.Errorf("opened at %dx%d cells under a bar, want the 40x5 asked for", cols, rows)
+	}
+	s.do("resize set 480 200, move position 30 60")
+	seen := map[string]string{}
+	looks := func(what string) {
+		t.Helper()
+		at, wrong := appears(s.peer, w, func(w *Window) func(*glyph.Raster) {
+			cols, rows := w.Size()
+			cells := newPlayer(Config{Cols: cols, Rows: rows}).cells
+			w.Flush(cells, cols, rows)
+			return func(ref *glyph.Raster) { ref.Flush(cells, cols, rows) }
+		}, 3*time.Second)
+		if wrong == "" {
+			wrong = crowns(s, w, at)
+		}
+		if wrong != "" {
+			t.Fatalf("%s: %s", what, wrong)
+		}
+		var pix string
+		inside(w, func() { pix = string(w.way.bar.strip.picture.pix) })
+		for other, was := range seen {
+			if was == pix {
+				t.Errorf("%s: the bar is as with %s", what, other)
+			}
+		}
+		seen[what] = pix
+	}
+	looks("the title it opened with")
+	w.SetTitle("another")
+	until(t, "the bar's title", func() (is bool) {
+		inside(w, func() { is = w.way.bar.drawn.title == "another" })
+		return is
+	})
+	looks("another title")
+	w.SetBackdrop(color.RGB{R: 240, G: 230, B: 200})
+	looks("a light backdrop")
+	s.do("resize set 200 200")
+	until(t, "the size", func() (is bool) {
+		inside(w, func() { is = w.way.width <= 200 })
+		return is
+	})
+	looks("a narrow window")
+	w.Close()
+
+	w = opens(t, Config{Cols: 40, Rows: 5})
+	inside(w, func() {
+		if w.way.bar != nil || w.way.crown != 0 {
+			t.Error("a window drew a bar where the compositor does")
+		}
+	})
+}
+
+// TestATitleIsCutToItsRoomByWholeCharacters: a title is in the bar as far as it goes, the rest an
+// ellipsis, in no more cells than there are, and none half of a wide character
+func TestATitleIsCutToItsRoomByWholeCharacters(t *testing.T) {
+	rng := rand.New(rand.NewPCG(1, 2))
+	letters := []rune("ab é漢字한…\t\x1b\u0301🙂")
+	for range 20000 {
+		title := make([]rune, rng.IntN(20))
+		for i := range title {
+			title[i] = letters[rng.IntN(len(letters))]
+		}
+		room := rng.IntN(24) - 2
+		cells := titleCells(string(title), room, color.RGB{R: 1}, color.RGB{})
+		all := titleCells(string(title), math.MaxInt32, color.RGB{R: 1}, color.RGB{})
+		if len(cells) > max(room, 0) || len(all) <= room && len(cells) != len(all) {
+			t.Fatalf("%q in %d cells has %d of its %d", string(title), room, len(cells), len(all))
+		}
+		for i, c := range cells {
+			switch {
+			case len(cells) < len(all) && i == len(cells)-1:
+				if c.Rune != '…' {
+					t.Fatalf("%q cut to %d cells ends in %q", string(title), room, c.Rune)
+				}
+			case c != all[i], c.Attrs&terminal.AttrWide != 0 && cells[i+1].Attrs&terminal.AttrSpacer == 0:
+				t.Fatalf("%q in %d cells is wrong at %d", string(title), room, i)
+			}
+		}
+	}
+}
+
+// requests records what a window asks its compositor to do with it, by the number of the request
+type requests struct {
+	sync.Mutex
+	of   uintptr
+	kept bool // and the compositor is not asked
+	all  [][4]uint32
+}
+
+func (a *requests) take() (all [][4]uint32) {
+	a.Lock()
+	defer a.Unlock()
+	all, a.all = a.all, nil
+	return all
+}
+
+// TestABarDoesWhatATitleBarDoes: a drag of it moves the window, two presses maximize it, the right
+// button has its menu where it was pressed, each button does its own where it is let go over it,
+// and a drag of an edge, over which the pointer says so, sizes the window by that edge
+func TestABarDoesWhatATitleBarDoes(t *testing.T) {
+	s := swaying(t, "output HEADLESS-1 scale 1.25\n")
+	s.typist(t, "us", "")
+	a, marshal := &requests{}, wlMarshal
+	wlMarshal = func(proxy uintptr, op uint32, iface uintptr, version, flags uint32, args *wlArgs) uintptr {
+		a.Lock()
+		of, kept := a.of == proxy, a.kept
+		if of {
+			said := [4]uint32{op}
+			switch op {
+			case 4:
+				said[1], said[2] = args.uint(2), args.uint(3)
+			case 6:
+				said[1] = args.uint(2)
+			}
+			a.all = append(a.all, said)
+		}
+		a.Unlock()
+		if of && kept {
+			return 0
+		}
+		return marshal(proxy, op, iface, version, flags, args)
+	}
+	t.Cleanup(func() { wlMarshal = marshal })
+	w := barred(t, Config{Cols: 40, Rows: 8})
+	s.do("floating enable, resize set 480 230, move position 100 80")
+	var width, height, crown int
+	until(t, "the size", func() bool {
+		inside(w, func() { width, height, crown = w.way.width, w.way.height, w.way.crown })
+		return width == 480
+	})
+	s.answered()
+	w.SetPointerMode(true, true)
+	quiet(w)
+	inside(w, func() { a.Lock(); a.of = w.way.toplevel; a.Unlock() })
+
+	mouse := s.make(s.bind("zwlr_virtual_pointer_manager_v1", 1), 0, "zwlr_virtual_pointer_v1", s.seat, 0)
+	do := func(request uint32, args ...any) {
+		s.time += 20
+		s.send(mouse, request, append([]any{s.time}, args...)...)
+		s.send(mouse, 4)
+		s.answered()
+		inside(w, func() { w.way.answered() }) // what sway sent is there
+		inside(w, func() {})                   // and what it is answered with
+	}
+	at := func() (x, y int) { r := s.views()[0].Rect; return r.X, r.Y }
+	to := func(x, y int) { left, top := at(); do(1, left+x, top+y, 1024, 640) }
+	const left, right = 0x110, 0x111
+	press, release := func(b int) { do(2, b, 1) }, func(b int) { do(2, b, 0) }
+	asked := func(what string, want ...[4]uint32) {
+		t.Helper()
+		if got := a.take(); !slices.Equal(got, want) {
+			t.Errorf("%s: the compositor was asked %v, want %v", what, got, want)
+		}
+	}
+	middle := crown / 2
+	x0, y0 := at()
+	to(100, middle)
+	press(left)
+	do(1, x0+100+60, y0+middle+40, 1024, 640)
+	release(left)
+	asked("a drag of the title", [4]uint32{5})
+	if x, y := at(); x != x0+60 || y != y0+40 {
+		t.Errorf("a drag of 60, 40 moved the window from %d, %d to %d, %d", x0, y0, x, y)
+	}
+	s.time += doublePress
+	to(100, middle)
+	for range 2 {
+		press(left)
+		release(left)
+	}
+	asked("two presses of it", [4]uint32{5}, [4]uint32{9})
+	s.time += doublePress
+	for range 2 {
+		press(left)
+		release(left)
+		s.time += doublePress
+	}
+	asked("two apart", [4]uint32{5}, [4]uint32{5})
+	press(right)
+	release(right)
+	asked("the right button", [4]uint32{4, 100, uint32(middle - crown)})
+	button := func(i int) int { return width - i*crown - crown/2 }
+	for i, want := range map[int]uint32{1: 9, 2: 13} {
+		to(button(i), middle)
+		press(left)
+		asked("a button down")
+		release(left)
+		asked("a button up", [4]uint32{want})
+		press(left)
+		to(100, middle)
+		release(left)
+		asked("let go elsewhere")
+	}
+	to(button(0), middle)
+	inside(w, func() {
+		if w.way.bar.hover != closes || w.way.bar.drawn.hover != closes {
+			t.Error("the cross does not show that the pointer is over it")
+		}
+	})
+	press(left)
+	to(button(0), crown+30)
+	release(left)
+	for len(w.events) > 0 {
+		if ev := <-w.events; ev.Type == terminal.EventClosed {
+			t.Error("the cross let go below it closed the window")
+		}
+	}
+	to(button(0), middle)
+	press(left)
+	release(left)
+	next(t, w, terminal.EventClosed)
+
+	// sway has the pointer over no more than the window itself, so the edges' events are made up
+	inside(w, func() { a.Lock(); a.kept = true; a.Unlock() })
+	a.take()
+	fixed := func(v int) uint64 { return uint64(uint32(int32(v * 256))) }
+	for _, c := range []struct{ x, y, edge, shape int }{
+		{-5, -5, 5, 21}, {width / 2, -5, 1, 19}, {width + 4, -5, 9, 20}, {-5, height / 2, 4, 25}, {width + 4, height / 2, 8, 18},
+		{-5, height + crown + 4, 6, 24}, {width / 2, height + crown + 4, 2, 22}, {width + 4, height + crown + 4, 10, 23},
+		{-5, 10, 5, 21}, {10, -5, 5, 21}, {width - 10, height + crown + 4, 10, 23},
+	} {
+		inside(w, func() {
+			y := w.way
+			y.steer(0, &wlArgs{7, uint64(y.bar.shade.surface), fixed(c.x + shadeWide), fixed(c.y + shadeWide)})
+			y.steer(3, &wlArgs{8, 1000, left, 1})
+			y.steer(3, &wlArgs{9, 1010, left, 0})
+			if got := int(y.bar.shape.number); got != c.shape {
+				t.Errorf("at %d, %d the pointer is shape %d, want %d", c.x, c.y, got, c.shape)
+			}
+			y.steer(1, &wlArgs{10, uint64(y.bar.shade.surface)})
+		})
+		asked(fmt.Sprintf("an edge pressed at %d, %d", c.x, c.y), [4]uint32{6, uint32(c.edge)})
+	}
+
+	// A compositor that can do none of it is asked for none
+	inside(w, func() {
+		y := w.way
+		y.ask.can = capable{}
+		for _, at := range []int{1, 2} {
+			y.steer(0, &wlArgs{11, uint64(y.bar.strip.surface), fixed(button(at)), fixed(middle)})
+			y.steer(3, &wlArgs{12, uint64(5000 * at), right, 1})
+			y.steer(3, &wlArgs{12, uint64(5000 * at), right, 0})
+			for i := range 4 {
+				y.steer(3, &wlArgs{12, uint64(5000*at + 10*i), left, uint64(i+1) % 2})
+			}
+			y.steer(1, &wlArgs{13, uint64(y.bar.strip.surface)})
+		}
+	})
+	for _, got := range a.take() {
+		if got[0] != 5 {
+			t.Errorf("a compositor that can neither maximize, minimize nor show a menu was asked %v", got)
+		}
+	}
+}
+
 // TestWhatACompositorLacksAWindowDoesWithout: where the scale comes in whole numbers alone the
 // cells are drawn at the next of those, pixel for pixel where it is the screen's; the pointer
 // is the theme's where there are no shapes; a selection there is not takes no copy and refuses
@@ -1492,7 +1821,7 @@ func TestWhatACompositorLacksAWindowDoesWithout(t *testing.T) {
 	s := swaying(t, "")
 	s.typist(t, "us", "")
 	opened := func(what ...string) (*Window, error) {
-		return hostKind{loadWayland, func(w *Window) host { return lacking{newWayland(w, false), what} }}.open(
+		return hostKind{loadWayland, func(w *Window) host { return lacking{newWayland(w), what} }}.open(
 			Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 5})
 	}
 	if w, err := opened("wl_subcompositor"); err == nil {

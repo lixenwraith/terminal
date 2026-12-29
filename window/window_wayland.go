@@ -3,9 +3,9 @@
 package window
 
 import (
-	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -20,14 +20,18 @@ import (
 type wayland struct {
 	*Window
 	compositor
-	bare bool // it opens though the compositor draws no title bar
 
 	surfaces, subsurfaces, shm, shells, views uintptr // what makes the rest
-	surface, view, shell, toplevel            uintptr // the window's own
+	patch                                             // the window's own surface, its backdrop
+	shell, toplevel                           uintptr // which makes a window of it
 	cells, cellsView, over                    uintptr // the cells' surface, and what places it over the window's
 	bell                                      uintptr // 0 where the compositor has none
+	drawsBars                                 bool    // the compositor may draw the title bar
+	bar                                       *bar    // the window's own, nil until it has had one
+	crown                                     int     // how high that is over the cells, 0 for none now
+	title                                     string
 
-	width, height int              // the window
+	width, height int              // the window's, less a bar of its own
 	want          [2]int           // the grid it opens for
 	loose         [2]int           // its size where the compositor leaves that to it
 	ours          bool             // which it does
@@ -36,16 +40,15 @@ type wayland struct {
 	exact         int              // which the compositor named in 120ths, 0 for not
 	onto          map[uintptr]bool // the screens it is on
 
-	ask     asked // what the compositor asked for last
-	asked   bool  // which the window has not done yet
-	due     bool  // the window's surface has something to commit
-	moved   bool  // and the cells' another size or place
-	shown   bool  // which has shown a frame
-	settled bool  // Open reported the grid: another is posted
-	going   bool  // the window was not told to stop while posting
-	frames  int   // the frames handed to the compositor
-	backing *buffer
-	painted color.RGB // its color
+	ask     asked  // what the compositor asked for last
+	asked   bool   // which the window has not done yet
+	answer  uint32 // what it has, and has not told the compositor of, 0 for all told
+	due     bool   // the window's surface has something to commit
+	moved   bool   // and the cells' another size or place
+	shown   bool   // which has shown a frame
+	settled bool   // Open reported the grid: another is posted
+	going   bool   // the window was not told to stop while posting
+	frames  int    // the frames handed to the compositor
 
 	seat
 }
@@ -54,18 +57,19 @@ type wayland struct {
 type asked struct {
 	serial        uint32
 	width, height int    // 0 for as the window will
-	full, held    bool   // in full screen, and in any state whose size is the compositor's own
+	full, grown   bool   // in full screen, and maximized
+	held          bool   // in any state whose size is the compositor's own
+	active        bool   // the window in use
 	most          [2]int // as large as the compositor would have it, 0 for whatever
 	bare          bool   // the title bar is left to the window
+	can           capable
 }
 
-func newWayland(w *Window, bare bool) *wayland {
-	y := &wayland{Window: w, bare: bare, per: w.density, scale: ratio{1, 1}, ours: true, going: true, onto: map[uintptr]bool{}}
+func newWayland(w *Window) *wayland {
+	y := &wayland{Window: w, ask: asked{can: capable{true, true, true}}, per: w.density, scale: ratio{1, 1}, ours: true, going: true, onto: map[uintptr]bool{}}
 	w.way, w.detectable, w.calls = y, true, make(chan func())
 	return y
 }
-
-var errBare = errors.New("window: the Wayland compositor draws no title bar")
 
 // open connects, shows the window as its backdrop and starts what draws the cells
 func (y *wayland) open(cfg Config) error {
@@ -92,15 +96,11 @@ func (y *wayland) create(cfg Config) error {
 		name        string
 		least, most uint32
 	}{{&y.surfaces, "wl_compositor", 4, 4}, {&y.subsurfaces, "wl_subcompositor", 1, 1}, {&y.shm, "wl_shm", 1, 1},
-		{&y.shells, "xdg_wm_base", 1, 4}, {&y.views, "wp_viewporter", 1, 1}} {
+		{&y.shells, "xdg_wm_base", 1, 5}, {&y.views, "wp_viewporter", 1, 1}} {
 		if y.globals[need.name][1] < need.least {
 			return fmt.Errorf("window: the Wayland compositor has no %s of version %d", need.name, need.least)
 		}
 		*need.to = y.bind(need.name, need.most)
-	}
-	bars := y.bind("zxdg_decoration_manager_v1", 1)
-	if bars == 0 && !y.bare {
-		return errBare
 	}
 	if cfg.NoRefreshWait {
 		y.gap = frameGap
@@ -138,11 +138,12 @@ func (y *wayland) create(cfg Config) error {
 	y.hear(y.shell, func(_ uint32, a *wlArgs) { y.ask.serial, y.asked = a.uint(0), true })
 	y.toplevel = y.make(y.shell, 1, "xdg_toplevel", 0)
 	y.hear(y.toplevel, y.told)
-	if bars != 0 {
+	if bars := y.bind("zxdg_decoration_manager_v1", 1); bars != 0 {
 		const byCompositor = 2
-		bar := y.make(bars, 1, "zxdg_toplevel_decoration_v1", 0, y.toplevel)
-		y.hear(bar, func(_ uint32, a *wlArgs) { y.ask.bare = a.uint(0) != byCompositor })
-		y.send(bar, 1, byCompositor)
+		drawn := y.make(bars, 1, "zxdg_toplevel_decoration_v1", 0, y.toplevel)
+		y.hear(drawn, func(_ uint32, a *wlArgs) { y.ask.bare = a.uint(0) != byCompositor })
+		y.send(drawn, 1, byCompositor)
+		y.drawsBars = true
 	}
 	y.setTitle(cfg.Title)
 	y.send(y.toplevel, 3, wireText(classOf(cfg.Class)))
@@ -158,9 +159,6 @@ func (y *wayland) create(cfg Config) error {
 	if !y.until(wlWait, func() bool { return y.asked }) {
 		return errCompositor
 	}
-	if y.ask.bare && !y.bare {
-		return errBare
-	}
 	y.follow()
 	y.flush()
 	return nil
@@ -169,18 +167,22 @@ func (y *wayland) create(cfg Config) error {
 // told takes what the compositor asks the window to be, for its surface's configure to end,
 // or its close
 func (y *wayland) told(event uint32, a *wlArgs) {
-	const maximized, fullscreen, tiledLeft, tiledBottom = 1, 2, 5, 8
+	const maximized, fullscreen, activated, tiledLeft, tiledBottom = 1, 2, 4, 5, 8
+	const menu, maximize, minimize = 1, 2, 4
 	switch event {
 	case 0:
-		y.ask.width, y.ask.height, y.ask.full, y.ask.held = a.int(0), a.int(1), false, false
-		for _, state := range a.words(2) {
-			y.ask.full = y.ask.full || state == fullscreen
-			y.ask.held = y.ask.held || state == fullscreen || state == maximized || state >= tiledLeft && state <= tiledBottom
-		}
+		states := a.words(2)
+		y.ask.width, y.ask.height = a.int(0), a.int(1)
+		y.ask.full, y.ask.grown = slices.Contains(states, fullscreen), slices.Contains(states, maximized)
+		y.ask.active = slices.Contains(states, activated)
+		y.ask.held = y.ask.full || y.ask.grown || slices.ContainsFunc(states, func(s uint32) bool { return s >= tiledLeft && s <= tiledBottom })
 	case 1:
 		y.going = y.post(terminal.Event{Type: terminal.EventClosed}) && y.going
 	case 2:
 		y.ask.most = [2]int{a.int(0), a.int(1)}
+	case 3:
+		can := a.words(0)
+		y.ask.can = capable{slices.Contains(can, menu), slices.Contains(can, maximize), slices.Contains(can, minimize)}
 	}
 }
 
@@ -190,7 +192,7 @@ func (y *wayland) told(event uint32, a *wlArgs) {
 func (y *wayland) follow() bool {
 	scale := y.scaled()
 	if !y.asked && scale == y.scale && y.width > 0 {
-		return true
+		return y.dress()
 	}
 	recelled := false
 	if scale != y.scale {
@@ -200,24 +202,37 @@ func (y *wayland) follow() bool {
 		y.mu.Unlock()
 		recelled = y.setCell(y.Cell())
 	}
+	// Less a bar of the window's own, which goes over what follows
+	was, crown := y.crown, y.crowned()
+	less := func(n int) int {
+		if n <= 0 {
+			return n
+		}
+		return max(n-crown, 1)
+	}
+	askW, askH := y.ask.width, less(y.ask.height)
+	if y.crown = crown; crown != was {
+		y.bound()
+	}
 	if y.asked {
 		y.filled.Store(y.ask.full)
-		y.ours = !y.ask.held && (y.ask.width == 0 || y.ask.height == 0 || y.ours && y.ask.width == y.width && y.ask.height == y.height)
-		y.due = true
+		y.ours = !y.ask.held && (askW == 0 || askH == 0 || y.ours && askW == y.width && askH == y.height)
+		y.due, y.answer = true, y.ask.serial
 	}
 	width, height := y.width, y.height
 	switch {
 	case y.ours && !y.settled:
-		width, height = y.spans(y.want[0], y.cw, y.ask.most[0]), y.spans(y.want[1], y.ch, y.ask.most[1])
-	case !y.asked:
+		width, height = y.spans(y.want[0], y.cw, y.ask.most[0]), y.spans(y.want[1], y.ch, less(y.ask.most[1]))
+	case !y.asked: // of another scale, the window as large as it was
+		height = max(height+was-crown, 1)
 	case y.ours:
-		if y.ask.width == 0 || y.ask.height == 0 {
+		if askW == 0 || askH == 0 {
 			width, height = y.loose[0], y.loose[1]
 		}
 	case y.ask.held || wlVersion(y.shells) < 2: // which tells no window that it is tiled
-		width, height = y.ask.width, y.ask.height
-	case y.ask.width != y.width || y.ask.height != y.height: // an edge dragged, which stops at whole cells
-		width, height = y.spans(math.MaxInt32, y.cw, y.ask.width), y.spans(math.MaxInt32, y.ch, y.ask.height)
+		width, height = askW, askH
+	case askW != y.width || askH != y.height: // an edge dragged, which stops at whole cells
+		width, height = y.spans(math.MaxInt32, y.cw, askW), y.spans(math.MaxInt32, y.ch, askH)
 	}
 	if y.asked = false; !y.ask.held {
 		y.loose = [2]int{width, height}
@@ -311,43 +326,48 @@ func (y *wayland) dress() bool {
 	if !y.due {
 		return true
 	}
-	if y.due = false; y.ask.serial != 0 {
-		y.send(y.shell, 4, y.ask.serial)
-		y.ask.serial = 0
+	if y.due = false; y.answer != 0 {
+		y.send(y.shell, 4, y.answer)
+		y.answer = 0
 	}
-	if y.backing == nil || y.painted != y.back || y.canvas() != [2]int{y.backing.width, y.backing.height} {
-		y.paint()
+	if y.bar != nil {
+		y.dressBar()
 	}
+	y.fill(&y.patch, y.back, y.width, y.height)
 	y.send(y.view, 2, y.width, y.height)
 	y.send(y.surface, 6)
 	return true
 }
 
-// paint gives the window's surface a pixel of the backdrop, or on the CPU's compositor, which
-// fades a pixel it stretches to nothing at the window's edge, as many as the window has
-func (y *wayland) paint() {
-	size := y.canvas()
-	b, err := y.buffer(y.shm, size[0], size[1])
+// fill gives a patch a pixel of a color to be stretched, or on the CPU's compositor, which fades
+// a pixel it stretches to nothing at its edge, as many as its size takes
+func (y *wayland) fill(p *patch, c color.RGB, width, height int) {
+	size := [2]int{1, 1}
+	if _, gpu := y.globals["zwp_linux_dmabuf_v1"]; !gpu { // which takes no GPU's memory
+		size = [2]int{y.scale.of(width), y.scale.of(height)}
+	}
+	if p.picture != nil && p.color == c && size == [2]int{p.picture.width, p.picture.height} {
+		return
+	}
+	b, err := y.buffer(y.shm, size[0], size[1], xrgb8888)
 	if err != nil {
-		return // as the window was
+		return // as it was
 	}
 	for i := 0; i < len(b.pix); i += 4 {
-		b.pix[i], b.pix[i+1], b.pix[i+2] = y.back.B, y.back.G, y.back.R
+		b.pix[i], b.pix[i+1], b.pix[i+2] = c.B, c.G, c.R
 	}
-	if old := y.backing; old != nil {
-		y.finish(old)
-	}
-	y.backing, y.painted, b.held = b, y.back, true
-	y.send(y.surface, 1, b.proxy, 0, 0)
-	y.send(y.surface, 9, 0, 0, b.width, b.height)
+	p.color = c
+	y.attach(p, b)
 }
 
-// canvas is the backdrop's picture in pixels. A compositor that takes no GPU's memory has none.
-func (y *wayland) canvas() [2]int {
-	if _, gpu := y.globals["zwp_linux_dmabuf_v1"]; gpu {
-		return [2]int{1, 1}
+// attach gives a patch another picture, from its next commit on
+func (y *wayland) attach(p *patch, b *buffer) {
+	if p.picture != nil {
+		y.finish(p.picture)
 	}
-	return [2]int{y.scale.of(y.width), y.scale.of(y.height)}
+	p.picture, b.held = b, true
+	y.send(p.surface, 1, b.proxy, 0, 0)
+	y.send(p.surface, 9, 0, 0, b.width, b.height)
 }
 
 // commit has do hand the compositor a frame drawn on the cells' surface, together with what
@@ -409,12 +429,15 @@ func (y *wayland) draw() {
 	}
 }
 
-// recell hands the presenter the cell a zoom or the scale left, and the compositor the least
-// size of a window of them
+// recell hands the presenter the cell a zoom or the scale left, and the compositor what the
+// least window is of it
 func (y *wayland) recell() {
 	y.presenter.cell(y.Window)
-	y.send(y.toplevel, 8, y.spans(1, y.cw, 0), y.spans(1, y.ch, 0))
+	y.bound()
 }
+
+// bound tells the compositor the least size of the window: a cell, under the bar it has
+func (y *wayland) bound() { y.send(y.toplevel, 8, y.spans(1, y.cw, 0), y.spans(1, y.ch, 0)+y.crown) }
 
 // settle takes the size and the scale the window has once it is on screen. A compositor sizes
 // a tile as the window is mapped, by the time it answered twice, and may name the scale only
@@ -461,8 +484,14 @@ func (y *wayland) release() {
 		y.win = 0
 	}
 	y.unseat()
-	if y.backing != nil {
-		y.free(y.backing)
+	all := []*patch{&y.patch}
+	if y.bar != nil {
+		all = append(all, &y.bar.strip, &y.bar.ground, &y.bar.shade)
+	}
+	for _, p := range all {
+		if p.picture != nil {
+			y.free(p.picture)
+		}
 	}
 	y.flush()
 	y.close()
@@ -498,7 +527,10 @@ func wireText(s string) string {
 	return s
 }
 
-func (y *wayland) setTitle(title string) { y.send(y.toplevel, 2, wireText(title)) }
+func (y *wayland) setTitle(title string) {
+	y.title, y.due = title, y.due || y.crown > 0
+	y.send(y.toplevel, 2, wireText(title))
+}
 
 // askFullscreen asks the compositor for full screen, on whatever screen it will, or back
 func (y *wayland) askFullscreen(on bool) {
