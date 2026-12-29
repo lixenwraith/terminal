@@ -1618,6 +1618,58 @@ func TestABarShowsWhatTheWindowIs(t *testing.T) {
 	})
 }
 
+// TestNoSizeACompositorAsksForLeavesAWindowNone: whatever a compositor asks in whatever order, a
+// size of 0 left to the window among it, the window has one, which no compositor refuses; and one
+// that opened in full screen is given back the grid it was to open with
+func TestNoSizeACompositorAsksForLeavesAWindowNone(t *testing.T) {
+	for _, bar := range []bool{false, true} {
+		t.Run(fmt.Sprintf("a bar of its own %v", bar), func(t *testing.T) {
+			s := swaying(t, "output HEADLESS-1 scale 1.25\n")
+			open := opens
+			if bar {
+				open = barred
+			}
+			rng := rand.New(rand.NewPCG(3, 4))
+			for round := range 4 {
+				w := open(t, Config{Cols: 40, Rows: 8, Fullscreen: true})
+				asks := func(ask asked) (alive bool) {
+					inside(w, func() {
+						y := w.way
+						ask.can, ask.active = y.ask.can, rng.IntN(2) == 0
+						y.ask, y.asked = ask, true // its serial 0, for no answer to sway, which asked nothing
+						y.going = y.follow() && y.going
+						alive = y.answered() && y.width > 0 && y.height > 0 && y.winW > 0 && y.winH > 0
+						y.asked = false // of what sway makes of it
+					})
+					return alive
+				}
+				s.answered()
+				quiet(w)
+				inside(w, func() { w.way.loose = [2]int{} }) // as where the first word was that it is maximized, GNOME's
+				if !asks(asked{}) {
+					t.Fatal("given back its size, the window is gone or has none")
+				}
+				if cols, rows := w.Size(); cols != 40 || rows != 8 {
+					t.Errorf("given back its size, the window has %dx%d cells, want the 40x8 it was to open with", cols, rows)
+				}
+				for range 60 {
+					side := func() int { return max(rng.IntN(900)-300, 0) / (1 + 20*rng.IntN(2)) }
+					ask := asked{width: side(), height: side(), full: rng.IntN(4) == 0, grown: rng.IntN(4) == 0}
+					ask.held = ask.full || ask.grown || rng.IntN(3) == 0
+					if rng.IntN(3) == 0 {
+						ask.most = [2]int{side(), side()}
+					}
+					if !asks(ask) {
+						t.Fatalf("round %d: asked for %+v, the window is gone or has no size", round, ask)
+					}
+					quiet(w)
+				}
+				w.Close()
+			}
+		})
+	}
+}
+
 // TestATitleIsCutToItsRoomByWholeCharacters: a title is in the bar as far as it goes, the rest an
 // ellipsis, in no more cells than there are, and none half of a wide character
 func TestATitleIsCutToItsRoomByWholeCharacters(t *testing.T) {

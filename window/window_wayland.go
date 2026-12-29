@@ -3,6 +3,7 @@
 package window
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"slices"
@@ -33,7 +34,7 @@ type wayland struct {
 
 	width, height int              // the window's, less a bar of its own
 	want          [2]int           // the grid it opens for
-	loose         [2]int           // its size where the compositor leaves that to it
+	loose         [2]int           // its size where the compositor leaves that to it, 0 for none so far
 	ours          bool             // which it does
 	per           float64          // Config.Scale
 	scale         ratio            // the screen's
@@ -172,7 +173,7 @@ func (y *wayland) told(event uint32, a *wlArgs) {
 	switch event {
 	case 0:
 		states := a.words(2)
-		y.ask.width, y.ask.height = a.int(0), a.int(1)
+		y.ask.width, y.ask.height = max(a.int(0), 0), max(a.int(1), 0)
 		y.ask.full, y.ask.grown = slices.Contains(states, fullscreen), slices.Contains(states, maximized)
 		y.ask.active = slices.Contains(states, activated)
 		y.ask.held = y.ask.full || y.ask.grown || slices.ContainsFunc(states, func(s uint32) bool { return s >= tiledLeft && s <= tiledBottom })
@@ -220,17 +221,21 @@ func (y *wayland) follow() bool {
 		y.due, y.answer = true, y.ask.serial
 	}
 	width, height := y.width, y.height
+	loose := y.loose
+	if loose[0] == 0 || !y.settled { // as one that opened maximized has none until it is given back its size
+		loose = [2]int{y.spans(y.want[0], y.cw, y.ask.most[0]), y.spans(y.want[1], y.ch, less(y.ask.most[1]))}
+	}
 	switch {
 	case y.ours && !y.settled:
-		width, height = y.spans(y.want[0], y.cw, y.ask.most[0]), y.spans(y.want[1], y.ch, less(y.ask.most[1]))
+		width, height = loose[0], loose[1]
 	case !y.asked: // of another scale, the window as large as it was
 		height = max(height+was-crown, 1)
 	case y.ours:
 		if askW == 0 || askH == 0 {
-			width, height = y.loose[0], y.loose[1]
+			width, height = loose[0], loose[1]
 		}
 	case y.ask.held || wlVersion(y.shells) < 2: // which tells no window that it is tiled
-		width, height = askW, askH
+		width, height = cmp.Or(askW, loose[0]), cmp.Or(askH, loose[1])
 	case askW != y.width || askH != y.height: // an edge dragged, which stops at whole cells
 		width, height = y.spans(math.MaxInt32, y.cw, askW), y.spans(math.MaxInt32, y.ch, askH)
 	}
