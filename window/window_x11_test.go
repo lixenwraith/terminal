@@ -1237,6 +1237,17 @@ func TestAsksWithoutEndLeaveNoWindowOnTheServer(t *testing.T) {
 		}
 		return int(n)
 	}
+	// settled waits until every ask has ended and the server has as many windows as it had
+	settled := func(had int) (windowsLeft, asksLeft int) {
+		for until := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+			w.mu.Lock()
+			asksLeft = len(w.wanted)
+			w.mu.Unlock()
+			if windowsLeft = windows() - had; asksLeft == 0 && windowsLeft <= 0 || time.Now().After(until) {
+				return windowsLeft, asksLeft
+			}
+		}
+	}
 	before, most := windows(), 0
 	read, refused, abandoned := 0, 0, 0
 	long := strings.Repeat("x", 3*ownerPiece)
@@ -1263,29 +1274,18 @@ func TestAsksWithoutEndLeaveNoWindowOnTheServer(t *testing.T) {
 			}
 			most = max(most, windows()-own)
 		}
-		for until := time.Now().Add(5 * time.Second); windows() > own && time.Now().Before(until); {
-			time.Sleep(5 * time.Millisecond)
-		}
-		if n := windows() - own; how != "goes" && n != 0 { // whose own window went too
-			t.Errorf("owner %q: %d windows of asks are left", how, n)
+		if n, asks := settled(own); how != "goes" && n != 0 || asks != 0 { // whose own window went too
+			t.Errorf("owner %q: %d windows of asks are left, and %d asks out", how, n, asks)
 		}
 		if o != nil {
 			o.end()
 		}
 	}
-	for until := time.Now().Add(5 * time.Second); windows() != before && time.Now().Before(until); {
-		time.Sleep(5 * time.Millisecond)
-	}
-	if n := windows(); n != before || most > asksMost || most == 0 {
-		t.Errorf("%d windows at last for %d before, %d of asks at most, want %d", n, before, most, asksMost)
+	if n, _ := settled(before); n != 0 || most > asksMost || most == 0 {
+		t.Errorf("%d windows more at last than before, and %d of asks at most, want none and %d", n, most, asksMost)
 	}
 	if read == 0 || refused == 0 || abandoned == 0 {
 		t.Errorf("%d asks read, %d refused, %d abandoned; want some of each", read, refused, abandoned)
-	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if len(w.wanted) != 0 {
-		t.Errorf("%d asks are out still", len(w.wanted))
 	}
 }
 
