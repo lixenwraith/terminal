@@ -2,9 +2,9 @@
 
 // Package window is a desktop window as a terminal.Host, drawn as glyph.Raster draws.
 // Under Linux and FreeBSD libwayland or Xlib opens it and a GPU draws the cells through EGL
-// and GLES 2 or desktop OpenGL, or the raster's rows a frame changed are copied where GL
-// draws on the CPU or not at all; on Windows GDI copies them. None needs cgo. Ctrl with =, -
-// or the wheel zooms in Config.Zoom; Ctrl with 0 undoes it.
+// and GLES 2 or desktop OpenGL, or where GL draws on the CPU or not at all the raster does, in
+// memory a compositor shares or for the X server to copy; on Windows GDI copies it. None needs
+// cgo. Ctrl with =, - or the wheel zooms in Config.Zoom; Ctrl with 0 undoes it.
 package window
 
 import (
@@ -460,11 +460,23 @@ func (w *Window) setCell(dp float64) bool {
 func (w *Window) cell() (int, int) { return w.cw, w.ch }
 
 // rasterize takes the newest frame posted and draws its changed cells in the raster,
-// and the cursor over them. The cells a frame has outside the window, as many as a
-// cell grown many times leaves the last one, are left out, the rest lying as before.
+// and the cursor over them
 func (w *Window) rasterize() {
+	width, height, cursor, sync := w.take(w.raster)
+	if sync {
+		w.raster.Sync()
+	}
+	w.raster.SetCursor(cursor)
+	w.raster.FlushExtras(w.cells, w.plane, width, height)
+}
+
+// take takes the newest frame posted into cells and plane, for what draws it, which is told the
+// clusters named. The cells a frame has outside the window, as many as a cell grown many times
+// leaves the last one, are left out, the rest lying as before.
+func (w *Window) take(drawer interface{ SetCluster(rune, string) }) (width, height int, cursor terminal.Cursor, sync bool) {
 	w.mu.Lock()
-	width, height, sync, cursor := w.frameW, w.frameH, w.sync, w.cursor
+	defer w.mu.Unlock()
+	width, height, sync, cursor = w.frameW, w.frameH, w.sync, w.cursor
 	x, y := outside(width, w.cw, w.winW), outside(height, w.ch, w.winH)
 	if w.cut = x+y > 0; !w.cut {
 		w.cells = append(w.cells[:0], w.frame...)
@@ -476,15 +488,10 @@ func (w *Window) rasterize() {
 		width, height, cursor.X, cursor.Y = width-2*x, height-2*y, cursor.X-x, cursor.Y-y
 	}
 	w.plane = part(w.plane, w.extras, x, y, width, height)
-	w.tellNames(w.raster)
+	w.tellNames(drawer)
 	w.takeEdge()
 	w.posted, w.sync = time.Time{}, false
-	w.mu.Unlock()
-	if sync {
-		w.raster.Sync()
-	}
-	w.raster.SetCursor(cursor)
-	w.raster.FlushExtras(w.cells, w.plane, width, height)
+	return width, height, cursor, sync
 }
 
 // outside is how many of n cells, size pixels each and centered in room pixels, lie

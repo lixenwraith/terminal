@@ -448,6 +448,70 @@ func TestACopyThatFollowsChangedIsThePicture(t *testing.T) {
 	}
 }
 
+// TestARasterDrawsInTheMemoryItIsGiven: over frames that change, move their rows and come in other
+// sizes, a raster given a part of a larger picture draws there what one of its own memory does and
+// touches no pixel around it; a frame there is no room for changes nothing
+func TestARasterDrawsInTheMemoryItIsGiven(t *testing.T) {
+	const cols, rows, left, top = 9, 24, 5, 3
+	a := family(t).Strike(12)
+	rng := rand.New(rand.NewPCG(5, 6))
+	stride := (cols*a.Width + 2*left) * 4
+	memory := bytes.Repeat([]byte{0xa5}, stride*(rows*a.Height+2*top))
+	r, own := NewRaster(a), NewRaster(a)
+	r.DrawIn(memory[top*stride+left*4:len(memory)-top*stride-left*4], stride)
+	cells, moves := make([]terminal.Cell, cols*rows), 0
+	for step := range 400 {
+		w, h := cols, rows
+		if step%50 >= 45 {
+			w, h = 1+rng.IntN(cols), 1+rng.IntN(rows)
+		}
+		if by := 1 + rng.IntN(3); step%2 == 0 {
+			copy(cells, cells[by*cols:])
+		} else {
+			copy(cells[by*cols:], cells)
+		}
+		for range 3 * cols {
+			cells[rng.IntN(len(cells))] = terminal.Cell{Rune: []rune(`x". z`)[rng.IntN(5)], Fg: color.RGB{R: uint8(rng.Uint32())}, Attrs: terminal.Attr(rng.Uint32()) & terminal.AttrStyle}
+			if step%3 > 0 {
+				break
+			}
+		}
+		cursor := terminal.Cursor{X: rng.IntN(w), Y: rng.IntN(h), Visible: rng.IntN(2) == 0, Shape: terminal.CursorShape(rng.IntN(9))}
+		for _, r := range []*Raster{r, own} {
+			r.SetCursor(cursor)
+			r.Flush(cells, w, h)
+		}
+		if moved, _ := r.Changed(); moved.By != 0 {
+			moves++
+		}
+		if step%50 == 49 { // of a grid wider than there is room for, and then taller
+			was := bytes.Clone(memory)
+			r.Flush(make([]terminal.Cell, (cols+3)*rows), cols+3, rows)
+			r.Flush(make([]terminal.Cell, cols*(rows+1)), cols, rows+1)
+			if !bytes.Equal(memory, was) {
+				t.Fatal("a frame with no room for it was drawn")
+			}
+		}
+		line := w * a.Width * 4
+		for y := range len(memory) / stride {
+			row, in := memory[y*stride:][:stride], y >= top && y < top+h*a.Height
+			if in && !bytes.Equal(row[left*4:][:line], own.Pix()[(y-top)*line:][:line]) {
+				t.Fatalf("step %d, %dx%d cells: the row of pixels %d is not the frame's", step, w, h, y-top)
+			}
+			around := append(bytes.Clone(row[:left*4]), row[len(row)-left*4:]...)
+			if y < top || y >= top+rows*a.Height {
+				around = row
+			}
+			if len(bytes.Trim(around, "\xa5")) > 0 {
+				t.Fatalf("step %d: pixels around the frame changed in row %d", step, y)
+			}
+		}
+	}
+	if moves < 100 {
+		t.Errorf("%d frames of 400 moved rows, too few to have tried it", moves)
+	}
+}
+
 // boxes is a font of 300 glyphs in a cell of 12 by 24, a box each: strokes, as a face's
 // glyphs are, and no two alike
 func boxes(t testing.TB) *Font {

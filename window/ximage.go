@@ -12,7 +12,8 @@ import (
 )
 
 // presenter shows a window's frames in it: a GPU draws their cells, GL draws the
-// raster's picture of each as a texture, or the X server or the window copies that picture
+// raster's picture of each as a texture, the X server copies that picture, or a compositor
+// reads it where rasters draw it (shared)
 type presenter interface {
 	// cell takes the window's cell, w.cw by w.ch pixels, and w.tex, which draws it
 	cell(w *Window)
@@ -25,9 +26,9 @@ type presenter interface {
 }
 
 // newPresenter draws cells with GL where a context starts on a renderer of a
-// GPU's, or the raster's picture where that GPU draws no cell, and else has the
-// picture copied, which outdraws a renderer on the CPU; GL's software renderer is
-// kept where an X server's visual takes no such copy
+// GPU's, or the raster's picture where that GPU draws no cell, and else what the host has
+// with no GPU, which outdraws a renderer on the CPU; GL's software renderer is kept where
+// an X server's visual takes no copy
 func newPresenter(w *Window) (presenter, error) {
 	h, noGL := w.host.(connected), loaded.noGL
 	var soft *gpu

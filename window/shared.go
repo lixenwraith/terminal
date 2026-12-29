@@ -2,89 +2,157 @@
 
 package window
 
-import "github.com/lixenwraith/terminal/glyph"
+import (
+	"math/bits"
+	"slices"
 
-// shared shows frames with no GPU on Wayland: the raster draws, and the rows a frame changed
-// are copied into a picture in memory the compositor reads. That holds one a while, so there
-// are two or three, each given the rows it has missed as its turn comes.
+	"github.com/lixenwraith/terminal"
+	"github.com/lixenwraith/terminal/glyph"
+)
+
+// shared shows frames with no GPU on Wayland: rasters draw them in memory the compositor reads,
+// so none is copied. It holds a picture for a while, so there are two or three, each with a
+// raster of its own that brings it from the frame it had to the newest.
 type shared struct {
-	way      *wayland
-	pictures []*buffer
-	pix      *byte  // the raster's pixels they are of
-	of       [4]int // the raster's and the surface's size
+	way    *wayland
+	leaves []*leaf
+	whole  bool // what the compositor is told of the next frame is all of it
+
+	// The frame handed on last, but for its cells and its plane, which are the window's, and as
+	// a new one is taken the one before that, for the rows they differ in
+	cols, rows int
+	cursor     terminal.Cursor
+	cells      []terminal.Cell
+	plane      [][]terminal.Extra
+	diff       []uint64
+	marks      []bool
 }
 
-// cell has the raster draw B, G, R, which every compositor takes
-func (s *shared) cell(w *Window) { w.raster.SetBGRA(true) }
+// leaf is a picture the size of the cells' surface, and what draws in it
+type leaf struct {
+	*buffer
+	raster *glyph.Raster
+	of     [2]int // the pixels of the frame it holds, in the middle; -1 where the backdrop around is to be filled
+}
 
-// show has the raster draw the newest frame posted, and hands on the rows that changed or
-// moved, or all where the raster, the size or the backdrop's margin is new
+// cell has each picture drawn anew, in the window's cell
+func (s *shared) cell(w *Window) {
+	for _, b := range s.leaves {
+		b.raster = s.drawer(w)
+		b.of[0] = -1
+	}
+	s.whole = true
+}
+
+// drawer is a raster of the window's cell in B, G, R, which every compositor takes
+func (s *shared) drawer(w *Window) *glyph.Raster {
+	r := w.tex.Raster()
+	r.SetBGRA(true)
+	return r
+}
+
+// SetCluster has every picture's raster draw n as runes, from the next frame on
+func (s *shared) SetCluster(n rune, runes string) {
+	s.way.tex.SetCluster(n, runes)
+	for _, b := range s.leaves {
+		b.raster.SetCluster(n, runes)
+	}
+	s.whole = true
+}
+
+// show draws the newest frame posted in a picture, and hands that on with the rows that differ
+// from the last one's, or nothing where none does
 func (s *shared) show(w *Window) {
-	w.rasterize()
-	r := w.raster
-	edged := w.recolored(r.Bounds())
-	moved, drawn := r.Changed()
-	if edged || s.other(w) {
-		s.draw(w)
-		return
+	s.cells, w.cells, s.plane, w.plane = w.cells, s.cells, w.plane, s.plane
+	cols, rows, cursor, sync := w.take(s)
+	edged := w.recolored(cols*w.cw, rows*w.ch)
+	for _, b := range s.leaves {
+		if edged {
+			b.of[0] = -1
+		}
+		if sync {
+			b.raster.Sync()
+		}
 	}
-	if moved.By != 0 {
-		drawn = append(drawn[:len(drawn):len(drawn)], moved.Rows)
-	}
-	if len(drawn) > 0 {
-		s.hand(w, drawn)
+	whole := s.whole || sync || edged || cols != s.cols || rows != s.rows
+	was := s.cursor
+	s.cols, s.rows, s.cursor = cols, rows, cursor
+	if whole {
+		s.hand(w, nil)
+	} else if runs := s.changed(w, was); len(runs) > 0 {
+		s.hand(w, runs)
 	}
 }
 
-// other reports a raster or a size that is not the pictures'
-func (s *shared) other(w *Window) bool {
-	pw, ph := w.raster.Bounds()
-	pix := w.raster.Pix()
-	return len(pix) == 0 || s.pix != &pix[0] || s.of != [4]int{pw, ph, w.winW, w.winH}
-}
+// draw hands on the frame last shown, in the window as it now is
+func (s *shared) draw(w *Window) { s.hand(w, nil) }
 
-// draw hands on the frame whole, with the backdrop around it
-func (s *shared) draw(w *Window) {
-	pw, ph := w.raster.Bounds()
-	if s.pix, s.of = nil, [4]int{pw, ph, w.winW, w.winH}; pw*ph > 0 {
-		s.pix = &w.raster.Pix()[0]
-	}
-	for _, b := range s.pictures {
-		b.blank = true
-	}
-	s.hand(w, nil)
-}
-
-// hand gives the compositor a picture it does not read, brought to the raster's frame. What
-// differs from the last frame is rows, nil for all of it.
-func (s *shared) hand(w *Window, rows []glyph.Rows) {
-	for _, b := range s.pictures {
-		for _, run := range rows {
-			for y := run.First; y < run.Last && y < len(b.stale); y++ {
-				b.stale[y] = true
+// changed are the rows the window's frame differs in from the one before, and those the cursor
+// left or came to
+func (s *shared) changed(w *Window, was terminal.Cursor) (runs []glyph.Rows) {
+	s.marks = append(s.marks[:0], make([]bool, s.rows)...)
+	s.diff = terminal.ChangedCells(s.diff, w.cells, s.cells)
+	for i, word := range s.diff {
+		for ; word != 0; word &= word - 1 {
+			if at := i<<6 | bits.TrailingZeros64(word); at < len(w.cells) {
+				s.marks[at/s.cols] = true
 			}
 		}
 	}
+	for y := range min(max(len(w.plane), len(s.plane)), s.rows) {
+		var now, then []terminal.Extra
+		if y < len(w.plane) {
+			now = w.plane[y]
+		}
+		if y < len(s.plane) {
+			then = s.plane[y]
+		}
+		s.marks[y] = s.marks[y] || !slices.Equal(now, then)
+	}
+	if was != s.cursor {
+		for _, y := range [2]int{was.Y, s.cursor.Y} {
+			if y >= 0 && y < s.rows {
+				s.marks[y] = true
+			}
+		}
+	}
+	for y, marked := range s.marks {
+		if k := len(runs) - 1; marked && k >= 0 && runs[k].Last == y {
+			runs[k].Last++
+		} else if marked {
+			runs = append(runs, glyph.Rows{First: y, Last: y + 1})
+		}
+	}
+	return runs
+}
+
+// hand gives the compositor a picture it does not read, brought to the window's frame, which
+// differs from the last one's in rows, nil for all of it
+func (s *shared) hand(w *Window, rows []glyph.Rows) {
 	b := s.idle(w)
-	if b == nil {
+	if b == nil { // no memory: the window stays as it was
+		s.whole = true
 		return
 	}
-	y, fy := s.way, (w.winH-s.of[1])/2
-	if b.blank {
-		b.blank, b.stale = false, make([]bool, s.of[1]/w.ch)
-		s.surround(w, b)
-		s.copy(w, b, glyph.Rows{Last: len(b.stale)})
-	}
-	for first := 0; first < len(b.stale); first++ {
-		last := first
-		for ; last < len(b.stale) && b.stale[last]; last++ {
-			b.stale[last] = false
-		}
-		if last > first {
-			s.copy(w, b, glyph.Rows{First: first, Last: last})
-			first = last
+	y, pw, ph := s.way, s.cols*w.cw, s.rows*w.ch
+	fx, fy := (w.winW-pw)/2, (w.winH-ph)/2
+	inside := fx >= 0 && fy >= 0
+	if b.of != [2]int{pw, ph} {
+		b.of = [2]int{pw, ph}
+		if s.surround(w, b); inside {
+			b.raster.DrawIn(b.pix[(fy*w.winW+fx)*4:], w.winW*4)
 		}
 	}
+	if w.raster = b.raster; !inside {
+		w.raster = s.drawer(w)
+	}
+	w.raster.SetCursor(s.cursor)
+	w.raster.FlushExtras(w.cells, w.plane, s.cols, s.rows)
+	if !inside { // cells the window cuts at its edges are drawn beside it
+		s.crop(w, b)
+		b.of[0] = -1
+	}
+	s.whole = false
 	w.took()
 	b.held = true
 	y.commit(func() bool {
@@ -101,50 +169,41 @@ func (s *shared) hand(w *Window, rows []glyph.Rows) {
 }
 
 // idle is a picture of the window's size the compositor does not read, made where there is none
-func (s *shared) idle(w *Window) (idle *buffer) {
-	kept := s.pictures[:0]
-	for _, b := range s.pictures {
-		switch {
-		case b.width != w.winW || b.height != w.winH:
-			s.way.finish(b)
+func (s *shared) idle(w *Window) (idle *leaf) {
+	kept := s.leaves[:0]
+	for _, b := range s.leaves {
+		if b.width != w.winW || b.height != w.winH {
+			s.way.finish(b.buffer)
 			continue
-		case !b.held && idle == nil:
+		}
+		if kept = append(kept, b); !b.held && idle == nil {
 			idle = b
 		}
-		kept = append(kept, b)
 	}
-	if s.pictures = kept; idle == nil {
+	if s.leaves = kept; idle == nil {
 		b, err := s.way.buffer(s.way.shm, w.winW, w.winH)
 		if err != nil {
-			return nil // the frame stays the last one
+			return nil
 		}
-		idle, s.pictures = b, append(s.pictures, b)
+		idle = &leaf{b, s.drawer(w), [2]int{-1}}
+		s.leaves = append(s.leaves, idle)
 	}
 	return idle
 }
 
-// copy brings rows of the frame's cells into a picture, the frame centered, what falls
-// outside of it left out
-func (s *shared) copy(w *Window, b *buffer, rows glyph.Rows) {
-	pw, pix := s.of[0], w.raster.Pix()
-	fx, fy := (w.winW-pw)/2, (w.winH-s.of[1])/2
+// crop copies what the window shows of a frame larger than it is, its middle
+func (s *shared) crop(w *Window, b *leaf) {
+	pw, ph := w.raster.Bounds()
+	pix, fx, fy := w.raster.Pix(), (w.winW-pw)/2, (w.winH-ph)/2
 	from, to := max(0, -fx), min(pw, w.winW-fx)
-	first, last := max(rows.First*w.ch, -fy), min(rows.Last*w.ch, w.winH-fy)
-	if from >= to || first >= last {
-		return
-	}
-	if pw == w.winW {
-		copy(b.pix[(fy+first)*pw*4:], pix[first*pw*4:last*pw*4])
-		return
-	}
-	for y := first; y < last; y++ {
+	for y := max(0, -fy); y < min(ph, w.winH-fy); y++ {
 		copy(b.pix[((fy+y)*w.winW+fx+from)*4:], pix[(y*pw+from)*4:(y*pw+to)*4])
 	}
 }
 
-// surround fills a picture with the backdrop where the frame leaves it uncovered
-func (s *shared) surround(w *Window, b *buffer) {
-	pw, ph := s.of[0], s.of[1]
+// surround fills a picture with the backdrop where its frame leaves it uncovered
+func (s *shared) surround(w *Window, b *leaf) {
+	pw, ph := b.of[0], b.of[1]
 	fx, fy := (w.winW-pw)/2, (w.winH-ph)/2
 	for _, m := range [4][4]int{{0, 0, w.winW, fy}, {0, fy + ph, w.winW, w.winH - fy - ph},
 		{0, fy, fx, ph}, {fx + pw, fy, w.winW - fx - pw, ph}} {
@@ -158,8 +217,8 @@ func (s *shared) surround(w *Window, b *buffer) {
 }
 
 func (s *shared) release() {
-	for _, b := range s.pictures {
-		s.way.free(b)
+	for _, b := range s.leaves {
+		s.way.free(b.buffer)
 	}
-	s.pictures = nil
+	s.leaves = nil
 }

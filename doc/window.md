@@ -16,7 +16,7 @@ program chooses neither, and no call or event of the window's is another on eith
   `TERMINAL_WINDOW=wayland`, or with no `DISPLAY`, it opens bare: no title, no buttons and no
   edge to drag, which leaves GNOME's own keys (Super and a drag, Alt+F4, Super+Up).
 - The libraries are opened at run time: `libwayland-client.so.0` from 1.20 on and
-  `libxkbcommon.so.0`, or the window is X11's; `libwayland-egl.so.1`, or frames are copied;
+  `libxkbcommon.so.0`, or the window is X11's; `libwayland-egl.so.1`, or no GPU draws;
   `libEGL.so.1` and a GL library, as on X11; and `libwayland-cursor.so.0` for a compositor that
   has no pointer shapes, as GNOME before 48, where without it the pointer stays as it was.
   Hyprland's own package brings them all, and FreeBSD's have the same names.
@@ -50,11 +50,11 @@ scale is stretched all the same where the two differ by a rounding.
 - The size of a cell is in whole pixels of the screen, at `Density`: `Config.Scale` times the
   scale. As a window comes to a screen of another its cell and its grid follow, its size stays.
 
-Run and read back from the screen, by a GPU's cells, by GL's picture and by the copy:
+Run and read back from the screen, by GL's cells, by GL's picture and by the memory shared:
 
 - sway 1.9 at 1, 1.1, 1.25, 1.333, 1.5, 1.6, 1.75 and 2, tiled, floating at odd places, in full
   screen, and in any order of those and of zooms: no pixel other than the raster's.
-- Hyprland 0.57.2 at 1, 1.2, 1.25, 1.333, 1.5 and 2, by the cells and by the copy, tiled with its
+- Hyprland 0.57.2 at 1, 1.2, 1.25, 1.333, 1.5 and 2, by GL's cells and by the memory, tiled with its
   gaps, round corners and borders: the same. That was in an emulated machine with no GPU.
 - GNOME 46 at 1.25 and 1.5, by a program of two such surfaces and no cells: the same.
 - Not run: KDE's KWin, and any compositor on a GPU, NVIDIA's driver among them.
@@ -88,7 +88,8 @@ Hyprland's `hyprland.lua`, `env = TERMINAL_WINDOW,x11` in the `hyprland.conf` of
 - A frame waits for the screen's refresh without the window's thread waiting: the compositor tells
   it that the last one was shown. Out of sight it is told so of none, holds one frame, which
   `Blocked` says, and does all else meanwhile.
-- `NoRefreshWait` tears nothing ([below](#the-screens-refresh)).
+- `NoRefreshWait` tears nothing, and is worth a refresh where a program draws as a key comes, and
+  nothing after a rest ([below](#a-key-on-its-way-to-the-screen)).
 - An input method (ibus, fcitx) is not read: dead keys and Compose sequences are, by the locale's
   table. Its user has the window on X11 by `TERMINAL_WINDOW=x11`.
 - `Config.Class` is the window's app id ([below](#whose-window-it-is)). A title longer than 1,024
@@ -123,9 +124,11 @@ Hyprland's `hyprland.lua`, `env = TERMINAL_WINDOW,x11` in the `hyprland.conf` of
   next frame: its thread, which alone draws, gives those named since to the masks of every
   size ahead of the frame.
 - Where the renderer is the CPU's (llvmpipe, softpipe, swrast), where EGL or no
-  GL library loads, or where no context starts, that picture is copied instead: by the X
-  server, or on Wayland by the window into memory the compositor reads, two pictures or
-  three of which it holds one, each given the rows it missed as its turn comes. An X display whose default visual is not 24- or 32-bit TrueColor, a byte
+  GL library loads, or where no context starts, the X server copies that picture
+  instead. On Wayland there is nothing to copy: a raster draws straight into memory the
+  compositor reads (`glyph.Raster.DrawIn`). It may hold one picture for a while, so there
+  are two or three, each with a raster that brings it from its own last frame to the newest,
+  and it is told of the rows that differ from the last one shown. An X display whose default visual is not 24- or 32-bit TrueColor, a byte
   a channel, keeps GL's software renderer and the picture as a texture.
 - llvmpipe's cost is its draw: it samples the texture for every pixel of the
   window on the CPU, then hands the server the result whole. The copy draws
@@ -187,6 +190,61 @@ flushed to shown, ms
 - With the field unset a frame costs what it did: `BenchmarkPresent` on Xvfb, in turn with v0.41.0
   and a second copy of it. The rows that change cells moved by -6.1 to +0.9 % at 1080p, nine
   rounds, the copy's by -6.0 to +1.3; at 4K, five, by -7.0 to +3.8 and -8.5 to +10.4.
+
+## A key on its way to the screen
+
+From a key's press to the compositor's next picture of its screen that has what the program drew
+for it, by `BenchmarkKey`: a Wayland window and an X window on one sway 1.9 of 60 Hz, 200 keys a
+row, on four cores of a VM with no GPU. The program rests between the keys, or flushes a frame each
+0.3 ms besides. Milliseconds, the median and what 90 % are within.
+
+```
+                              Wayland                X11 by Xwayland
+                              rest       busy        rest       busy
+with no GPU
+  waiting for the refresh     1.9  2.3   24    33    2.1  2.5   24    33
+  NoRefreshWait               1.9  2.2   13    20    2.0  2.4   24    33
+GL's cells, on the CPU
+  waiting for the refresh     10   11    29    36    12   13    47    55
+  NoRefreshWait               10   11    28    36    12   14    48    57
+```
+
+- After a rest a key's frame goes at once and the compositor draws it as it comes, with the setting
+  or without. A screen shows it at its next refresh, which is 0 to 16.7 ms more, for either window.
+- Behind another frame the setting is worth a refresh. A window that waits has handed on the frame
+  the next refresh shows, and the key's goes behind it, to the refresh after. With `NoRefreshWait`
+  the newest frame, 4 ms old at the most, takes the place of the one no refresh took yet.
+- So on Wayland, where every frame is shown at a refresh and none torn, that is what is left of the
+  setting: a refresh less for a key that comes while the program draws, as in a game or a log that
+  runs, for 250 frames drawn a second of which the screen shows its 60. An editor's key gains nothing.
+- X11's copy gains nothing in either: Xwayland itself keeps a window's frame back until the compositor
+  has shown the last, whatever the window does.
+- GL's frame took 9 ms here, on the CPU, which leaves no refresh to gain. A GPU's was not measured.
+
+A window from the call of `Open` to its first frame on that screen, `BenchmarkOpen`, 20 of each: 34 ms
+with no GPU and 78 by GL's cells on Wayland, 177 and 193 on X11, which waits 100 ms for its manager
+to leave the window's size alone. A Wayland compositor says when it has.
+
+A frame through each window on that compositor, filling its screen, until the compositor has it or
+the X server has copied it: `BenchmarkPresentOnWayland`, and `BenchmarkPresent` on its Xwayland, five
+rounds in turn, the medians, milliseconds.
+
+```
+                             Wayland                         X11 by Xwayland
+                             0%     14%    100%   scrolled   0%     14%    100%   scrolled
+with no GPU
+1920x1080 12x24              0.006  1.2    2.6    1.6        0.029  5.6    8.0    3.3
+3840x2160 12x24              0.032  4.7    10     6.8        0.13   29     31     15
+3840x2160 24x48              0.007  2.6    8.1    6.6        0.045  24     28     14
+GL's cells, on the CPU
+1920x1080 12x24              0.010  18     17     17         0.22   21     21     22
+```
+
+- With no GPU a raster draws in the compositor's memory and nothing is copied, where the X server
+  copies each row that changed. Copied so on Wayland too, a 4K frame that scrolled took 16 ms.
+- The X window's own frames cost what they did: `BenchmarkPresent` on Xvfb, v0.45.0, this one and a
+  second copy of v0.45.0 in turn nine times. Its rows that change cells moved by -3.0 to +8.1 % and
+  the copy's by -4.3 to +10.1, their means by +2.0 and +1.8.
 
 ## The cell and the window manager
 

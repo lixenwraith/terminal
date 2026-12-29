@@ -130,7 +130,7 @@ func (y *wayland) unseat() {
 // keyed takes a keyboard's events
 func (y *wayland) keyed(event uint32, a *wlArgs) {
 	switch event {
-	case 0: // the layout, which a pointer to the last of may still be waited for
+	case 0: // a layout; the one before may still be compiling
 		text := keymapText(a.uint(0), int(a.int(1)), int(a.uint(2)))
 		old := y.layout
 		y.layout = sync.OnceValue(func() *keymap {

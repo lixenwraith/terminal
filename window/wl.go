@@ -497,9 +497,7 @@ type buffer struct {
 	proxy         uintptr
 	pix           []byte
 	width, height int
-	held          bool   // the compositor reads it yet
-	stale         []bool // the rows of cells it has not taken from the raster
-	blank         bool   // it holds nothing yet
+	held          bool // the compositor reads it yet
 }
 
 // buffer makes a picture of width by height pixels, through the compositor's wl_shm
@@ -511,7 +509,7 @@ func (c *compositor) buffer(shm uintptr, width, height int) (*buffer, error) {
 	}
 	const xrgb8888 = 1
 	pool := c.make(shm, 0, "wl_shm_pool", 0, fd, size)
-	b := &buffer{proxy: c.make(pool, 0, "wl_buffer", 0, 0, width, height, width*4, xrgb8888), pix: pix, width: width, height: height, blank: true}
+	b := &buffer{proxy: c.make(pool, 0, "wl_buffer", 0, 0, width, height, width*4, xrgb8888), pix: pix, width: width, height: height}
 	c.destroy(pool, 1)
 	unix.Close(fd) // libwayland sends one of its own
 	c.hear(b.proxy, func(uint32, *wlArgs) { b.held = false })

@@ -423,7 +423,10 @@ func (y *wayland) pump() bool {
 // release closes the window and what draws in it. Of a compositor that went what GL holds is
 // left to it, as a driver may call on its connection.
 func (y *wayland) release() {
-	if y.lost = y.lost || y.gone; y.display == 0 || y.lost {
+	if y.lost = y.lost || y.gone; y.lost {
+		compositors.Delete(y.id)
+	}
+	if y.display == 0 || y.lost {
 		return
 	}
 	if y.presenter != nil {

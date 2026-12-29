@@ -33,7 +33,7 @@ Each host that draws was run without its real hardware:
   server of the other byte order, a visual with red in the low byte; `SetCell` and a
   server that goes away on a GPU, and `SetFullscreen` under a manager but openbox.
 - The window on Wayland: its tests under sway 1.9 with no screen, and pixel for pixel under
-  Hyprland 0.57.2 in an emulated machine, by software GL and by the copy. Not run: a GPU,
+  Hyprland 0.57.2 in an emulated machine, by software GL and by none. Not run: a GPU,
   NVIDIA's driver above all, KWin, FreeBSD, a real keyboard and touchpad, two screens of two scales.
 - The Android view: its tests, and a Go drawer over its texture. A pinch, each step
   of which is a size of its own, under a drawer's own thread, what it costs there, and the

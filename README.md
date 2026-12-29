@@ -185,8 +185,8 @@ built for other targets too opens the window in a file under that constraint.
   where GLES 2 is not installed, as in a Steam Linux Runtime, desktop OpenGL from
   `libOpenGL.so.0` or `libGL.so.1`. A GPU draws the cells. Where GL draws on the CPU
   (llvmpipe, softpipe, swrast) or loads not at all, as on a server with no GPU or over
-  `ssh -X`, the rows a frame changed are copied: by the X server, on a 24- or 32-bit
-  TrueColor display, or to the compositor in shared memory. A FreeBSD build adds
+  `ssh -X`, the X server copies the rows a frame changed, on a 24- or 32-bit TrueColor
+  display, or they are drawn in memory shared with the compositor. A FreeBSD build adds
   `-gcflags=github.com/ebitengine/purego/internal/fakecgo=-std`.
 - Windows 10 1703 and later, amd64 and arm64: a Win32 window on user32, gdi32
   and kernel32 alone, with no purego in the binary; `-ldflags=-H=windowsgui`
@@ -1090,8 +1090,8 @@ script, which draws them, rather than as a module a page calls into.
   or desktop OpenGL, pixel for pixel as `glyph.Raster` would, its textures
   taking the rows of cells a frame changed and the glyphs it brought, and a frame
   that changed none not drawn again; where GL draws on the CPU or not at all, the
-  raster draws the window's own cell and the rows a frame changed are copied, by the X
-  server, which moves the ones that scrolled, or into memory a Wayland compositor reads
+  raster draws the window's own cell and the X server copies the rows a frame changed and
+  moves the ones that scrolled, or it draws in memory a Wayland compositor reads
   ([doc/window.md](doc/window.md)); on
   Windows GDI does, in its own byte order. Each draws at the cell's own size, so a
   display at 125 or 150 % filters nothing on the way.

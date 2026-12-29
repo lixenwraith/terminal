@@ -11,6 +11,7 @@ import (
 	"image"
 	"image/png"
 	"io"
+	"maps"
 	"math/rand/v2"
 	"net"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -80,7 +82,7 @@ func swaying(t testing.TB, config string) *sway {
 	os.Chmod(dir, 0o700)
 	conf := filepath.Join(dir, "config")
 	os.WriteFile(conf, []byte("output HEADLESS-1 mode 1280x800 position 0 0\ndefault_border none\nfocus_follows_mouse no\n"+
-		"xwayland "+cmp.Or(os.Getenv("WINDOW_TEST_XWAYLAND"), "disable")+"\n"+config), 0o600)
+		"xwayland disable\n"+config), 0o600)
 	s := &sway{t: t, at: filepath.Join(dir, "sway.sock")}
 	cmd := exec.Command(path, "-c", conf)
 	cmd.Env = append(slices.DeleteFunc(os.Environ(), func(v string) bool {
@@ -285,7 +287,7 @@ func (p *peer) formed(shm uintptr, width, height int, format uint32) (*buffer, e
 	defer unix.Close(fd)
 	pool := p.make(shm, 0, "wl_shm_pool", 0, fd, len(pix))
 	defer p.destroy(pool, 1)
-	return &buffer{proxy: p.make(pool, 0, "wl_buffer", 0, 0, width, height, width*4, format), pix: pix}, nil
+	return &buffer{proxy: p.make(pool, 0, "wl_buffer", 0, 0, width, height, width*4, format), pix: pix, width: width, height: height}, nil
 }
 
 // pointerMost is how large a pointer may be, in pixels a side: a window stretched by one alone
@@ -1480,4 +1482,244 @@ func TestWhatACompositorLacksAWindowDoesWithout(t *testing.T) {
 			t.Error("the compositor went")
 		}
 	})
+}
+
+// eye reads one pixel of a screen each time that changes
+type eye struct {
+	p      *peer
+	output uintptr
+	at     image.Point
+	b      *buffer
+	frame  uintptr
+	sees   uint32
+	seen   bool // the look asked for is done
+}
+
+// look asks for the screen as it next changes, and leaves the pixel in sees once seen
+func (e *eye) look() {
+	e.seen = false
+	e.frame = e.p.make(e.p.copies, 0, "zwlr_screencopy_frame_v1", 0, 0, e.output)
+	e.p.hear(e.frame, func(event uint32, a *wlArgs) {
+		switch event {
+		case 0:
+			if e.b == nil {
+				e.b, _ = e.p.formed(e.p.shm, a.int(1), a.int(2), a.uint(0))
+			}
+			e.p.send(e.frame, 2, e.b.proxy)
+		case 2, 3:
+			e.seen = true
+			e.sees = binary.LittleEndian.Uint32(e.b.pix[(e.at.Y*e.b.width+e.at.X)*4:]) & 0xffffff
+			e.p.destroy(e.frame, 1)
+		}
+	})
+	e.p.flush()
+}
+
+// until looks until the pixel is of a color, and returns when it was
+func (e *eye) until(b *testing.B, want uint32) time.Time {
+	for end := time.Now().Add(5 * time.Second); ; {
+		if e.p.read(time.Millisecond); e.seen {
+			at := time.Now()
+			if e.look(); e.sees == want {
+				return at
+			}
+		}
+		if time.Now().After(end) {
+			b.Fatalf("the pixel is %#x, want %#x", e.sees, want)
+		}
+	}
+}
+
+// both starts a sway with an X server of its own, for windows of either kind on one compositor
+func both(b *testing.B, mode string) *sway {
+	at := filepath.Join(b.TempDir(), "display")
+	s := swaying(b, "xwayland force\noutput HEADLESS-1 mode "+mode+"\nexec sh -c 'echo $DISPLAY > "+at+".new; mv "+at+".new "+at+"'\n")
+	until(b, "Xwayland", func() bool { _, err := os.Stat(at); return err == nil })
+	display, _ := os.ReadFile(at)
+	b.Setenv("DISPLAY", strings.TrimSpace(string(display)))
+	return s
+}
+
+// BenchmarkKey times a key to the screen: from a keyboard's press to the compositor's next picture
+// of its screen, at 60 Hz, that has the cell the program changed for it. The window is Wayland's or
+// X11's on the same compositor, shows frames by a copy or by GL's cells, waits for the refresh or
+// not, and its program rests between the keys or flushes without end. 200 keys take 17 s a row.
+func BenchmarkKey(b *testing.B) {
+	for _, kind := range []string{"wayland", "x11"} {
+		for _, with := range []string{"shared", "cells"} {
+			for _, busy := range []bool{false, true} {
+				for _, free := range []bool{false, true} {
+					b.Run(fmt.Sprintf("%s/%s/busy=%v/NoRefreshWait=%v", kind, with, busy, free), func(b *testing.B) {
+						s := both(b, "1280x800@60Hz")
+						keys := s.typist(b, "us", "")
+						b.Setenv(hostEnv, kind)
+						if kind == "x11" {
+							if err := load(); err != nil {
+								b.Skip(err)
+							}
+						}
+						showing(b, with)
+						w, err := Open(Config{Title: "bench", Font: atlas.Hack(), Cols: 20, Rows: 10, NoRefreshWait: free})
+						if err != nil {
+							b.Fatal(err)
+						}
+						defer w.Close()
+						cols, rows := w.Size()
+						cells := gameFrames(cols*rows, 0)[0]
+						var mu sync.Mutex
+						colors := [2]uint32{0x102030, 0xf0e0d0}
+						paint := func(k int) {
+							mu.Lock()
+							defer mu.Unlock()
+							cells[0] = terminal.Cell{Rune: ' ', Bg: color.RGB{R: uint8(colors[k] >> 16), G: uint8(colors[k] >> 8), B: uint8(colors[k])}}
+							w.Flush(cells, cols, rows)
+						}
+						paint(0)
+						done := make(chan struct{})
+						defer close(done)
+						go func() {
+							for k := 1; ; {
+								select {
+								case ev := <-w.Events():
+									if ev.Type == terminal.EventKey {
+										paint(k)
+										k ^= 1
+									}
+								case <-done:
+									return
+								}
+							}
+						}()
+						if busy {
+							go func() {
+								for i := 0; ; i++ {
+									select {
+									case <-done:
+										return
+									case <-time.After(300 * time.Microsecond):
+										mu.Lock()
+										cells[cols*rows-1].Fg.R = uint8(i)
+										w.Flush(cells, cols, rows)
+										mu.Unlock()
+									}
+								}
+							}()
+						}
+						e := &eye{p: s.peer, output: slices.Collect(maps.Keys(s.screens))[0]}
+						x, y := (1280-cols*w.cw)/2, (800-rows*w.ch)/2
+						e.at = image.Pt(x+3, y+3)
+						e.look()
+						e.until(b, colors[0])
+						rng := rand.New(rand.NewPCG(1, 1))
+						var took []time.Duration
+						b.ResetTimer()
+						for i := range b.N {
+							for rest := time.Now().Add(time.Duration(40+rng.IntN(40)) * time.Millisecond); time.Now().Before(rest); {
+								if s.read(time.Millisecond); e.seen {
+									e.look()
+								}
+							}
+							from := time.Now()
+							keys.set(keyQ, true)
+							took = append(took, e.until(b, colors[1-i%2]).Sub(from))
+							keys.set(keyQ, false)
+						}
+						slices.Sort(took)
+						b.ReportMetric(took[len(took)/2].Seconds()*1000, "ms-median")
+						b.ReportMetric(took[len(took)*9/10].Seconds()*1000, "ms-90%")
+						b.ReportMetric(0, "ns/op")
+					})
+				}
+			}
+		}
+	}
+}
+
+// BenchmarkOpen times a window from the call of Open to its first frame on the compositor's
+// screen: Wayland's, and X11's through its Xwayland, at rest and running already
+func BenchmarkOpen(b *testing.B) {
+	for _, kind := range []string{"wayland", "x11"} {
+		for _, with := range []string{"shared", "cells"} {
+			b.Run(kind+"/"+with, func(b *testing.B) {
+				s := both(b, "1280x800@60Hz")
+				b.Setenv(hostEnv, kind)
+				if kind == "x11" {
+					if err := load(); err != nil {
+						b.Skip(err)
+					}
+				}
+				showing(b, with)
+				e := &eye{p: s.peer, output: slices.Collect(maps.Keys(s.screens))[0], at: image.Pt(640, 400)}
+				e.look()
+				b.ResetTimer()
+				for i := range b.N {
+					want := 0x400000 + uint32(i%2)*0x80
+					w, err := Open(Config{Title: "bench", Font: atlas.Hack(), Cols: 80, Rows: 24})
+					if err != nil {
+						b.Fatal(err)
+					}
+					cols, rows := w.Size()
+					w.Flush(slices.Repeat([]terminal.Cell{{Rune: ' ', Bg: color.RGB{R: 0x40, B: uint8(want)}}}, cols*rows), cols, rows)
+					e.until(b, want)
+					b.StopTimer()
+					w.Close()
+					s.answered()
+					b.StartTimer()
+				}
+			})
+		}
+	}
+}
+
+// BenchmarkPresentOnWayland times a frame as BenchmarkPresent does, through a window that fills
+// the screen of a compositor, until that is handed it: what it then draws of it is its own part.
+func BenchmarkPresentOnWayland(b *testing.B) {
+	for _, shape := range []struct {
+		mode       string
+		scale      string
+		cols, rows int
+	}{{"1920x1080", "1", 160, 45}, {"3840x2160", "1", 320, 90}, {"3840x2160", "2", 160, 45}} {
+		for _, load := range []struct {
+			name  string
+			every int
+		}{{"changed=0%", 0}, {"changed=14%", 7}, {"changed=100%", 1}, {"scrolled=1", rowsMove}} {
+			for _, with := range presentersThere {
+				b.Run(fmt.Sprintf("%s/scale=%s/%s/presenter=%s", shape.mode, shape.scale, load.name, with), func(b *testing.B) {
+					swaying(b, "output HEADLESS-1 mode --custom "+shape.mode+" scale "+shape.scale+"\n")
+					showing(b, with)
+					w := opens(b, Config{Cols: 80, Rows: 24, Title: "bench"})
+					until(b, "the size", func() bool {
+						cols, rows := w.Size()
+						return cols == shape.cols && rows == shape.rows && fmt.Sprint(w.Density()) == shape.scale
+					})
+					frames := gameFrames(shape.cols*shape.rows, max(load.every, 0))
+					frames = append(frames, slices.Clone(frames[0])) // three, none that a picture before the last has
+					for i := range frames[2] {
+						if load.every > 0 && i%load.every == 0 {
+							frames[2][i].Rune, frames[2][i].Fg = '+', color.RGB{G: uint8(i), B: 90}
+						}
+					}
+					if load.every == rowsMove {
+						frames[1] = slices.Concat(frames[0][shape.cols:], frames[0][:shape.cols])
+						frames[2] = slices.Concat(frames[1][shape.cols:], frames[1][:shape.cols])
+					}
+					inside(w, func() {
+						var took time.Duration
+						for i := range b.N + 6 {
+							w.Flush(frames[i%3], shape.cols, shape.rows)
+							from := time.Now()
+							if w.host.present(); context(w.presenter) != nil {
+								glFinish()
+							}
+							if i >= 6 { // the pictures and the masks are made
+								took += time.Since(from)
+							}
+							w.way.answered() // and has read the picture it held
+						}
+						b.ReportMetric(float64(took)/float64(b.N), "ns/op")
+					})
+				})
+			}
+		}
+	}
 }
