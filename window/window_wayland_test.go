@@ -533,6 +533,39 @@ func TestTheCellsReachTheScreenPixelForPixel(t *testing.T) {
 	}
 }
 
+// TestARuneAFaceHasLaterIsDrawnOnWayland: a box is the glyph once AskAgain is called, with no frame
+// posted, in each of the pictures the compositor may hold
+func TestARuneAFaceHasLaterIsDrawnOnWayland(t *testing.T) {
+	for _, with := range presentersThere {
+		t.Run(with, func(t *testing.T) {
+			s := swaying(t, "")
+			showing(t, with)
+			face, font := &late{}, atlas.Hack()
+			font.Fallback = []glyph.Face{face}
+			defer func() { font.Fallback = nil }()
+			w := opens(t, Config{Title: "test", Font: font, Cols: 20, Rows: 6})
+			s.answered()
+			cols, rows := w.Size()
+			cells := newPlayer(Config{Cols: cols, Rows: rows}).cells
+			copy(cells, []terminal.Cell{{Rune: '漢', Fg: color.RGB{G: 200}, Attrs: terminal.AttrWide}, {Fg: color.RGB{G: 200}, Attrs: terminal.AttrSpacer}})
+			w.Flush(cells, cols, rows)
+			frame := func(*Window) func(*glyph.Raster) { return func(ref *glyph.Raster) { ref.Flush(cells, cols, rows) } }
+			if _, wrong := appears(s.peer, w, frame, 3*time.Second); wrong != "" {
+				t.Fatalf("a rune no face has: %s", wrong)
+			}
+			face.has.Store(1)
+			w.AskAgain()
+			if _, wrong := appears(s.peer, w, frame, 3*time.Second); wrong != "" {
+				t.Errorf("once one has it: %s", wrong)
+			}
+			w.Flush(cells, cols, rows) // in the other picture
+			if _, wrong := appears(s.peer, w, frame, 3*time.Second); wrong != "" {
+				t.Errorf("and in a frame more: %s", wrong)
+			}
+		})
+	}
+}
+
 // until waits for what holds soon
 func until(t testing.TB, what string, holds func() bool) {
 	t.Helper()

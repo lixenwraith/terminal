@@ -39,6 +39,9 @@ techniques, a bullet each. Delete a note the code has since made impossible.
 - `go get` or `go mod tidy` in `termbench/` under a `replace` of the untagged
   root drops the root's lines from `go.sum`: put its two lines back where they
   sorted, from the hash above.
+- A benchmark moves with where the linker lays its functions: `BenchmarkTexture` by 10 % for the same
+  code, and as much between two builds whose every hot function is the same. Build both sides by
+  `go test -c -ldflags=-randlayout=N` for eight of N and compare the medians.
 - `go build` of one command leaves the binary in the working directory
   (`example-tui.exe` for `GOOS=windows`): build `./...`, or pass `-o /dev/null`.
   `.gitignore` names those there are, and a command of a new name takes a line in it.

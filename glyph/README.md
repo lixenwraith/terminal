@@ -121,8 +121,8 @@ call a raster and a texture make of it.
   drawn, or that no face has it. A cluster is kept by its runes, so numbers that change names
   and change back ask for nothing.
 - `Font.AskAgain` has what no face had asked for once more, for a face that finds its fonts as
-  it is asked. A cell that did not change is drawn no more by itself: a drawer's `Sync` goes
-  with it, as `window.Window.AskAgain` has it. What a face drew is kept, and not asked for.
+  it is asked: by the next frame drawn whole, which a drawer's `Sync` makes the next one, as
+  `window.Window.AskAgain` has it. What a face drew is kept, and not asked for.
 
 ## What is kept
 

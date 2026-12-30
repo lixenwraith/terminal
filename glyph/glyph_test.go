@@ -1003,9 +1003,13 @@ func TestWhatNoFaceHadIsAskedForAgain(t *testing.T) {
 		f.AskAgain()
 		return false
 	})}
-	tex, z := NewTexture(small), []terminal.Cell{{Rune: 'z'}}
+	tex, r, z := NewTexture(small), NewRaster(small), []terminal.Cell{{Rune: 'z', Fg: color.RGB{G: 200}}}
 	first := tex.Frame(nil, z, 1, 1, nil)
-	if bytes.Equal(tex.Frame(nil, z, 1, 1, nil), first) {
+	delete(has, "z")
+	r.Flush(z, 1, 1)
+	box := bytes.Clone(r.Pix())
+	r.Sync()
+	if r.Flush(z, 1, 1); bytes.Equal(tex.Frame(nil, z, 1, 1, nil), first) || bytes.Equal(r.Pix(), box) {
 		t.Error("a call as a face is asked is lost")
 	}
 
