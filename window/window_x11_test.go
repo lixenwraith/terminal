@@ -2226,6 +2226,59 @@ func TestTheCellsTakeTheRowsAFrameChanged(t *testing.T) {
 	show("rows moved up by one", 1, 0, 9, 0, 9, 0, 9)
 }
 
+// late is a face that has a wide rune, 漢, once it is told, and counts what it is asked for
+type late struct{ has, asked atomic.Int32 }
+
+func (l *late) Cover(mask []byte, runes []rune, width, height, baseline int) bool {
+	l.asked.Add(1)
+	return l.has.Load() > 0 && marked{}.Cover(mask, runes, width, height, baseline)
+}
+
+// TestARuneAFaceHasLaterIsDrawn: a box is the glyph once AskAgain is called, with no frame posted, and
+// from however many goroutines it is one frame, which asks for no glyph that was drawn
+func TestARuneAFaceHasLaterIsDrawn(t *testing.T) {
+	screen(t)
+	for _, with := range presenters {
+		t.Run(with, func(t *testing.T) {
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+			face, font := &late{}, atlas.Hack()
+			font.Fallback = []glyph.Face{face}
+			defer func() { font.Fallback = nil }()
+			w, err := openWith(Config{Title: "test", Font: font, Cols: 8, Rows: 2}, with)
+			if err != nil {
+				t.Skip(err)
+			}
+			defer w.release()
+			cells := slices.Repeat([]terminal.Cell{{Rune: 'x', Fg: color.RGB{R: 200}}}, 16)
+			cells[2], cells[3] = terminal.Cell{Rune: '漢', Fg: color.RGB{G: 200}, Attrs: terminal.AttrWide}, terminal.Cell{Fg: color.RGB{G: 200}, Attrs: terminal.AttrSpacer}
+			w.Flush(cells, 8, 2)
+			<-w.ready
+			w.present()
+			holds(t, w, cells, 8, 2, 0, image.Rectangle{})
+			face.has.Store(1)
+			var all sync.WaitGroup
+			for range 8 {
+				all.Go(w.AskAgain)
+			}
+			all.Wait()
+			for k := 1; len(w.ready) > 0; k++ {
+				<-w.ready
+				asked := face.asked.Load()
+				if w.present(); face.asked.Load() != asked+1 || k > 1 {
+					t.Errorf("frame %d asks for %d glyphs", k, face.asked.Load()-asked)
+				}
+			}
+			holds(t, w, cells, 8, 2, 1, image.Rectangle{})
+			w.Sync()
+			asked := face.asked.Load()
+			if w.present(); face.asked.Load() != asked {
+				t.Error("what is drawn is asked for again")
+			}
+		})
+	}
+}
+
 // TestAFrameUploadsTheSlotsItMade: the mask's texture is made once a size, with room for 8 MiB
 // of slots where the font has a face to ask, and for each of its glyphs where not. A frame
 // then uploads the slots of the glyphs it brings and no other: none for one held, wherever it is

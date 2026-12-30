@@ -13,6 +13,7 @@ import (
 	"math/bits"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"unicode"
 	"unicode/utf8"
 
@@ -31,6 +32,7 @@ type Font struct {
 	// or a texture is made of it; a styled cell asks its own face's, then the regular's.
 	Fallback []Face
 
+	asks uint32 // AskAgain's calls, atomic
 	measures
 	least, own int     // how many pixels tall the smallest cell is, and the font's own
 	runes      []byte  // a little-endian word a glyph, ascending
@@ -183,6 +185,11 @@ func (f *Font) index(r rune) (int, bool) {
 // cell aspect
 func (a *Atlas) Aspect() float64 { return float64(a.Width) / float64(a.Height) }
 
+// AskAgain has the next frame that draws a cell of a rune, or a cluster, that no face of a Fallback
+// had ask them for it once more: for a face that has more than it had. What one drew is kept, and
+// none is asked for it. Any goroutine may call it, and calls with no frame between them are one.
+func (f *Font) AskAgain() { atomic.AddUint32(&f.asks, 1) }
+
 // missing is the glyph drawn for a rune no face has: a rectangle, as a terminal shows for
 // one its font lacks, else U+FFFD, or -1 in a font with neither
 func (f *Font) missing() int {
@@ -307,8 +314,8 @@ func (w want) both() []int {
 
 var column, pair = []int{0}, []int{1, 2}
 
-// index is where each part of a glyph asked for is: 1 past its slot, -1 for one no face has
-// and 0 for one not asked for. A key is a want's style and part.
+// index is where each part of a glyph asked for is: 1 past its slot, below 0 for one no face had,
+// as none counts, and 0 for one not asked for. A key is a want's style and part.
 type index struct {
 	runes map[uint32]int32 // by the rune, the key above it
 	texts map[text]int32
@@ -472,12 +479,18 @@ func (g *glyphs) fill(style, i int) int {
 	return slot
 }
 
+// none is held for a glyph that no face has, until AskAgain is called
+func (g *glyphs) none() int32 { return -1 - int32(atomic.LoadUint32(&g.atlas.font.asks)<<1>>1) }
+
 // given is w's slot, of what the faces of its style drew
 func (g *glyphs) given(w want, ask bool) int {
 	if len(g.fallback[w.style]) == 0 {
 		return noFace
 	}
 	at := g.held.at(w)
+	if at < 0 && at != g.none() {
+		at = 0
+	}
 	switch {
 	case at == 0 && ask:
 		return g.ask(w)
@@ -502,6 +515,7 @@ func (g *glyphs) ask(w want) int {
 	if !room && !g.again {
 		return unasked
 	}
+	none := g.none() // ahead of the faces, whose one may have more by the time all are asked
 	drawn := g.draw(w)
 	if !room {
 		if !drawn {
@@ -512,15 +526,15 @@ func (g *glyphs) ask(w want) int {
 	}
 	slot := noFace
 	for _, part := range both {
-		at := -1
+		at := none
 		if drawn {
-			at = g.slot(part, 1)
+			at = int32(g.slot(part, 1))
 			if part == w.part {
-				slot = at
+				slot = int(at)
 			}
 			at++
 		}
-		g.held.put(want{w.r, w.whole, w.style, part}, int32(at))
+		g.held.put(want{w.r, w.whole, w.style, part}, at)
 	}
 	return slot
 }

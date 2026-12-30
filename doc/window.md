@@ -186,6 +186,8 @@ two runs of 100: 2.0 and 2.1 ms, on X11 with `XMODIFIERS=@im=ibus` 2.3 and 2.4, 
 - A cluster's runes reach the window by `SetCluster`, from any goroutine, and wait for its
   next frame: its thread, which alone draws, gives those named since to the masks of every
   size ahead of the frame.
+- A face that has more than it had, as one that finds its fonts once it is asked, has the window's
+  `AskAgain` called, from any goroutine: the next frame is whole, and asks for what none had alone.
 - Where the renderer is the CPU's (llvmpipe, softpipe, swrast), where EGL or no GL library loads,
   or where no context starts, the X server copies that picture instead. On Wayland there is nothing
   to copy: a raster draws straight into memory the compositor reads (`glyph.Raster.DrawIn`). It may

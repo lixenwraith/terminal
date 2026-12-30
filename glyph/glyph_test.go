@@ -927,6 +927,100 @@ func TestAFaceIsAskedForAGlyphOnce(t *testing.T) {
 	}
 }
 
+// TestWhatNoFaceHadIsAskedForAgain: once AskAgain is called, however often, a raster and a texture ask
+// their faces once more for what none had, a rune, a cluster drawn as its first rune and a pair, in each
+// style and at a size come back to, and draw what one has now; for nothing that was drawn, and nothing
+// where no call came. A call while a face is asked holds for that too. A font with no face to ask is
+// drawn as ever, and holds nothing of it.
+func TestWhatNoFaceHadIsAskedForAgain(t *testing.T) {
+	has := map[string]bool{"一": true}
+	late := &noise{has: func(s string) bool { return has[s] }}
+	f := family(t)
+	f.Fallback = []Face{late}
+	var cells []terminal.Cell
+	for _, r := range []rune{'一', '國', terminal.ClusterFirst} {
+		cells = append(cells, terminal.Cell{Rune: r, Fg: color.RGB{G: 200}, Attrs: terminal.AttrWide}, terminal.Cell{Fg: color.RGB{G: 200}, Attrs: terminal.AttrSpacer})
+	}
+	cells = append(cells, terminal.Cell{Rune: 'q', Fg: color.RGB{G: 200}}, terminal.Cell{Rune: 'q', Fg: color.RGB{G: 200}, Attrs: terminal.AttrItalic}, terminal.Cell{Rune: 'x', Fg: color.RGB{G: 200}})
+	sizes, small, large := NewTextures(f), f.Strike(12), f.Strike(18)
+	sizes.SetCluster(terminal.ClusterFirst, "一\u0301")
+	draw := func(a *Atlas) []byte {
+		r := sizes.At(a).Raster()
+		r.Flush(cells, len(cells), 1)
+		return r.Pix()
+	}
+	anew := func(a *Atlas) []byte { // by a raster that has asked for nothing
+		asked, r := maps.Clone(late.asked), NewRaster(a)
+		r.SetCluster(terminal.ClusterFirst, "一\u0301")
+		r.Flush(cells, len(cells), 1)
+		late.asked = asked
+		return r.Pix()
+	}
+	counts := func(what string, want ...int) { // of the runes below, at a size
+		t.Helper()
+		for i, a := range []*Atlas{small, large} {
+			for k, runes := range []string{"一", "國", "一\u0301", "q"} {
+				size := fmt.Sprintf(" %dx%d", 2*a.Width, a.Height)
+				if runes == "q" {
+					size = fmt.Sprintf(" %dx%d", a.Width, a.Height)
+				}
+				if n := late.asked[runes+size]; n != want[2*i+min(k, 1)] {
+					t.Errorf("%s: %+q is asked for %d times at%s, want %d", what, runes, n, size, want[2*i+min(k, 1)])
+				}
+			}
+		}
+	}
+	draw(large)
+	before := draw(small)
+	draw(large)
+	counts("once each", 1, 1, 1, 1)
+	has["國"], has["一\u0301"], has["q"] = true, true, true
+	if !bytes.Equal(draw(small), before) {
+		t.Error("it is drawn with no call")
+	}
+	for range 3 {
+		f.AskAgain()
+	}
+	if !bytes.Equal(draw(small), anew(small)) {
+		t.Error("it is not drawn once a face has it")
+	}
+	counts("asked again at one size", 1, 2, 1, 1)
+	draw(large)
+	draw(small)
+	if !bytes.Equal(draw(large), anew(large)) {
+		t.Error("it is not drawn at the other size")
+	}
+	counts("and at the other", 1, 2, 1, 2)
+	f.AskAgain()
+	draw(large)
+	counts("with all of it drawn", 1, 2, 1, 2)
+
+	f.Fallback = []Face{faceFunc(func(mask []byte, runes []rune, _, _, _ int) bool {
+		if has["z"] {
+			return shaded(mask, runes, 0, 0, 0)
+		}
+		has["z"] = true // by another goroutine, and it calls as this one is about to say no
+		f.AskAgain()
+		return false
+	})}
+	tex, z := NewTexture(small), []terminal.Cell{{Rune: 'z'}}
+	first := tex.Frame(nil, z, 1, 1, nil)
+	if bytes.Equal(tex.Frame(nil, z, 1, 1, nil), first) {
+		t.Error("a call as a face is asked is lost")
+	}
+
+	f.Fallback = nil
+	alone := NewTexture(small)
+	frame, made := alone.Frame(nil, cells, len(cells), 1, nil), alone.Made()
+	f.AskAgain()
+	if again := alone.Frame(nil, cells, len(cells), 1, nil); !bytes.Equal(again, frame) || made == nil || alone.Made() != nil {
+		t.Error("a font with no face to ask is drawn otherwise once they are asked again")
+	}
+	if alone.held.runes != nil || small.Most() != lineKinds+3+f.Len()+f.Bold.Len()+f.Italic.Len() {
+		t.Errorf("a font with no face to ask holds %v of them, and has room for %d", alone.held, small.Most())
+	}
+}
+
 // TestPastItsMostATextureGivesUpWhatNoCellHolds: over random frames that bring more glyphs than
 // its slots hold, changed, moved and their clusters named anew, each cell a texture's drawer
 // shows is the raster's, but ▯ where the frame that brought it asked for more by itself. A

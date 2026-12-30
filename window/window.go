@@ -366,6 +366,18 @@ func (w *Window) Sync() {
 	w.mu.Unlock()
 }
 
+// AskAgain has the faces of Config.Font's Fallback asked again for what none of them had, and the
+// newest frame drawn with that: for a face that has more than it had. Any goroutine may call it, and
+// calls with no frame between them are one.
+func (w *Window) AskAgain() {
+	w.font.AskAgain()
+	w.Sync()
+	select {
+	case w.ready <- struct{}{}:
+	default:
+	}
+}
+
 // Blocked is how long the window has held a frame it has not drawn
 func (w *Window) Blocked() time.Duration {
 	w.mu.Lock()
