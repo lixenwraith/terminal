@@ -120,9 +120,10 @@ call a raster and a texture make of it.
 - A raster and a texture ask once for a rune or a cluster and a style, and keep what was
   drawn, or that no face has it. A cluster is kept by its runes, so numbers that change names
   and change back ask for nothing.
-- `Font.AskAgain` has what no face had asked for once more, for a face that finds its fonts as
-  it is asked: by the next frame drawn whole, which a drawer's `Sync` makes the next one, as
-  `window.Window.AskAgain` has it. What a face drew is kept, and not asked for.
+- `AskAgain` has what no face had, at any size of a `Textures`, asked for once more: for a face that
+  finds its fonts as it is asked. What one drew is kept, and not asked for. A cell that did not
+  change is drawn by a whole frame alone, which a drawer's `Sync` makes of the next one, and by the
+  drawer's own goroutine: `window.Window.AskAgain` does both, whoever calls it.
 
 ## What is kept
 

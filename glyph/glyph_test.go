@@ -927,11 +927,10 @@ func TestAFaceIsAskedForAGlyphOnce(t *testing.T) {
 	}
 }
 
-// TestWhatNoFaceHadIsAskedForAgain: once AskAgain is called, however often, a raster and a texture ask
-// their faces once more for what none had, a rune, a cluster drawn as its first rune and a pair, in each
-// style and at a size come back to, and draw what one has now; for nothing that was drawn, and nothing
-// where no call came. A call while a face is asked holds for that too. A font with no face to ask is
-// drawn as ever, and holds nothing of it.
+// TestWhatNoFaceHadIsAskedForAgain: once AskAgain is called, a raster and a texture ask their faces once
+// more for what none had, a rune, a cluster drawn as its first rune and a pair, in each style and at each
+// size, and draw what one has now; for nothing that was drawn, and nothing where no call came. A font
+// with no face to ask is drawn as ever, and holds nothing of it.
 func TestWhatNoFaceHadIsAskedForAgain(t *testing.T) {
 	has := map[string]bool{"一": true}
 	late := &noise{has: func(s string) bool { return has[s] }}
@@ -956,72 +955,54 @@ func TestWhatNoFaceHadIsAskedForAgain(t *testing.T) {
 		late.asked = asked
 		return r.Pix()
 	}
-	counts := func(what string, want ...int) { // of the runes below, at a size
+	counts := func(what string, drawn, not int) { // the asks for each of the runes below at either size
 		t.Helper()
-		for i, a := range []*Atlas{small, large} {
-			for k, runes := range []string{"一", "國", "一\u0301", "q"} {
+		for _, a := range []*Atlas{small, large} {
+			for runes, want := range map[string]int{"一": drawn, "國": not, "一\u0301": not, "q": not} {
 				size := fmt.Sprintf(" %dx%d", 2*a.Width, a.Height)
 				if runes == "q" {
 					size = fmt.Sprintf(" %dx%d", a.Width, a.Height)
 				}
-				if n := late.asked[runes+size]; n != want[2*i+min(k, 1)] {
-					t.Errorf("%s: %+q is asked for %d times at%s, want %d", what, runes, n, size, want[2*i+min(k, 1)])
+				if n := late.asked[runes+size]; n != want {
+					t.Errorf("%s: %+q is asked for %d times at%s, want %d", what, runes, n, size, want)
 				}
 			}
 		}
 	}
 	draw(large)
-	before := draw(small)
-	draw(large)
-	counts("once each", 1, 1, 1, 1)
+	r, tex := sizes.At(small).Raster(), sizes.At(small)
+	r.Flush(cells, len(cells), 1)
+	before, frame := bytes.Clone(r.Pix()), tex.Frame(nil, cells, len(cells), 1, nil)
+	counts("once each", 1, 1)
 	has["國"], has["一\u0301"], has["q"] = true, true, true
-	if !bytes.Equal(draw(small), before) {
+	r.Sync()
+	if r.Flush(cells, len(cells), 1); !bytes.Equal(r.Pix(), before) || !bytes.Equal(tex.Frame(nil, cells, len(cells), 1, nil), frame) {
 		t.Error("it is drawn with no call")
 	}
-	for range 3 {
-		f.AskAgain()
-	}
-	if !bytes.Equal(draw(small), anew(small)) {
+	AskAgain(sizes)
+	r.Sync()
+	if r.Flush(cells, len(cells), 1); !bytes.Equal(r.Pix(), anew(small)) || bytes.Equal(tex.Frame(nil, cells, len(cells), 1, nil), frame) {
 		t.Error("it is not drawn once a face has it")
 	}
-	counts("asked again at one size", 1, 2, 1, 1)
-	draw(large)
-	draw(small)
 	if !bytes.Equal(draw(large), anew(large)) {
 		t.Error("it is not drawn at the other size")
 	}
-	counts("and at the other", 1, 2, 1, 2)
-	f.AskAgain()
+	counts("asked again", 1, 2)
+	AskAgain(sizes)
+	draw(small)
 	draw(large)
-	counts("with all of it drawn", 1, 2, 1, 2)
-
-	f.Fallback = []Face{faceFunc(func(mask []byte, runes []rune, _, _, _ int) bool {
-		if has["z"] {
-			return shaded(mask, runes, 0, 0, 0)
-		}
-		has["z"] = true // by another goroutine, and it calls as this one is about to say no
-		f.AskAgain()
-		return false
-	})}
-	tex, r, z := NewTexture(small), NewRaster(small), []terminal.Cell{{Rune: 'z', Fg: color.RGB{G: 200}}}
-	first := tex.Frame(nil, z, 1, 1, nil)
-	delete(has, "z")
-	r.Flush(z, 1, 1)
-	box := bytes.Clone(r.Pix())
-	r.Sync()
-	if r.Flush(z, 1, 1); bytes.Equal(tex.Frame(nil, z, 1, 1, nil), first) || bytes.Equal(r.Pix(), box) {
-		t.Error("a call as a face is asked is lost")
-	}
+	counts("with all of it drawn", 1, 2)
 
 	f.Fallback = nil
-	alone := NewTexture(small)
-	frame, made := alone.Frame(nil, cells, len(cells), 1, nil), alone.Made()
-	f.AskAgain()
-	if again := alone.Frame(nil, cells, len(cells), 1, nil); !bytes.Equal(again, frame) || made == nil || alone.Made() != nil {
+	alone := NewTextures(f)
+	tex = alone.At(small)
+	frame, made := tex.Frame(nil, cells, len(cells), 1, nil), tex.Made()
+	AskAgain(alone)
+	if !bytes.Equal(tex.Frame(nil, cells, len(cells), 1, nil), frame) || made == nil || tex.Made() != nil {
 		t.Error("a font with no face to ask is drawn otherwise once they are asked again")
 	}
-	if alone.held.runes != nil || small.Most() != lineKinds+3+f.Len()+f.Bold.Len()+f.Italic.Len() {
-		t.Errorf("a font with no face to ask holds %v of them, and has room for %d", alone.held, small.Most())
+	if tex.held.runes != nil || small.Most() != lineKinds+3+f.Len()+f.Bold.Len()+f.Italic.Len() {
+		t.Errorf("a font with no face to ask holds %v of them, and has room for %d", tex.held, small.Most())
 	}
 }
 

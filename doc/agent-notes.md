@@ -42,6 +42,11 @@ techniques, a bullet each. Delete a note the code has since made impossible.
 - A benchmark moves with where the linker lays its functions: `BenchmarkTexture` by 10 % for the same
   code, and as much between two builds whose every hot function is the same. Build both sides by
   `go test -c -ldflags=-randlayout=N` for eight of N and compare the medians.
+- vif's browser build links `glyph` for `atlas.Hack` as a page's `Face`, a `*glyph.Textures` in an
+  interface: a method more on that, a field more in a font, a line more ahead of a function it has, and
+  the build is another. What it is not to have is a function at a file's end. Compare two by
+  `-ldflags="-s -w -buildid="` and `cmp -l`: a function that copies a key of a map of its own kind
+  still moves 55 bytes of the types' order, and no code.
 - `go build` of one command leaves the binary in the working directory
   (`example-tui.exe` for `GOOS=windows`): build `./...`, or pass `-o /dev/null`.
   `.gitignore` names those there are, and a command of a new name takes a line in it.

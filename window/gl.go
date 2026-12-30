@@ -891,12 +891,12 @@ func (d *drawer) show(w *Window) {
 	w.mu.Lock()
 	d.frames.FlushExtras(w.frame, w.extras, w.frameW, w.frameH)
 	w.tellNames(d)
-	if w.sync {
+	if w.takeSync() {
 		d.frames.Sync()
 	}
 	d.frames.SetCursor(w.cursor)
 	w.takeEdge()
-	w.posted, w.sync = time.Time{}, false
+	w.posted = time.Time{}
 	w.mu.Unlock()
 	frame := d.frames.Take()
 	if made := d.tex.Made(); made != nil && int(binary.LittleEndian.Uint32(made)) > d.room {

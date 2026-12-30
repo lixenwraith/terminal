@@ -9,12 +9,10 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"maps"
 	"math"
 	"math/bits"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"unicode"
 	"unicode/utf8"
 
@@ -39,8 +37,6 @@ type Font struct {
 	where      []byte  // and one for the byte of outlines its outline starts at
 	blocks     []block // where each is among the runes, by 64 code points up to the last one's
 	outlines   []byte
-
-	asks uint32 // AskAgain's calls, atomic
 }
 
 // block is which of 64 code points in a row a font holds, a bit each from the first, and
@@ -187,12 +183,6 @@ func (f *Font) index(r rune) (int, bool) {
 // cell aspect
 func (a *Atlas) Aspect() float64 { return float64(a.Width) / float64(a.Height) }
 
-// AskAgain has the faces of a Fallback asked once more for each rune and cluster that none of them
-// had, by the next frame that a raster or a texture draws whole, as its drawer's Sync has it: for a
-// face that has more than it had. What one drew is kept, and none is asked for it. Any goroutine may
-// call it, and calls with no frame between them are one.
-func (f *Font) AskAgain() { atomic.AddUint32(&f.asks, 1) }
-
 // missing is the glyph drawn for a rune no face has: a rectangle, as a terminal shows for
 // one its font lacks, else U+FFFD, or -1 in a font with neither
 func (f *Font) missing() int {
@@ -279,8 +269,6 @@ type glyphs struct {
 	frame []terminal.Cell // the frame being drawn, width cells a row
 	width int
 	swept bool // what it does not hold was given up
-
-	asks uint32 // the font's, as what no face had was last forgotten
 }
 
 // inked is what of a slot is not clear: the rows from top up to foot, by levels of so many
@@ -633,17 +621,6 @@ func (g *glyphs) room(n int) bool {
 	return g.drawn+g.held.len()+n <= g.most
 }
 
-// forget has what no face had asked for again, where AskAgain was called since it last did
-func (g *glyphs) forget() {
-	asks := atomic.LoadUint32(&g.atlas.font.asks)
-	if asks == g.asks {
-		return
-	}
-	g.asks = asks
-	maps.DeleteFunc(g.held.runes, func(_ uint32, at int32) bool { return at < 0 })
-	maps.DeleteFunc(g.held.texts, func(_ text, at int32) bool { return at < 0 })
-}
-
 // sweep gives up what no cell of the frame holds, by one walk of it, and frees the slots of that
 func (g *glyphs) sweep() {
 	g.swept, g.live, g.stay = true, &index{}, make([]uint64, len(g.fresh))
@@ -782,9 +759,6 @@ func (t *Texture) SetCluster(n rune, runes string) { t.names.set(n, runes) }
 // room for. The drawer takes what Made has ahead of the frame's cells.
 func (t *Texture) Frame(dst []byte, cells []terminal.Cell, cols, rows int, changed []uint64) []byte {
 	at := len(dst)
-	if changed == nil {
-		t.forget()
-	}
 	t.frame, t.width, t.swept, t.paired, t.again = cells, cols, false, false, false
 	dst = terminal.CellFrame(dst, cells, cols, rows, changed, func(r rune, attrs terminal.Attr) uint32 {
 		part := attrs & (terminal.AttrWide | terminal.AttrSpacer)
@@ -859,7 +833,6 @@ func (s *Textures) At(a *Atlas) *Texture {
 	var t *Texture
 	if i >= 0 {
 		t = s.kept[i]
-		t.forget()
 		s.kept = slices.Delete(s.kept, i, i+1)
 	} else {
 		t = NewTexture(a)
@@ -900,3 +873,22 @@ func (s *Textures) Cover(r rune, attrs terminal.Attr, width, height int) []byte 
 
 // SetCluster is Texture's for the textures of every size
 func (s *Textures) SetCluster(n rune, runes string) { s.names.set(n, runes) }
+
+// AskAgain has the faces of a font's Fallback asked once more, by the next frame that draws its cell,
+// for each rune and cluster that none had at any size of s; what one drew is kept. A cell that did not
+// change is drawn by a whole frame alone, as a raster's Sync and terminal.Frames' make the next one. It
+// is no method: a page has Textures as its terminal.PageFace, and would link it for nothing.
+func AskAgain(s *Textures) {
+	for _, t := range s.kept {
+		for key, at := range t.held.runes {
+			if at < 0 {
+				delete(t.held.runes, key)
+			}
+		}
+		for key, at := range t.held.texts {
+			if at < 0 {
+				delete(t.held.texts, key)
+			}
+		}
+	}
+}

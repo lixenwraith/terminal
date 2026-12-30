@@ -81,10 +81,7 @@ func (r *Raster) SetCluster(n rune, runes string) {
 }
 
 // Sync forgets the frame drawn, so the next one is drawn whole
-func (r *Raster) Sync() {
-	r.prev = r.prev[:0]
-	r.forget()
-}
+func (r *Raster) Sync() { r.prev = r.prev[:0] }
 
 // Pix is the framebuffer: RGBA rows of Bounds' width, top row first, BGRA once
 // SetBGRA asked

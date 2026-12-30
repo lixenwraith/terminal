@@ -2227,15 +2227,25 @@ func TestTheCellsTakeTheRowsAFrameChanged(t *testing.T) {
 }
 
 // late is a face that has a wide rune, 漢, once it is told, and counts what it is asked for
-type late struct{ has, asked atomic.Int32 }
+type late struct {
+	has, asked atomic.Int32
+	lacks      func() // called as it is about to say so
+}
 
 func (l *late) Cover(mask []byte, runes []rune, width, height, baseline int) bool {
 	l.asked.Add(1)
-	return l.has.Load() > 0 && marked{}.Cover(mask, runes, width, height, baseline)
+	if l.has.Load() > 0 {
+		return marked{}.Cover(mask, runes, width, height, baseline)
+	}
+	if l.lacks != nil {
+		l.lacks()
+	}
+	return false
 }
 
 // TestARuneAFaceHasLaterIsDrawn: a box is the glyph once AskAgain is called, with no frame posted, and
-// from however many goroutines it is one frame, which asks for no glyph that was drawn
+// from however many goroutines it is one frame, which asks for no glyph that was drawn. A call that comes
+// as the face is asked, ahead of its answer, holds for that too.
 func TestARuneAFaceHasLaterIsDrawn(t *testing.T) {
 	screen(t)
 	for _, with := range presenters {
@@ -2275,6 +2285,15 @@ func TestARuneAFaceHasLaterIsDrawn(t *testing.T) {
 			if w.present(); face.asked.Load() != asked {
 				t.Error("what is drawn is asked for again")
 			}
+			face.has.Store(0)
+			face.lacks = func() { face.has.Store(1); w.AskAgain() } // as another goroutine may
+			cells[2].Rune = '字'
+			w.Flush(cells, 8, 2)
+			for len(w.ready) > 0 {
+				<-w.ready
+				w.present()
+			}
+			holds(t, w, cells, 8, 2, 2, image.Rectangle{})
 		})
 	}
 }

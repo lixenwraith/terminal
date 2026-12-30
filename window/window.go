@@ -97,7 +97,8 @@ type Window struct {
 	extras         [][]terminal.Extra // the plane beside it
 	frameW, frameH int
 	posted         time.Time // when the waiting frame was posted, zero once it is taken
-	sync           bool
+	sync           bool      // the next is drawn whole,
+	askAgain       bool      // and faces are asked for what none had
 	cursor         terminal.Cursor
 	named          map[rune]string // the clusters what draws the frames was not told
 	edge           color.RGB       // the backdrop, and whether no frame has taken it yet
@@ -352,6 +353,16 @@ func (w *Window) SetBackdrop(c color.RGB) {
 	})
 }
 
+// takeSync reports whether the frame being taken is drawn whole, its faces asked again where they are
+// to be; mu held
+func (w *Window) takeSync() (sync bool) {
+	if sync, w.sync = w.sync, false; sync && w.askAgain {
+		w.askAgain = false
+		glyph.AskAgain(w.sizes)
+	}
+	return sync
+}
+
 // takeEdge has the frame being taken drawn on the backdrop set by now; mu held
 func (w *Window) takeEdge() {
 	if w.edging = false; w.edge != w.back {
@@ -370,8 +381,9 @@ func (w *Window) Sync() {
 // newest frame drawn with that: for a face that has more than it had. Any goroutine may call it, and
 // calls with no frame between them are one.
 func (w *Window) AskAgain() {
-	w.font.AskAgain()
-	w.Sync()
+	w.mu.Lock()
+	w.sync, w.askAgain = true, true
+	w.mu.Unlock()
 	select {
 	case w.ready <- struct{}{}:
 	default:
@@ -491,7 +503,7 @@ func (w *Window) rasterize() {
 func (w *Window) take(drawer interface{ SetCluster(rune, string) }) (width, height int, cursor terminal.Cursor, sync bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	width, height, sync, cursor = w.frameW, w.frameH, w.sync, w.cursor
+	width, height, sync, cursor = w.frameW, w.frameH, w.takeSync(), w.cursor
 	x, y := outside(width, w.cw, w.winW), outside(height, w.ch, w.winH)
 	for row := y; x > 0 && row < height-y; row++ {
 		if line := w.frame[row*width:][:width]; line[x].Attrs&terminal.AttrSpacer != 0 || line[width-x-1].Attrs&terminal.AttrWide != 0 {
@@ -511,7 +523,7 @@ func (w *Window) take(drawer interface{ SetCluster(rune, string) }) (width, heig
 	w.plane = part(w.plane, w.extras, x, y, width, height)
 	w.tellNames(drawer)
 	w.takeEdge()
-	w.posted, w.sync = time.Time{}, false
+	w.posted = time.Time{}
 	return width, height, cursor, sync
 }
 
