@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/lixenwraith/color"
 	"github.com/lixenwraith/terminal"
@@ -659,11 +660,21 @@ func BenchmarkTextureNew(b *testing.B) {
 // TestACellFramePaintedFromTheTextureIsTheRastersPixels: each record's background, its slot in
 // its foreground and the lines it asks for give the raster's pixels for the probe and for a live
 // frame, the cursor over it in every shape, with faces and with none, at the art's size and at
-// others. A new texture holds the lines, ▯ and it across a pair, and one for each glyph that
-// shows once a frame brought them
+// others, and for Hack's probe at every size to its own. A new texture holds the lines, ▯ and it
+// across a pair, and one for each glyph that shows once a frame brought them
 func TestACellFramePaintedFromTheTextureIsTheRastersPixels(t *testing.T) {
 	f, alone, faces := family(t), family(t), family(t)
 	alone.Bold, alone.Italic = nil, nil
+	family := hack(t, "hack.bin")
+	family.Bold, family.Italic, family.BoldItalic = hack(t, "hack-bold.bin"), hack(t, "hack-italic.bin"), hack(t, "hack-bolditalic.bin")
+	for h := 7; h <= 24; h++ {
+		tex := NewTexture(family.Strike(h))
+		p := NewProbe(tex, 80)
+		d := newDrawer(t, tex)
+		if d.take(nil, p.Frame()); !bytes.Equal(d.pixels(), p.Pixels()) {
+			t.Errorf("%dx%d: Hack's probe painted from the texture differs from the raster", tex.atlas.Width, h)
+		}
+	}
 	whole := func(runes string) bool { return runes != "一" && strings.ContainsAny(runes, "一國\u0301") }
 	faces.Fallback, faces.Bold.Fallback = []Face{shaded, &noise{has: whole}}, []Face{&noise{has: whole}}
 	for _, c := range []struct {
@@ -1636,9 +1647,9 @@ func TestAFacesGlyphOnceKeptIsDrawnWithNoAllocation(t *testing.T) {
 // or braille of no dot, that the font lacks is blank, as all are in a font with neither. A
 // drawer of the texture's paints the same.
 func TestARuneNoFaceHasIsARectangle(t *testing.T) {
-	box, other := []string{"####", "#..#", "####"}, []string{"#...", ".#..", "..#."}
-	const blank = "........ ........ ........"
-	const one, two = "####.... #..#.... ####....", "######## ##....## ########"
+	box, other := []string{"######", "#....#", "######"}, []string{"#.....", ".#....", "..#..."}
+	const blank = "............ ............ ............"
+	const one, two = "######...... #....#...... ######......", "############ ##........## ############"
 	for name, c := range map[string]struct {
 		glyphs   map[rune][]string
 		one, two string // what a rune of one column and one of two are drawn as
@@ -1647,7 +1658,7 @@ func TestARuneNoFaceHasIsARectangle(t *testing.T) {
 		"with U+FFFD alone": {map[rune][]string{'x': other, '\ufffd': box}, one, two},
 		"with neither":      {map[rune][]string{'x': other}, blank, blank},
 	} {
-		tex := NewTexture(parse(t, pack("", art{4, 3, c.glyphs})).at(4, 3))
+		tex := NewTexture(parse(t, pack("", art{6, 3, c.glyphs})).at(6, 3))
 		r, cells, paints := NewRaster(tex.Atlas()), terminal.NewFrames(tex.Frame), newDrawer(t, tex)
 		for _, d := range []struct {
 			what    string
@@ -1676,8 +1687,8 @@ func TestARuneNoFaceHasIsARectangle(t *testing.T) {
 			r.Flush(row, 2, 1)
 			cells.Flush(row, 2, 1)
 			var got strings.Builder
-			for i := range 3 * 8 {
-				if i > 0 && i%8 == 0 {
+			for i := range 3 * 12 {
+				if i > 0 && i%12 == 0 {
 					got.WriteByte(' ')
 				}
 				got.WriteByte(".#"[r.Pix()[4*i]>>7])
@@ -1824,7 +1835,7 @@ func FuzzParse(f *testing.F) {
 			if _, next := font.index(r + 1); !held || at != i || next != (i+1 < len(runes) && runes[i+1] == r+1) {
 				t.Fatalf("%U is glyph %d and found at %d, held %v, the one past it held %v", r, i, at, held, next)
 			}
-			for _, size := range [][2]int{{1, 1}, {6, 12}, {9, 19}} {
+			for _, size := range [][2]int{{1, 1}, {4, 7}, {5, 9}, {6, 12}, {9, 19}} {
 				mask := make([]byte, size[0]*size[1])
 				inked := pen.draw(mask, font.at(size[0], size[1]), i, size[0])
 				if slices.Max(mask) > shades || inked != (slices.Max(mask) > 0) {
@@ -1836,10 +1847,11 @@ func FuzzParse(f *testing.F) {
 }
 
 // TestACellIsAsLargeAsIsAsked: a font's cell is as tall as asked, none under its smallest, and
-// half as wide, and one by a screen's density twice as high as wide; a zoom stops at the
-// smallest's height, fewer dp on a denser screen
+// half as wide, an odd one as the even one below it, or under 12 above it; one by a screen's
+// density is twice as high as wide, and a zoom stops at the height of the smallest that is, fewer
+// dp on a denser screen
 func TestACellIsAsLargeAsIsAsked(t *testing.T) {
-	f := family(t)
+	f, small := family(t), hack(t, "hack.bin")
 	if least, own := f.Sizes(); least != 12 || own != 12 {
 		t.Errorf("the font is from %d pixels a line, %d its own", least, own)
 	}
@@ -1847,6 +1859,19 @@ func TestACellIsAsLargeAsIsAsked(t *testing.T) {
 		if a := f.Strike(height); a.Width != want[0] || a.Height != want[1] {
 			t.Errorf("%d pixels are a cell of %dx%d, want %v", height, a.Width, a.Height, want)
 		}
+	}
+	for height, want := range map[int][2]int{0: {4, 7}, 7: {4, 7}, 8: {4, 8}, 9: {5, 9}, 10: {5, 10}, 11: {6, 11}, 12: {6, 12}, 13: {6, 13}} {
+		if a := small.Strike(height); a.Width != want[0] || a.Height != want[1] {
+			t.Errorf("Hack's %d pixels are a cell of %dx%d, want %v", height, a.Width, a.Height, want)
+		}
+	}
+	for dp, want := range map[float64]int{0: 8, 7: 8, 8.9: 8, 9: 10, 11: 12} {
+		if a := small.Cell(1, dp); a.Height != want || a.Width != want/2 {
+			t.Errorf("Hack at %g dp is a cell of %dx%d, want it %d high", dp, a.Width, a.Height, want)
+		}
+	}
+	if got := (Zoom{Least: 4, Most: 40, Step: 0.5}).Scale(small, 1, 24, 0.01); got != 8 {
+		t.Errorf("a zoom of Hack stops at %g dp, want 8", got)
 	}
 	for _, c := range []struct {
 		density, dp float64
@@ -1927,7 +1952,7 @@ func TestEveryGlyphLiesInItsCellAtEverySize(t *testing.T) {
 		t.Run(file, func(t *testing.T) {
 			t.Parallel()
 			f, p, inked := hack(t, file), pen{}, map[int]bool{}
-			for _, h := range []int{96, 48, 37, 30, 26, 24, 22, 20, 19, 18, 17, 16, 15, 14, 13, 12} {
+			for _, h := range []int{96, 48, 37, 30, 26, 24, 22, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7} {
 				a := f.Strike(h)
 				mask := make([]byte, a.Width*h)
 				for i := range f.Len() {
@@ -1957,12 +1982,17 @@ func TestEveryGlyphLiesInItsCellAtEverySize(t *testing.T) {
 }
 
 // TestAStrokeStartsOnAWholePixel: at every size a letter's upright strokes and level ones cover
-// a whole column or row, with no more than one beside it in part, which keeps the weight
+// a whole column or row, with no more than one beside it in part, which keeps the weight; in a
+// cell of under six columns it is one column or row, three quarters of it at least, with less beside it
 func TestAStrokeStartsOnAWholePixel(t *testing.T) {
 	for _, file := range []string{"hack.bin", "hack-bold.bin"} {
 		f := hack(t, file)
-		for h := 12; h <= 96; h++ {
-			w := h / 2
+		for h := 7; h <= 96; h++ {
+			w := f.Strike(h).Width
+			middle := w / 2
+			if spares(w) { // of the columns a letter has
+				middle = (w - 1) / 2
+			}
 			across := baseline(h) - int(f.Strike(h).lay[1].scale.of(1000)/one) // a row where none of these bends
 			for _, c := range []struct {
 				runes string
@@ -1972,26 +2002,165 @@ func TestAStrokeStartsOnAWholePixel(t *testing.T) {
 					mask, line := levels(f, r, w, h), []byte(nil)
 					if c.down {
 						for y := range h {
-							line = append(line, mask[y*w+w/2])
+							line = append(line, mask[y*w+middle])
 						}
 					} else {
 						line = mask[across*w:][:w]
 					}
 					for x := 0; x < len(line); x++ {
-						full, part := 0, 0
+						full, part, most := 0, 0, 0
 						for ; x < len(line) && line[x] > 0; x++ {
+							if line[x] >= shades*3/4 {
+								most++
+							}
 							if line[x] == shades {
 								full++
 							} else {
 								part++
 							}
 						}
-						if part > 1 || part > 0 && full == 0 {
+						if w >= narrow && (part > 1 || part > 0 && full == 0) || w < narrow && (most == 0 && part > 0 || most > (full+part+1)/2) {
 							t.Errorf("%s, %dx%d: a stroke of %c covers %d whole and %d in part: %v", file, w, h, r, full, part, line)
 						}
 					}
 				}
 			}
+		}
+	}
+}
+
+// TestNoLetterLosesAStrokeOrClosesUp: at every size two strokes over each other or side by side in
+// a letter, or a digit but a zero, whose dot goes where it can, have a lighter pixel between them,
+// wherever its rows or columns are enough for all it has with one between any two; and in under six
+// columns one with fewer than three strokes across leaves the last clear, but in five one that has
+// none at either side
+func TestNoLetterLosesAStrokeOrClosesUp(t *testing.T) {
+	for _, file := range []string{"hack.bin", "hack-bold.bin"} {
+		f, told := hack(t, file), 0
+		for h := 7; h <= 24; h++ {
+			a := f.Strike(h)
+			for r := '1'; r <= 'z'; r++ {
+				i, _ := f.index(r)
+				if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+					continue
+				}
+				var p pen
+				p.load(f.outlines, int(binary.LittleEndian.Uint32(f.where[4*i:])), 0, 0, true)
+				across, stems, beside := p.across(), [2][]stem{}, [2][]bool{} // by the stem and the next
+				for way := range stems {
+					p.stroke(way, f.wide)
+					stems[way] = slices.Clone(p.stems)
+					for k := range max(len(p.stems)-1, 0) {
+						beside[way] = append(beside[way], p.beside(p.stems[k], p.stems[k+1]))
+					}
+				}
+				mask := make([]byte, a.Width*h)
+				p.points, p.ends = p.points[:0], p.ends[:0]
+				p.draw(mask, a, i, a.Width)
+				for way, stems := range stems {
+					axis := &a.lay[way]
+					at := func(s stem) int { // the column or row its middle is in
+						at := (s.from + s.to) / 2
+						if !slices.ContainsFunc(p.nodes[way], func(n node) bool { return n.from == s.from }) && way == 0 && spares(a.Width) {
+							at -= f.wide / int32(2*a.Width) // the glyph is moved
+						}
+						n := int(laid(p.nodes[way], axis.scale, at) >> 8)
+						if way == 1 {
+							n = int(axis.edges[1].to/one) - 1 - n
+						}
+						return n
+					}
+					n := len(stems)
+					if n < 2 {
+						continue
+					}
+					if low, high := at(stems[0]), at(stems[n-1]); max(high-low, low-high) < 2*(n-1) {
+						continue // no room for one between any two
+					}
+					for k, s := range stems[1:] {
+						if beside[way][k] {
+							continue
+						}
+						from, to := min(at(stems[k]), at(s)), max(at(stems[k]), at(s))
+						apart := false
+						for line := 0; line < len(mask)/[2]int{a.Width, h}[way] && !apart; line++ {
+							pixel := func(n int) byte {
+								if way == 0 {
+									return mask[line*a.Width+n]
+								}
+								return mask[n*a.Width+line]
+							}
+							ends := min(pixel(from), pixel(to))
+							for n := from + 1; n < to; n++ {
+								apart = apart || pixel(n) < ends && ends-pixel(n) >= ends/4
+							}
+						}
+						if told++; !apart {
+							t.Errorf("%s, %dx%d: %c has nothing clear between two strokes, way %d", file, a.Width, h, r, way)
+						}
+					}
+				}
+				if across < 3 && (a.Width == 4 || a.Width == 5 && len(stems[0]) > 1) {
+					for y := range h {
+						if mask[y*a.Width+a.Width-1] > 0 {
+							t.Errorf("%s, %dx%d: %c reaches the next letter", file, a.Width, h, r)
+							break
+						}
+					}
+				}
+			}
+		}
+		if told < 1000 {
+			t.Errorf("%s: %d pairs of strokes were looked at", file, told)
+		}
+	}
+}
+
+// TestASmallLettersStrokesAreInColumns: in five columns three strokes across take them all and one
+// alone the middle's, in four a letter the first three, a tilde two rows; and dots keep their pitch
+func TestASmallLettersStrokesAreInColumns(t *testing.T) {
+	f := hack(t, "hack.bin")
+	for _, c := range []struct {
+		r      rune
+		height int
+		want   string // the rows, # half of a pixel and more, + less and . next to nothing
+	}{
+		{'m', 9, "..... ..... ####+ #.#.# #.#.# #.#.# #.#.# ..... ....."},
+		{'T', 9, "##### ..#.. ..#.. ..#.. ..#.. ..#.. ..#.. ..... ....."},
+		{'n', 9, "..... ..... ###+. #..#. #..#. #..#. #..#. ..... ....."},
+		{'c', 9, "..... ..... +##+. #.... #.... #.... +##+. ..... ....."},
+		{'n', 8, ".... .... ##+. #.#. #.#. #.#. .... ...."},
+		{'T', 8, ".... ###. .#.. .#.. .#.. .#.. .... ...."},
+		{'~', 8, ".... .... .... ++.# #+#+ .... .... ...."},
+		{'⣿', 7, "#.#. .... #.#. .... #.#. .... #.#."},
+	} {
+		a, got := f.Strike(c.height), strings.Builder{}
+		for i, shade := range levels(f, c.r, a.Width, a.Height) {
+			if i > 0 && i%a.Width == 0 {
+				got.WriteByte(' ')
+			}
+			got.WriteByte(".+#"[min(shade/12, 1)+shade/32-shade/64])
+		}
+		if got.String() != c.want {
+			t.Errorf("%dx%d: %c is drawn %s, want %s", a.Width, a.Height, c.r, got.String(), c.want)
+		}
+	}
+}
+
+// TestBoldIsHeavierAtEverySize: letters have a tenth more ink in bold, the smallest among them
+func TestBoldIsHeavierAtEverySize(t *testing.T) {
+	regular, bold := hack(t, "hack.bin"), hack(t, "hack-bold.bin")
+	for h := 7; h <= 24; h++ {
+		ink := func(f *Font) (sum int) {
+			for r := 'a'; r <= 'z'; r++ {
+				for _, shade := range levels(f, r, f.Strike(h).Width, h) {
+					sum += int(shade)
+				}
+			}
+			return sum
+		}
+		if a, b := ink(regular), ink(bold); 10*b < 11*a {
+			t.Errorf("a line of %d has %d of ink in bold and %d without", h, b, a)
 		}
 	}
 }

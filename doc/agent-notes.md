@@ -234,7 +234,7 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   strokes are found in its counters. A glyph of the tool's own is given clockwise.
 - An edge's place is its longest piece's, not the mean of its points': a U's right stem has a
   curve's point 6 units off it, which put it a sixteenth of a pixel off at 15 to 17 wide.
-- What a change of the fitting does is seen on a sheet of every rune at 6x12, 8x16 and 9x18 (an
+- What a change of the fitting does is seen on a sheet of every rune at 4x7, 5x9, 6x12, 8x16 and 9x18 (an
   overlay test that writes a raster's `Pix`, tiled by Pillow twice over), and by `glyph`'s test
   of the points past the cell, which found each case of two strokes with no room for both.
 - FreeType's own drawings to set beside it come from `freetype-py`: `FT_LOAD_TARGET_LIGHT` is
@@ -304,6 +304,8 @@ techniques, a bullet each. Delete a note the code has since made impossible.
 - `SetKeyboardState` sets the keys of the calling OS thread, which Go hands the
   next test that locks one: a test that holds keys lets go of them as it returns,
   or `held()` reads them into that test's events, as one run in three did.
+- `XGetImage` reads what lies over a window in its place, and Xvfb puts a new one at 0,0 over the last: two
+  windows are compared by reading the first before the second opens.
 - What a 1:1 blit must show is checked without a screen: draw the frame with
   `glyph.Raster` at the cell's size, write it as a PNG, and `compare -metric AE`
   it with `import -window <id>` of the window's client area.
@@ -368,6 +370,8 @@ techniques, a bullet each. Delete a note the code has since made impossible.
 - `glyph`'s own tests lower `most` to a few slots; the window's and the view's have the real
   29,127 at 12x24, filled in ten frames by a face that costs nothing and a grid larger than the
   window, whose cells outside take slots as any.
+- A row of the window's benchmarks takes one of two times, a third apart, while anything else runs on the
+  machine, on other cores too: five rounds beside a few builds showed +36 % where there was no change.
 - A sub-benchmark's name is split at each `/`, and so is `-bench`: `-bench
   'Present/.*/cell=18x36'`, not `'Present/.*18x36'`.
 - v0.19.0 against v0.18.2, Xvfb with llvmpipe on two threads, the two builds and

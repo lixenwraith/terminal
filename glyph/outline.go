@@ -43,10 +43,15 @@ type node struct{ from, to int32 }
 // axis is how a face lies in a cell one way, from the line letters stand on or the left edge
 type axis struct {
 	scale scale
-	edges [2]node // the cell's
+	thin  int32   // the least a stroke takes
+	edges [2]node // the cell's, or those of the columns a glyph keeps to
 	zones [5]node // the heights letters share, each on a whole pixel
 	lines [6]node // the edges of box drawing's lines
 }
+
+// narrow is the columns that three strokes a pixel wide, what is clear between them and to the next
+// letter take: in a cell of fewer a stroke is not widened to a pixel, but to faint alone
+const narrow, faint = 6, one * 3 / 4
 
 // layout is how a face lies in a cell of w by h pixels: upright strokes and level ones
 type layout [2]axis
@@ -60,6 +65,9 @@ func (m *measures) layout(w, h int) (l layout) {
 	tall := max(1, int32((4*int64(small)*int64(w)+3*int64(m.wide))/(4*int64(m.wide))))
 	x, y := &l[0], &l[1]
 	x.scale, y.scale = scale{int32(w), m.wide}, scale{tall, small}
+	if x.thin, y.thin = one, one; w < narrow {
+		x.thin, y.thin = faint, faint
+	}
 	up := int32(baseline(h)) * one
 	x.edges = [2]node{{0, 0}, {m.wide, int32(w) * one}}
 	y.edges = [2]node{{m.heights[0], up - int32(h)*one}, {m.heights[5], up}}
@@ -68,8 +76,11 @@ func (m *measures) layout(w, h int) (l layout) {
 	}
 	// A light line is as thick as an underline, a heavy one twice that about it, and a
 	// double's two lie on either side of where it would
-	thick := int32(max(1, (h+8)/16))
-	for i, light := range [2]int32{(int32(w) - thick + 1) / 2, int32(h) - (int32(h)-thick+1)/2 - thick} {
+	thick, middle := int32(max(1, (h+8)/16)), int32(w)
+	if spares(w) { // about the middle of the columns letters have
+		middle--
+	}
+	for i, light := range [2]int32{(middle - thick + 1) / 2, int32(h) - (int32(h)-thick+1)/2 - thick} {
 		heavy := light - (thick+1)/2 // a column left of the middle or a row above it, where it cannot be there
 		if i == 1 {
 			heavy = light - thick/2
@@ -81,6 +92,10 @@ func (m *measures) layout(w, h int) (l layout) {
 	return l
 }
 
+// spares is whether a cell so many columns wide keeps its last one clear between two letters: of
+// fewer it has none to spare, and of more letters leave one as they lie
+func spares(w int) bool { return w == narrow-2 || w == narrow-1 }
+
 // edge is where an outline runs along a line of one axis, from lo to hi on the other
 type edge struct {
 	at, lo, hi int32
@@ -88,7 +103,7 @@ type edge struct {
 }
 
 // stem is a stroke between two edges, long units of them side by side
-type stem struct{ from, to, long int32 }
+type stem struct{ from, to, long, begins, ends int32 } // the last two are which of the edges found
 
 // pen draws the glyphs of outline fonts: what one goroutine keeps between two of them
 type pen struct {
@@ -189,6 +204,9 @@ func (p *pen) draw(mask []byte, a *Atlas, i, width int) bool {
 func braille(mask []byte, dots, w, h int) (inked bool) {
 	clear(mask)
 	px, py := max(1, w/2), max(1, h/4)
+	if h < 2*narrow {
+		py = max(1, (h+1)/4) // of 7 rows two each, one short
+	}
 	dx, dy := max(1, px/2), max(1, py/2)
 	for bit := range 8 {
 		if dots>>bit&1 == 0 {
@@ -213,15 +231,34 @@ func braille(mask []byte, dots, w, h int) (inked bool) {
 // by what all such share, so that an arm meets its neighbor's.
 func (p *pen) fit(r rune, l *layout, wide int32) {
 	square := false // every corner on a whole pixel
+	lines, blocks, status := r >= 0x2500 && r < 0x2580, r >= 0x2580 && r < 0x25a0, r >= 0xe0b0 && r < 0xe0b4
+	if w := l[0].edges[1].to; spares(int(w/one)) && !lines && !blocks && !status && p.across() < 3 {
+		// Half a pixel to the left a letter lies in all columns but the last. Five have one with no
+		// stroke at either side as it is too, its middle a column's, where it lies in them no less so.
+		p.stroke(0, wide)
+		if s := l[0].scale; w == 4*one || len(p.stems) > 1 || p.astray(s, -one/2) < p.astray(s, 0) {
+			for i := range p.points {
+				p.points[i].x -= wide / (2 * s.pixels)
+			}
+			kept := *l
+			kept[0].edges[1].to = w - one
+			l = &kept
+		}
+	}
 	for way := range l {
 		axis := &l[way]
 		switch {
-		case r >= 0x2500 && r < 0x2580:
+		case lines:
 			p.nodes[way] = append(append(append(p.nodes[way][:0], axis.edges[0]), axis.lines[:]...), axis.edges[1])
 			square = (r < 0x2571 || r > 0x2573) && !slices.ContainsFunc(p.points, func(p point) bool { return !p.on })
-		case r >= 0x2580 && r < 0x25a0, r >= 0xe0b0 && r < 0xe0b4: // blocks, and the triangles of a status line
+		case blocks:
+			p.nodes[way], square = append(p.nodes[way][:0], axis.edges[:]...), true
+			foot, top := axis.edges[0], axis.edges[1]
+			if eighth := (top.from - foot.from) / 8; axis.scale.of(eighth) <= one/2 { // a pixel all the same
+				p.nodes[way] = slices.Insert(p.nodes[way], 1, node{foot.from + eighth, foot.to + one}, node{top.from - eighth, top.to - one})
+			}
+		case status: // its triangles
 			p.nodes[way] = append(p.nodes[way][:0], axis.edges[:]...)
-			square = r < 0x25a0
 		default:
 			p.stroke(way, wide)
 			p.place(way, axis, wide)
@@ -253,6 +290,57 @@ func laid(nodes []node, s scale, v int32) int32 {
 	}
 	a, b := nodes[i-1], nodes[i]
 	return a.to + int32(int64(b.to-a.to)*int64(v-a.from)/int64(b.from-a.from))
+}
+
+// across is how many strokes lie side by side in a glyph: the most that a quarter of its level
+// lines cross
+func (p *pen) across() int {
+	low, high := p.points[0].y, p.points[0].y
+	for _, q := range p.points {
+		low, high = min(low, q.y), max(high, q.y)
+	}
+	var edges [16]int // that each of so many lines crosses
+	first := 0
+	for _, end := range p.ends {
+		contour := p.points[first:end]
+		first = end
+		for i, q := range contour {
+			a, b := onto(contour, (i+len(contour)-1)%len(contour)), onto(contour, i)
+			middle := b
+			if !q.on {
+				middle.y = (a.y + 2*q.y + b.y) / 4
+			}
+			for k := range edges {
+				y := low + (high-low)*int32(2*k+1)/int32(2*len(edges))
+				if (a.y < y) != (middle.y < y) {
+					edges[k]++
+				}
+				if (middle.y < y) != (b.y < y) {
+					edges[k]++
+				}
+			}
+		}
+	}
+	slices.Sort(edges[:])
+	return edges[len(edges)*3/4] / 2
+}
+
+// astray is how much of the stems found lies past the pixel that has the most of each, were the
+// glyph moved by so much
+func (p *pen) astray(px scale, by int32) (past int32) {
+	for _, s := range p.stems {
+		from, to := px.of(s.from)+by, px.of(s.to)+by-1
+		if from&^(one-1) != to&^(one-1) {
+			past += min(one-from&(one-1), to&(one-1)+1)
+		}
+	}
+	return past
+}
+
+// beside is whether of two of the stems found neither lies over the other, as a tilde's
+func (p *pen) beside(a, b stem) bool {
+	over, under := p.edges[a.ends], p.edges[b.begins]
+	return min(over.hi, under.hi) <= max(over.lo, under.lo)
 }
 
 // flat is how far apart on an axis two points on one edge lie at most
@@ -304,15 +392,15 @@ func (p *pen) stroke(way int, wide int32) {
 			i = max(next-1, i+1)
 		}
 	}
-	for _, a := range p.edges {
+	for i, a := range p.edges {
 		if !a.begins {
 			continue
 		}
-		s := stem{a.at, a.at + wide/3, 0}
-		for _, b := range p.edges {
+		s := stem{from: a.at, to: a.at + wide/3, begins: int32(i)}
+		for i, b := range p.edges {
 			long := min(a.hi, b.hi) - max(a.lo, b.lo)
 			if !b.begins && b.at > a.at && b.at < s.to && long >= wide/30 && 4*long >= min(a.hi-a.lo, b.hi-b.lo) {
-				s.to, s.long = b.at, long
+				s.to, s.long, s.ends = b.at, long, int32(i)
 			}
 		}
 		if s.long > 0 {
@@ -334,12 +422,12 @@ func (p *pen) stroke(way int, wide int32) {
 	p.stems = p.stems[:n]
 }
 
-// thick is a stroke's pixels: one at least, and a share of the next left out where it would be
-// the faintest or taken whole where it nearly is, as from three on
-func thick(w int32) int32 {
+// thick is a stroke's pixels: thin at least, and past one a share of the next left out where it
+// would be the faintest or taken whole where it nearly is, as from three on
+func thick(w, thin int32) int32 {
 	switch part := w % one; {
 	case w < one:
-		return one
+		return max(w, thin)
 	case w >= 3*one:
 		return whole(w)
 	case part < one*5/32:
@@ -390,7 +478,7 @@ func (p *pen) place(way int, axis *axis, wide int32) {
 		high.to, highHeld = top.to, highHeld || high.from >= top.from || px(high.from) > top.to
 	}
 	lay := func(s stem) (at, w int32) { // where its first pixel starts, and how wide it is
-		w = thick(px(s.to) - px(s.from))
+		w = thick(px(s.to)-px(s.from), axis.thin)
 		at = whole((px(s.from) + px(s.to) - w) / 2)
 		if to, ok := pinned(zones, s.from, wide); ok {
 			at = to
@@ -406,10 +494,10 @@ func (p *pen) place(way int, axis *axis, wide int32) {
 		return max(min(at, top.to-w), foot.to), w
 	}
 	gap := func(a, b stem) int32 { // what stays clear between two: a pixel where there was most of one
-		if px(b.from)-px(a.to) > one*2/5 {
-			return one
+		if px(b.from)-px(a.to) <= one*2/5 || axis.thin < one && p.beside(a, b) {
+			return 0
 		}
-		return 0
+		return one
 	}
 	add := func(s stem, at, w int32) { nodes = append(nodes, node{s.from, at}, node{s.to, at + w}) }
 	up := func(v int32) int32 { return (v + one - 1) &^ (one - 1) } // to a whole pixel
@@ -467,22 +555,12 @@ func (p *pen) fill(mask []byte, w, h int) (inked bool) {
 	for _, end := range p.ends {
 		contour := p.points[first:end]
 		first = end
-		// Between two points a curve bends to it passes midway
-		to := func(i int) point {
-			q := contour[i]
-			if next := contour[(i+1)%len(contour)]; !q.on && next.on {
-				return next
-			} else if !q.on {
-				return point{(q.x + next.x) / 2, (q.y + next.y) / 2, true}
-			}
-			return q
-		}
 		if len(contour) == 0 {
 			continue
 		}
-		at := to(len(contour) - 1)
+		at := onto(contour, len(contour)-1)
 		for i, q := range contour {
-			next := to(i)
+			next := onto(contour, i)
 			if q.on {
 				p.line(at, next, w, h)
 			} else {
@@ -502,6 +580,18 @@ func (p *pen) fill(mask []byte, w, h int) (inked bool) {
 		}
 	}
 	return inked
+}
+
+// onto is where the piece of a contour that point i ends or bends comes to: between two points a
+// curve bends to it passes midway
+func onto(contour []point, i int) point {
+	q := contour[i]
+	if next := contour[(i+1)%len(contour)]; !q.on && next.on {
+		return next
+	} else if !q.on {
+		return point{(q.x + next.x) / 2, (q.y + next.y) / 2, true}
+	}
+	return q
 }
 
 // curve adds a quadratic curve as lines, as many as keep them within a fortieth of a pixel

@@ -5,10 +5,10 @@ package window
 import (
 	"bufio"
 	"bytes"
-	"cmp"
 	"encoding/binary"
 	"fmt"
 	"image"
+	"iter"
 	"maps"
 	"math"
 	"math/bits"
@@ -1725,7 +1725,7 @@ func TestTheServerCopiesTheFramesWhereGLRunsOnTheCPUOrNotAtAll(t *testing.T) {
 // all, or rows that moved, the window shows the frame glyph.Raster draws, pixel for
 // pixel, by GL or by the X server's copy, having taken what changed alone; the copy
 // leaves black what a frame a zoom shrank leaves of the window, and follows a new
-// raster
+// raster; and so of the probe, at every cell from the font's own to the smallest
 func TestTheWindowShowsTheRastersPixels(t *testing.T) {
 	screen(t)
 	for _, with := range presenters {
@@ -1737,7 +1737,7 @@ func TestTheWindowShowsTheRastersPixels(t *testing.T) {
 			if err != nil {
 				t.Skip(err)
 			}
-			defer w.release()
+			defer func() { w.release() }()
 			p, scrolled := newPlayer(cfg), 0
 			show := func(k int) {
 				t.Helper()
@@ -1763,6 +1763,19 @@ func TestTheWindowShowsTheRastersPixels(t *testing.T) {
 			w.recell()
 			p.step(1)
 			show(26)
+			if with == "cells" { // of which TestAGPUDrawsACellAsTheRasterDoes has the probe
+				return
+			}
+			w.release()
+			if w, err = openWith(Config{Title: "test", Font: atlas.HackFamily(), Cols: 52, Rows: 19, OddLines: true}, with); err != nil {
+				t.Fatal(err)
+			}
+			for height := 24.; height >= 7; height-- {
+				for page, frame := range probes(w, height) {
+					cols, _ := w.Size()
+					holds(t, w, frame, cols, len(frame)/cols, page, image.Rectangle{})
+				}
+			}
 		})
 	}
 }
@@ -1986,8 +1999,8 @@ func (s *taker) release()       {}
 // TestAGPUDrawsACellAsTheRasterDoes: the probe's cells, every glyph of each face and of
 // those read at run time under each color rule and line, a pair among them, and the
 // cursor in each shape over a pair, a glyph and one its own ground's color, in a color and in
-// none, are the raster's pixels at cells from the smallest to twice the font's own, and at one
-// of an odd height
+// none, are the raster's pixels at every cell from the smallest to the font's own, and at one
+// larger by half and one twice as large
 func TestAGPUDrawsACellAsTheRasterDoes(t *testing.T) {
 	screen(t)
 	runtime.LockOSThread()
@@ -1998,17 +2011,12 @@ func TestAGPUDrawsACellAsTheRasterDoes(t *testing.T) {
 		t.Skip(err)
 	}
 	defer w.release()
-	for _, dp := range []float64{24, 22, 16, 17, 12, 9.5, 30, 48} {
-		w.zoom(dp / cmp.Or(w.Cell(), w.own))
-		cols, rows := w.Size()
-		cells, _, lines := glyph.NewProbe(glyph.NewTexture(w.tex.Atlas()), cols).Cells()
-		for page := 0; page*rows < lines; page++ {
-			frame := cells[page*rows*cols : min((page+1)*rows, lines)*cols]
-			w.SetCursor(terminal.Cursor{})
-			w.Flush(frame, cols, len(frame)/cols)
-			w.present()
+	for _, height := range []float64{24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 30, 48} {
+		cols := 0
+		for page, frame := range probes(w, height) {
+			cols, _ = w.Size()
 			holds(t, w, frame, cols, len(frame)/cols, page, image.Rectangle{})
-			if page > 0 {
+			if page > 0 || !slices.Contains([]float64{7, 9, 12, 17, 24, 30, 48}, height) { // a cursor is tried at these
 				continue
 			}
 			for i, shape := range []terminal.CursorShape{terminal.CursorBlock, terminal.CursorUnderline, terminal.CursorBar, terminal.CursorHollow} {
@@ -2026,7 +2034,134 @@ func TestAGPUDrawsACellAsTheRasterDoes(t *testing.T) {
 			}
 		}
 		if t.Failed() {
-			t.Fatalf("at %v dp, a %dx%d cell", dp, w.cw, w.ch)
+			t.Fatalf("a cell of %dx%d", w.cw, w.ch)
+		}
+	}
+}
+
+// TestAZoomIsThePictureOfAWindowOpenedAtItsSize: zoomed out through every size to the smallest and
+// back in, a window shows at each what one opened at it shows, of the frame before the zoom and of
+// the one after, by whatever shows frames, and that is the raster's; the frame's runes come and go
+// meanwhile, wide ones, clusters and colored underlines among them, and so does the cursor
+func TestAZoomIsThePictureOfAWindowOpenedAtItsSize(t *testing.T) {
+	screen(t)
+	const own, wide, tall = 24, 300, 192
+	for _, with := range presenters {
+		t.Run(with, func(t *testing.T) {
+			runtime.LockOSThread() // for GL, a subtest's goroutine being its own
+			defer runtime.UnlockOSThread()
+			cfg := Config{Title: "test", Font: withFaces(t, atlas.HackFamily()), Cols: wide * 2 / own, Rows: tall / own, OddLines: true, Backdrop: color.RGB{R: 90, G: 10, B: 50}}
+			open := func(height int) *Window {
+				t.Helper()
+				cfg := cfg
+				if cfg.Cell = float64(height); height > 0 {
+					a := cfg.Font.Strike(height)
+					cfg.Cols, cfg.Rows = wide/a.Width, tall/a.Height
+				}
+				w, err := openWith(cfg, with)
+				if err != nil {
+					t.Skip(err)
+				}
+				name(w)
+				return w
+			}
+			rng := rand.New(rand.NewPCG(3, 4))
+			// draw has w show a frame of the grid it has, another each time, and says how a raster draws it
+			draw := func(w *Window) func(*glyph.Raster) {
+				cols, rows := w.Size()
+				cells, plane := make([]terminal.Cell, cols*rows), make([][]terminal.Extra, rows)
+				for i := range cells {
+					style := terminal.Attr(rng.IntN(2))*terminal.AttrBold | terminal.Attr(rng.IntN(2))*terminal.AttrItalic | terminal.Attr(rng.IntN(2))*terminal.AttrUnderline
+					cells[i] = terminal.Cell{Rune: '!' + rng.Int32N(0x250), Fg: color.RGB{R: uint8(rng.Uint32()), G: 200}, Bg: color.RGB{B: uint8(rng.Uint32())}, Attrs: style}
+					plane[i/cols] = append(plane[i/cols], terminal.Extra{Under: color.RGB{R: uint8(i), B: 90}, Kind: uint8(rng.IntN(3))})
+				}
+				copy(cells[cols*rng.IntN(rows):], strange())
+				at := terminal.Cursor{X: rng.IntN(cols), Y: rng.IntN(rows), Visible: true, Shape: terminal.CursorShape(rng.IntN(int(terminal.CursorHollow) + 1))}
+				w.SetCursor(at)
+				w.FlushExtras(cells, plane, cols, rows)
+				w.present()
+				return func(ref *glyph.Raster) {
+					name(ref)
+					ref.FlushExtras(cells, plane, cols, rows)
+				}
+			}
+			// The windows opened at a size come after the zoomed one, which they would lie over
+			type seen struct {
+				height, cols, rows int
+				cells              []terminal.Cell
+				plane              [][]terminal.Extra
+				cursor             terminal.Cursor
+				pix                []byte
+			}
+			var zoomed []seen
+			w := open(0)
+			defer func() { w.release() }()
+			before := draw(w)
+			shows(t, w, before, own, image.Rectangle{})
+			for step := range 2 * (own - 7) {
+				height := max(own-1-step, 7+step-(own-1-7)) // down to 7, and up again
+				w.SetCell(float64(height))
+				<-w.told
+				w.heed()
+				if cols, rows := w.Size(); w.ch != height || cols != max(w.winW/w.cw, 1) || rows != max(w.winH/w.ch, 1) {
+					t.Fatalf("a cell of %d asked for is one of %dx%d, its grid %dx%d", height, w.cw, w.ch, cols, rows)
+				}
+				shows(t, w, before, height, image.Rectangle{})
+				before = draw(w)
+				shows(t, w, before, height, image.Rectangle{})
+				cols, rows := w.Size()
+				zoomed = append(zoomed, seen{height, cols, rows, slices.Clone(w.frame), copied(w.extras), w.cursor, cellsOf(t, w)})
+			}
+			for _, z := range zoomed {
+				w.release()
+				w = open(z.height)
+				if cols, rows := w.Size(); cols != z.cols || rows != z.rows {
+					t.Fatalf("a window opened at %d has %dx%d cells, want %dx%d", z.height, cols, rows, z.cols, z.rows)
+				}
+				w.SetCursor(z.cursor)
+				w.FlushExtras(z.cells, z.plane, z.cols, z.rows)
+				if w.present(); !bytes.Equal(cellsOf(t, w), z.pix) {
+					t.Fatalf("a window zoomed to a cell of %d shows another picture than one opened at it", z.height)
+				}
+			}
+		})
+	}
+}
+
+// copied is a plane of its own
+func copied(plane [][]terminal.Extra) (copied [][]terminal.Extra) {
+	for _, row := range plane {
+		copied = append(copied, slices.Clone(row))
+	}
+	return copied
+}
+
+// cellsOf is what a window shows of its cells, centered in it
+func cellsOf(t *testing.T, w *Window) (rgb []byte) {
+	t.Helper()
+	pix := shown(t, w)
+	cols, rows := w.Size()
+	wide, tall := cols*w.cw, rows*w.ch
+	for y := range tall {
+		rgb = append(rgb, pix[(((w.winH-tall)/2+y)*w.winW+(w.winW-wide)/2)*3:][:wide*3]...)
+	}
+	return rgb
+}
+
+// probes has w show the probe of its font in a cell so many pixels high, a page of its grid after another
+func probes(w *Window, height float64) iter.Seq2[int, []terminal.Cell] {
+	return func(yield func(int, []terminal.Cell) bool) {
+		w.setCell(height)
+		w.refit()
+		cols, rows := w.Size()
+		cells, _, lines := glyph.NewProbe(glyph.NewTexture(w.tex.Atlas()), cols).Cells()
+		for page := 0; page*rows < lines; page++ {
+			frame := cells[page*rows*cols : min((page+1)*rows, lines)*cols]
+			w.SetCursor(terminal.Cursor{})
+			w.Flush(frame, cols, len(frame)/cols)
+			if w.present(); !yield(page, frame) {
+				return
+			}
 		}
 	}
 }

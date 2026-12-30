@@ -51,9 +51,10 @@ otherwise alone: a cell draws any other as the regular has it.
 ## How a glyph is drawn
 
 `Font.Strike(height)` is the font in a cell so many pixels tall and half as wide, an odd
-height's last row left between lines, as in a cell of 8 by 17: an `Atlas`. It costs nothing
-to have, and no size is stretched from another. What follows is done as a cell first asks for a
-glyph:
+height's last row left between lines, as in a cell of 8 by 17: an `Atlas`. Under 12 an odd one has
+the width and the letters of the even one above it, with a row less, as in cells of 6 by 11, 5 by
+9 and 4 by 7. It costs nothing to have, and no size is stretched from another. What follows is done
+as a cell first asks for a glyph:
 
 - An x is whole pixels tall, rounded up from a quarter of one on, and that scales every height.
   Letters stand under the first `(8*h+5)/10` rows of a cell `h` tall.
@@ -68,12 +69,29 @@ glyph:
 - What lies between moves in proportion. A pixel then has the share of it the outline covers,
   in 16 shades and 0, by whole numbers alone: every machine draws the same.
 
+Three strokes a pixel wide, what is clear between them and what is to the next letter take six
+columns. In a cell of five or four, a line under 11 pixels, a stroke is not widened to a pixel:
+
+- It is as thick as it is, three quarters of a pixel at least, in a column or a row of its own as
+  above. So a bold letter is still told from a regular one, which it is not where both are a pixel.
+- A glyph lies half a pixel further left, in all columns but the last, which is clear to the next
+  letter. In five one with no stroke at either side, a T or a v, stays about the middle column where
+  its strokes lie in columns no less so.
+- One with three strokes across or more, an m, a w, an M or a zero with its dot, takes the whole cell,
+  and a stroke with no column or row to itself is where its place in proportion has it, in shades: an
+  m's middle one in four columns, the middle one of an e's three in an x of four rows.
+- Two strokes of which neither lies over the other, a tilde's, need nothing clear between them.
+
+Four columns are the least that hold two strokes, what is between them and a column to the next
+letter, and seven rows an x of four, two over it and one under: so Hack's smallest cell is 4 by 7.
+
 What joins the next cell's goes by one grid of the size and by no stroke of its own: box
 drawing (U+2500 to U+257F) by the lines of the header, a light one as thick as an underline, a
 heavy one twice that and a double's two on either side of where the light one lies, its
 corners on whole pixels but in an arc or a diagonal; blocks and the triangles of a status line
-(U+2580 to U+259F, U+E0B0 to U+E0B3) by the cell's own edges. Two kinds have no outline in the
-file: ░▒▓ cover a quarter, a half and three quarters of every pixel, and braille's dots are
+(U+2580 to U+259F, U+E0B0 to U+E0B3) by the cell's own edges, an eighth a pixel at least. In four
+columns the lines lie about the second, the middle of a letter's three. Two kinds have no outline in
+the file: ░▒▓ cover a quarter, a half and three quarters of every pixel, and braille's dots are
 squares in a grid of two by four whose pitch runs on into the next cell.
 
 ## A face read at run time
@@ -106,9 +124,9 @@ call a raster and a texture make of it.
 ## What is kept
 
 - The glyphs of a size, the font's own and its faces', are drawn as frames first name them and
-  kept, a slot of the cell's size a column, in 8 MiB at most, taken as they fill: 116,508 slots
-  at 6x12, 29,127 at 12x24 and 1,820 at 48x96, where a screen of 3840x2160 has 115,200 cells,
-  28,800 and 1,760. At its most a texture gives up at once every slot that no cell of the frame
+  kept, a slot of the cell's size a column, in 8 MiB at most, taken as they fill: 299,593 slots
+  at 4x7, 116,508 at 6x12, 29,127 at 12x24 and 1,820 at 48x96, where a screen of 3840x2160 has
+  295,680 cells, 115,200, 28,800 and 1,760. At its most a texture gives up at once every slot that no cell of the frame
   it is drawing holds. A font with no face to ask has room for its own glyphs and no more.
 - A glyph past the most of a frame that holds as many by itself is ▯ in a texture. A raster
   draws it at each cell.
@@ -263,9 +281,9 @@ are too near each other to tell, white, or black over a light background
 
 `Font.Sizes` is the smallest cell a font reads in and its own. `Font.Cell(density, dp)` is the
 font in a cell `dp` tall on a screen of `density` pixels a dp: whole pixels, twice as many high
-as wide, and never under the smallest. With no zoom kept, a window draws at the font's own size
+as wide, and never under the smallest that is, 4 by 8 in Hack. With no zoom kept, a window draws at the font's own size
 and an Android view at `android.DefaultCell`. `Zoom.Scale` steps a zoom within its range and
-stops at the smallest cell; the zero `Zoom` keeps the cell. When a zoom comes to another size,
+stops at that cell; the zero `Zoom` keeps the cell. When a zoom comes to another size,
 the host takes that size's `Texture` from its `Textures`, or a raster of it, and where its
 drawer runs elsewhere hands its encoder to `Frames.SetEncoder`: the next frame is whole, in the
 new slots.

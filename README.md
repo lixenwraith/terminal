@@ -216,15 +216,15 @@ built for other targets too opens the window in a file under that constraint.
   these as keys: the zoom's with no range named, the paste's with
   `Config.NoPasteChords`, and F11 and Alt+Enter with `Config.NoFullscreenChords`.
 - `SetCell` zooms from the program, on any goroutine and whatever `Config.Zoom` is:
-  a cell's height in dp, 0 for the font's own, kept from the font's smallest (12 dp in
-  Hack at `Config.Scale` 1) to four times its own (96). A cell is twice as many pixels
-  high as wide, or with `Config.OddLines` as many high as asked, one of 17 being 8 wide,
-  and each glyph is drawn for it. `Cell` reads the size that holds, and the grid
-  follows as an `EventResize`. `Density` says how many pixels a dp is, `Config.Scale`
-  times the display's own scale on Windows and Wayland, so a cell `n` pixels high is one of
-  `n/Density()`. Where a cell is larger than the window the grid is one column or one
-  row, the cell cut at the window's edges. The window keeps its size, and an edge
-  dragged from then on stops at whole cells
+  a cell's height in dp, 0 for the font's own, kept from the font's smallest (8 dp in
+  Hack at `Config.Scale` 1, or 7 with `Config.OddLines`) to four times its own (96). A cell
+  is twice as many pixels high as wide, or with `Config.OddLines` as many high as asked, one
+  of 17 being 8 wide and one of 9 being 5, and each glyph is drawn for it. `Cell` reads
+  the size that holds, and the grid follows as an `EventResize`. `Density` says how many
+  pixels a dp is, `Config.Scale` times the display's own scale on Windows and Wayland, so
+  a cell `n` pixels high is one of `n/Density()`. Where a cell is larger than the window
+  the grid is one column or one row, the cell cut at the window's edges. The window keeps
+  its size, and an edge dragged from then on stops at whole cells
   ([doc/window.md](doc/window.md#the-cell-and-the-window-manager)).
 - `SetFullscreen` takes the window to full screen and back, whatever
   `Config.NoFullscreenChords` is: on Windows over its monitor, and else by asking

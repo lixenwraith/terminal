@@ -33,8 +33,9 @@ Each host that draws was run without its real hardware:
   server of the other byte order, a visual with red in the low byte; `SetCell` and a
   server that goes away on a GPU, and `SetFullscreen` under a manager but openbox.
 - The window on Wayland: its tests under sway 1.9 with no screen, pixel for pixel under Hyprland
-  0.57.2 in an emulated machine, and on a desktop's Hyprland by its GPU, by hand too. Not run: a
-  machine that sleeps, NVIDIA's driver so far as is known, KWin, FreeBSD, two screens of two scales.
+  0.57.2 in an emulated machine, and on two desktops by NVIDIA's driver: Hyprland, pixel for pixel and
+  by hand, and GNOME, by hand. Not run: a machine that sleeps, another maker's GPU, KWin, FreeBSD, two
+  screens of two scales.
 - The Android view: its tests, and a Go drawer over its texture. A pinch, each step
   of which is a size of its own, under a drawer's own thread, what it costs there, and the
   styles and a `Take`'s slots as a Java one paints them, need an app on a device.
@@ -535,9 +536,9 @@ pixels Mesa hands the window as 16-bit ones. Closes with the config whose
 - Affected files: `window/gl.go` (`drawer.show`)
 
 `SetCell` from the font's smallest cell to its largest has the last frame
-drawn eight times as wide until the program draws the new grid: 30,720 pixels in a
-4K window, past the 16,384 many a GPU's viewport ends at, so a quarter of the window
-shows no cell for that frame. The raster is handed no cells that lie outside the window
+drawn twelve times as wide until the program draws the new grid: 46,080 pixels in a
+4K window, past the 16,384 many a GPU's viewport ends at, so the window shows no cell
+for that frame. The raster is handed no cells that lie outside the window
 (`rasterize`). Closes with the cells' drawer handed the frame less those too.
 
 ## `canvas.Light` tones and blurs by itself

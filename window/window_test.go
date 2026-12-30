@@ -95,8 +95,8 @@ func TestAZoomStepScalesTheWindowsCell(t *testing.T) {
 		{100, true, 40, 40, 80, 24, 12},  // to the most
 		{in, false, 40, 40, 80, 24, 12},  // and no further
 		{0.25, true, 10, 10, 20, 96, 48}, // under the font's own
-		{0.01, true, 6, 6, 12, 160, 80},  // to the smallest cell's pixels, the least
-		{out, false, 6, 6, 12, 160, 80},  // and never under them
+		{0.01, true, 4, 4, 8, 240, 120},  // to the smallest cell's pixels, the least
+		{out, false, 4, 4, 8, 240, 120},  // and never under them
 		{0, true, 0, 24, 48, 40, 20},     // back to the font's own
 		{0, false, 0, 24, 48, 40, 20},    // where it already is
 		{out, true, 22, 22, 44, 43, 21},  // a step out
@@ -115,8 +115,14 @@ func TestAZoomStepScalesTheWindowsCell(t *testing.T) {
 
 // TestSetCellKeepsToTheFontsRange: a cell a program names holds from the font's
 // smallest to four times its own, with no range of the player's, and Cell
-// reads it at once, the last of several; the grid follows and has one cell at least
+// reads it at once, the last of several; the grid follows and has one cell at least.
+// The smallest has a pixel less with OddLines
 func TestSetCellKeepsToTheFontsRange(t *testing.T) {
+	odd := newWindow(Config{Font: atlas.Hack(), Cols: 40, Rows: 20, Scale: 2, OddLines: true})
+	odd.SetCell(1)
+	if odd.setCell(odd.Cell()); odd.Cell() != 3.5 || odd.cw != 4 || odd.ch != 7 {
+		t.Errorf("with OddLines the smallest is %v dp, a %dx%d cell, want 3.5 and 4x7", odd.Cell(), odd.cw, odd.ch)
+	}
 	w := newWindow(Config{Font: atlas.Hack(), Cols: 40, Rows: 20, Scale: 2})
 	for _, c := range []struct {
 		ask        float64
@@ -127,8 +133,8 @@ func TestSetCellKeepsToTheFontsRange(t *testing.T) {
 	}{
 		{30, 960, 960, 30, 30, 60, 32, 16},
 		{9, 960, 960, 9, 9, 18, 106, 53},
-		{1, 960, 960, 6, 6, 12, 160, 80}, // under the smallest cell's pixels
-		{math.Inf(-1), 960, 960, 6, 6, 12, 160, 80},
+		{1, 960, 960, 4, 4, 8, 240, 120}, // under the smallest cell's pixels
+		{math.Inf(-1), 960, 960, 4, 4, 8, 240, 120},
 		{97, 960, 960, 96, 96, 192, 10, 5}, // past four of the font's own
 		{math.Inf(1), 960, 960, 96, 96, 192, 10, 5},
 		{96, 95, 400, 96, 96, 192, 1, 2}, // wider than the window
@@ -157,19 +163,23 @@ func TestSetCellKeepsToTheFontsRange(t *testing.T) {
 
 // TestACellOfTheDisplaysPixelsIsAsManyHigh: a cell n pixels over Density high is n high, at
 // every scale a display has, and twice its width; with OddLines an odd n is too, as wide as one
-// a pixel less
+// a pixel less, or under 12 a pixel more
 func TestACellOfTheDisplaysPixelsIsAsManyHigh(t *testing.T) {
 	for _, density := range []float64{1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 3, 3.5} {
 		for _, odd := range []bool{false, true} {
 			w := newWindow(Config{Font: atlas.Hack(), Cols: 40, Rows: 20, OddLines: odd})
 			w.density = density // as a display's scale leaves it
-			for n := 12; n <= 96; n++ {
+			for n := 7; n <= 96; n++ {
 				if n%2 > 0 && !odd {
 					continue
 				}
+				wide := n / 2
+				if n < 12 {
+					wide = (n + 1) / 2
+				}
 				w.SetCell(float64(n) / w.Density())
 				w.setCell(w.Cell())
-				if w.ch != n || w.cw != n/2 {
+				if w.ch != n || w.cw != wide {
 					t.Errorf("%d pixels at %v to a dp, odd lines %v: a %dx%d cell", n, density, odd, w.cw, w.ch)
 				}
 			}
@@ -239,8 +249,8 @@ func (marked) Cover(mask []byte, runes []rune, _, _, _ int) bool {
 // BenchmarkPresent times a frame through the window: copy, raster or records and the host's
 // present, by each presenter it has, finished before the next frame, which changes none of its
 // cells, a seventh, every one, or moves them a row, or is all wide runes, each drawn before or
-// none. Its shapes are a window's pixels and its cell, the font's own 12x24, twice that or
-// half as large again. swap-ns/op is the part GL's swaps took.
+// none. Its shapes are a window's pixels and its cell, the font's own 12x24, twice that, half as
+// large again, half as large and the smallest. swap-ns/op is the part GL's swaps took.
 func BenchmarkPresent(b *testing.B) {
 	for _, shape := range []struct {
 		name string
@@ -251,6 +261,8 @@ func BenchmarkPresent(b *testing.B) {
 		{"3840x2160/cell=24x48", Config{Cols: 160, Rows: 45, Scale: 2}},
 		{"1908x1080/cell=18x36", Config{Cols: 106, Rows: 30, Cell: 36}},
 		{"3834x2160/cell=18x36", Config{Cols: 213, Rows: 60, Cell: 36}},
+		{"1920x1080/cell=6x12", Config{Cols: 320, Rows: 90, Cell: 12}},
+		{"1920x1078/cell=4x7", Config{Cols: 480, Rows: 154, Cell: 7, OddLines: true}},
 	} {
 		for _, load := range []struct {
 			name  string
@@ -371,7 +383,7 @@ func BenchmarkZoom(b *testing.B) {
 			i++
 		}
 	}
-	for _, height := range []float64{12, 18, 24} {
+	for _, height := range []float64{7, 12, 18, 24} {
 		for _, load := range []struct {
 			name  string
 			frame []terminal.Cell
@@ -381,7 +393,7 @@ func BenchmarkZoom(b *testing.B) {
 					b.Run(fmt.Sprintf("line=%v/%s/again=%v/presenter=%s", height, load.name, again, with), func(b *testing.B) {
 						runtime.LockOSThread()
 						defer runtime.UnlockOSThread()
-						w, finish := benchWindow(b, Config{Title: "bench", Font: font, Cols: cols, Rows: rows, Cell: height}, with)
+						w, finish := benchWindow(b, Config{Title: "bench", Font: font, Cols: cols, Rows: rows, Cell: height, OddLines: true}, with)
 						defer w.release()
 						w.Flush(load.frame, cols, rows)
 						w.present()

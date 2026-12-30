@@ -55,8 +55,8 @@ func TestAStyledFaceHoldsWhatItDrawsOtherwiseThanTheRegular(t *testing.T) {
 		t.Error("Hack has a face besides the regular")
 	}
 	least, own := Hack().Sizes()
-	if least != 12 || own != 24 {
-		t.Errorf("Hack is from %d pixels a line, %d its own, want 12 and 24", least, own)
+	if least != 7 || own != 24 {
+		t.Errorf("Hack is from %d pixels a line, %d its own, want 7 and 24", least, own)
 	}
 	family := HackFamily()
 	for name, face := range map[string]*glyph.Font{"bold": family.Bold, "italic": family.Italic, "bold italic": family.BoldItalic} {
@@ -120,7 +120,8 @@ func TestACellDrawsTheRuneFlushWould(t *testing.T) {
 
 // Box drawing joins from cell to cell at every size, to the pixel: on each edge of its cell a
 // glyph has what it has there in a large one, nothing or a line, light, heavy or double, on the
-// same pixels as every other; the lines apart from each other, solid and as thick each way
+// same pixels as every other; the lines apart from each other, solid and as thick each way. In four
+// columns the first is an upright heavy or double line's too, and an arc bends in it already
 func TestABoxsLinesMeetTheirNeighborsAtEverySize(t *testing.T) {
 	kinds := [2][4]rune{{' ', '─', '━', '═'}, {' ', '│', '┃', '║'}} // by whether the edge is a row
 	at := map[rune][4]int{}                                         // the kind of line at a glyph's left, right, top and foot
@@ -162,7 +163,11 @@ func TestABoxsLinesMeetTheirNeighborsAtEverySize(t *testing.T) {
 			}
 			var found [4]int
 			for e := range found {
-				if found[e] = slices.Index(lines[e/2][:], edge(r, e)); found[e] < 0 {
+				reaches := edge(r, e)
+				if found[e] = slices.Index(lines[e/2][:], reaches); found[e] < 0 && w == 4 && e == 0 && covers(reaches, lines[0][at[r][e]]) {
+					found[e] = at[r][e]
+				}
+				if found[e] < 0 {
 					t.Errorf("%dx%d: %c is at edge %d as no line is: %x", w, h, r, e, edge(r, e))
 				}
 			}
@@ -177,9 +182,19 @@ func TestABoxsLinesMeetTheirNeighborsAtEverySize(t *testing.T) {
 	}
 }
 
+// covers is whether a has every pixel b has, three quarters of it at least
+func covers(a, b string) bool {
+	for i := range b {
+		if a[i] < b[i]/4*3 {
+			return false
+		}
+	}
+	return true
+}
+
 // heights is lines from the smallest to four times the font's own, odd ones among them
 func heights() (heights []int) {
-	for h := 12; h <= 96; h++ {
+	for h, _ := Hack().Sizes(); h <= 96; h++ {
 		heights = append(heights, h)
 	}
 	return heights
