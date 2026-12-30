@@ -172,8 +172,9 @@ two runs of 100: 2.0 and 2.1 ms, on X11 with `XMODIFIERS=@im=ibus` 2.3 and 2.4, 
   are `glyph.Raster`'s at any zoom, and the raster draws none.
 - A glyph is in the mask, the font's own and what the faces of a `Fallback` draw, from the
   frame that first names it at the size: none is drawn that no frame did. The mask's texture
-  is made with room for the 8 MiB of them a size may come to have, or for all the font holds
-  where that is less; the window's own memory of them grows as they come.
+  has room for 512 slots as a size is first drawn, whatever the font. A frame whose glyphs have
+  no room in it has it made anew, twice as large, and filled from the window's own memory of
+  them, up to the 8 MiB a size may come to have, or to all the font holds where that is less.
 - A zoom goes by the size's own `glyph.Texture`, which the window keeps as it leaves
   ([glyph](../glyph/README.md#what-is-kept)): one come back to is uploaded as it was.
 - A frame is the records of the cells it changed (`terminal.Frames`) and
@@ -186,6 +187,8 @@ two runs of 100: 2.0 and 2.1 ms, on X11 with `XMODIFIERS=@im=ibus` 2.3 and 2.4, 
 - A cluster's runes reach the window by `SetCluster`, from any goroutine, and wait for its
   next frame: its thread, which alone draws, gives those named since to the masks of every
   size ahead of the frame.
+- A face that has more than it had, as one that finds its fonts once it is asked, has the window's
+  `AskAgain` called, from any goroutine: the next frame is whole, and asks for what none had alone.
 - Where the renderer is the CPU's (llvmpipe, softpipe, swrast), where EGL or no GL library loads,
   or where no context starts, the X server copies that picture instead. On Wayland there is nothing
   to copy: a raster draws straight into memory the compositor reads (`glyph.Raster.DrawIn`). It may
@@ -636,6 +639,35 @@ a Take of letters, one cluster   266     1,580   5,678     58      1,327   5,153
 - The window holds the bytes there are, in room that doubles as it fills, with an index beside
   what faces drew: past the most, 8.3 MiB of heap at 12x24 and 8.7 at 6x12. The GPU's texture is
   whole from the start.
+
+## The glyphs' texture, measured
+
+What a GPU holds of a size's glyphs, in KiB, as a window opens and after a day's text: every line of
+this repository, of lixenwraith/font, alterm and vif, 23 MB, a heading in bold and a comment in
+italics. With faces, a Nerd Font's and Noto Sans CJK, then with 100 icons and the 2,700 ideographs of
+the Chinese manual pages behind it. All of it was 916 at 8 by 17 and 1,941 at 12 by 24 as a window
+opened, and with a face to ask 8,200 at either.
+
+```
+                                   8 by 17   12 by 24
+as it opens, alone or with faces        68        144
+a day's text, alone, 985 slots         137        291
+with faces, 1,300 slots                272        576
+and 100 icons, 1,400                   272        576
+and Chinese, 4,118                   1,096      2,304
+```
+
+A texture that has no room left is made and filled again in 1 to 4 ms up to 16,384 slots, more than a
+screen of 1080p has cells, and in 9.6 past those, by llvmpipe on a core of 2.1 GHz. A first frame of
+ideographs alone, no two alike, takes in ms:
+
+```
+                                 the frame   its glyphs drawn   the texture
+1080p, 3,600 at 24 by 24              55.3               42.4           2.2
+1080p, 7,560 at 16 by 17              94.8               82.7           2.4
+4K, 14,400 at 24 by 24               200.3              169.7           9.1
+4K, 3,600 at 48 by 48                 85.8               67.2           9.4
+```
 
 ## The font in shades, measured
 

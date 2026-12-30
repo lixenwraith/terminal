@@ -873,3 +873,22 @@ func (s *Textures) Cover(r rune, attrs terminal.Attr, width, height int) []byte 
 
 // SetCluster is Texture's for the textures of every size
 func (s *Textures) SetCluster(n rune, runes string) { s.names.set(n, runes) }
+
+// AskAgain has the faces of a font's Fallback asked once more, by the next frame that draws its cell,
+// for each rune and cluster that none had at any size of s; what one drew is kept. A cell that did not
+// change is drawn by a whole frame alone, as a raster's Sync and terminal.Frames' make the next one. It
+// is no method: a page has Textures as its terminal.PageFace, and would link it for nothing.
+func AskAgain(s *Textures) {
+	for _, t := range s.kept {
+		for key, at := range t.held.runes {
+			if at < 0 {
+				delete(t.held.runes, key)
+			}
+		}
+		for key, at := range t.held.texts {
+			if at < 0 {
+				delete(t.held.texts, key)
+			}
+		}
+	}
+}

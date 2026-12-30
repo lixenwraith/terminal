@@ -681,12 +681,13 @@ func eglErr(call string) error {
 // drawer draws a frame's cells on a GPU, where gpu shows a picture of them drawn on
 // the CPU: one quad over the frame, each pixel finding its cell in three textures,
 // a texel a cell, and its glyph in the mask of the size, as web/page.js draws a page.
-// A frame takes the rows of texels it changed, and the slots of the mask it made.
+// A frame takes the rows of texels it changed, and the slots of the mask it made, or the whole mask
+// where its texture has no room for them.
 type drawer struct {
 	*gpu
 	tex        *glyph.Texture   // the window's whose slots the GPU holds, nil for none yet
 	cw, ch     int              // its cell
-	per        int              // how many of its slots lie in a column of the GPU's texture
+	room, per  int              // how many of its slots the GPU's texture holds, and a column of that
 	frames     *terminal.Frames // what a frame changed, in records of tex's slots
 	planes     [texMask][]byte  // the frame held, a cell four bytes in each; nil at texUnder for no color yet
 	cols, rows int              // its size
@@ -828,8 +829,7 @@ func sheet(n, tw, th, limit int) int {
 	return per
 }
 
-// cell takes the mask of the window's cell where the GPU holds another, in a texture with room
-// for the slots it may come to have
+// cell takes the mask of the window's cell where the GPU holds another
 func (d *drawer) cell(w *Window) {
 	d.stale = true
 	if w.tex == d.tex {
@@ -837,15 +837,29 @@ func (d *drawer) cell(w *Window) {
 	}
 	d.tex, d.cw, d.ch = w.tex, w.cw, w.ch
 	d.frames.SetEncoder(d.tex.Frame)
-	most := d.tex.Atlas().Most()
-	d.per = sheet(most, d.cw, d.ch, int(d.limit))
-	width, height := (most+d.per-1)/d.per*d.cw, d.per*d.ch
+	glUniform2f(d.at[uCell], float32(d.cw), float32(d.ch))
+	d.tex.Made() // all in its bytes
+	d.hold()
+}
+
+// slotsLeast is how many slots the mask's texture has room for at the least, where the font may have
+// as many: text in a few styles is of some hundred glyphs
+const slotsLeast = 512
+
+// hold makes the mask's texture anew with every slot there is, and room for slotsLeast or twice that
+// as often as it takes, up to all there may come to be
+func (d *drawer) hold() {
+	mask := d.tex.Bytes()
+	n := int(binary.LittleEndian.Uint32(mask[8:]))
+	for d.room = slotsLeast; d.room < n; {
+		d.room *= 2
+	}
+	d.room = min(d.room, d.tex.Atlas().Most())
+	d.per = sheet(d.room, d.cw, d.ch, int(d.limit))
+	width, height := (d.room+d.per-1)/d.per*d.cw, d.per*d.ch
 	glActiveTexture(glTexture0 + texMask)
 	glTexImage2D(glTexture2D, 0, glAlpha, int32(width), int32(height), 0, glAlpha, glUnsignedByte, nil)
-	d.tex.Made() // all in its bytes
-	mask := d.tex.Bytes()
-	d.put(0, int(binary.LittleEndian.Uint32(mask[8:])), mask[12:])
-	glUniform2f(d.at[uCell], float32(d.cw), float32(d.ch))
+	d.put(0, n, mask[12:])
 	glUniform3f(d.at[uSheet], float32(width), float32(height), float32(d.per))
 	d.sent = cursorLine{}
 }
@@ -877,15 +891,17 @@ func (d *drawer) show(w *Window) {
 	w.mu.Lock()
 	d.frames.FlushExtras(w.frame, w.extras, w.frameW, w.frameH)
 	w.tellNames(d)
-	if w.sync {
+	if w.takeSync() {
 		d.frames.Sync()
 	}
 	d.frames.SetCursor(w.cursor)
 	w.takeEdge()
-	w.posted, w.sync = time.Time{}, false
+	w.posted = time.Time{}
 	w.mu.Unlock()
 	frame := d.frames.Take()
-	if made := d.tex.Made(); made != nil {
+	if made := d.tex.Made(); made != nil && int(binary.LittleEndian.Uint32(made)) > d.room {
+		d.hold()
+	} else if made != nil {
 		le, size := binary.LittleEndian, d.cw*d.ch
 		for made = made[4:]; len(made) > 0; {
 			first, n := int(le.Uint32(made)), int(le.Uint32(made[4:]))

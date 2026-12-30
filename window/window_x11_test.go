@@ -2226,11 +2226,83 @@ func TestTheCellsTakeTheRowsAFrameChanged(t *testing.T) {
 	show("rows moved up by one", 1, 0, 9, 0, 9, 0, 9)
 }
 
-// TestAFrameUploadsTheSlotsItMade: the mask's texture is made once a size, with room for 8 MiB
-// of slots where the font has a face to ask, and for each of its glyphs where not. A frame
+// late is a face that has a wide rune, 漢, once it is told, and counts what it is asked for
+type late struct {
+	has, asked atomic.Int32
+	lacks      func() // called as it is about to say so
+}
+
+func (l *late) Cover(mask []byte, runes []rune, width, height, baseline int) bool {
+	l.asked.Add(1)
+	if l.has.Load() > 0 {
+		return marked{}.Cover(mask, runes, width, height, baseline)
+	}
+	if l.lacks != nil {
+		l.lacks()
+	}
+	return false
+}
+
+// TestARuneAFaceHasLaterIsDrawn: a box is the glyph once AskAgain is called, with no frame posted, and
+// from however many goroutines it is one frame, which asks for no glyph that was drawn. A call that comes
+// as the face is asked, ahead of its answer, holds for that too.
+func TestARuneAFaceHasLaterIsDrawn(t *testing.T) {
+	screen(t)
+	for _, with := range presenters {
+		t.Run(with, func(t *testing.T) {
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+			face, font := &late{}, atlas.Hack()
+			font.Fallback = []glyph.Face{face}
+			defer func() { font.Fallback = nil }()
+			w, err := openWith(Config{Title: "test", Font: font, Cols: 8, Rows: 2}, with)
+			if err != nil {
+				t.Skip(err)
+			}
+			defer w.release()
+			cells := slices.Repeat([]terminal.Cell{{Rune: 'x', Fg: color.RGB{R: 200}}}, 16)
+			cells[2], cells[3] = terminal.Cell{Rune: '漢', Fg: color.RGB{G: 200}, Attrs: terminal.AttrWide}, terminal.Cell{Fg: color.RGB{G: 200}, Attrs: terminal.AttrSpacer}
+			w.Flush(cells, 8, 2)
+			<-w.ready
+			w.present()
+			holds(t, w, cells, 8, 2, 0, image.Rectangle{})
+			face.has.Store(1)
+			var all sync.WaitGroup
+			for range 8 {
+				all.Go(w.AskAgain)
+			}
+			all.Wait()
+			for k := 1; len(w.ready) > 0; k++ {
+				<-w.ready
+				asked := face.asked.Load()
+				if w.present(); face.asked.Load() != asked+1 || k > 1 {
+					t.Errorf("frame %d asks for %d glyphs", k, face.asked.Load()-asked)
+				}
+			}
+			holds(t, w, cells, 8, 2, 1, image.Rectangle{})
+			w.Sync()
+			asked := face.asked.Load()
+			if w.present(); face.asked.Load() != asked {
+				t.Error("what is drawn is asked for again")
+			}
+			face.has.Store(0)
+			face.lacks = func() { face.has.Store(1); w.AskAgain() } // as another goroutine may
+			cells[2].Rune = '字'
+			w.Flush(cells, 8, 2)
+			for len(w.ready) > 0 {
+				<-w.ready
+				w.present()
+			}
+			holds(t, w, cells, 8, 2, 2, image.Rectangle{})
+		})
+	}
+}
+
+// TestAFrameUploadsTheSlotsItMade: the mask's texture is made as a size is first drawn, with room for
+// 512 slots, whether the font has a face to ask or none. A frame
 // then uploads the slots of the glyphs it brings and no other: none for one held, wherever it is
 // drawn, whatever number names it, nor for one no face has; a zoom back those there were. A GPU
-// with no such room draws no cells.
+// with no room for the 8 MiB a size may come to have draws no cells.
 func TestAFrameUploadsTheSlotsItMade(t *testing.T) {
 	screen(t)
 	runtime.LockOSThread()
@@ -2260,12 +2332,9 @@ func TestAFrameUploadsTheSlotsItMade(t *testing.T) {
 		if err != nil {
 			t.Skip(err)
 		}
-		size, most := w.cw*w.ch, 8<<20
-		if font.Fallback == nil {
-			most = font.Len() * w.cw * w.ch
-		}
+		size := w.cw * w.ch
 		const fixed = 10 + 3 // the lines, and ▯ in a column and across a pair
-		if spare := rooms[0] - uploaded; len(rooms) != 1 || uploaded != fixed*size || spare < most-size || spare > most+1<<18 {
+		if len(rooms) != 1 || uploaded != fixed*size || rooms[0] < 512*size || rooms[0] > 540*size {
 			t.Errorf("the masks made have room for %v pixels, %d uploaded", rooms, uploaded)
 		}
 		cells := slices.Repeat([]terminal.Cell{{Rune: 'x', Fg: color.RGB{R: 200}}}, 24)
@@ -2402,6 +2471,76 @@ func TestPastItsMostTheWindowDrawsEachCellsOwnGlyph(t *testing.T) {
 		cells[i].Rune = unmarked
 	}
 	holds(t, w, cells, wide, tall, 40, image.Rectangle{})
+}
+
+// TestTheMasksTextureGrowsAsSlotsAreMade: a frame whose glyphs have no room is drawn with twice the
+// room, all the slots there are uploaded once, and no other frame makes a texture or uploads one that
+// is held. A pixel is the raster's through it all, under a cursor's line too, and in a context made again.
+func TestTheMasksTextureGrowsAsSlotsAreMade(t *testing.T) {
+	screen(t)
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	image2D, sub, active := glTexImage2D, glTexSubImage2D, glActiveTexture
+	defer func() { glTexImage2D, glTexSubImage2D, glActiveTexture = image2D, sub, active }()
+	var unit uint32
+	made, uploaded := 0, 0
+	glActiveTexture = func(u uint32) { unit = u - glTexture0; active(u) }
+	glTexImage2D = func(target uint32, level, internal, w, h, border int32, format, kind uint32, pix unsafe.Pointer) {
+		if unit == texMask {
+			made++
+		}
+		image2D(target, level, internal, w, h, border, format, kind, pix)
+	}
+	glTexSubImage2D = func(target uint32, level, x, y, w, h int32, format, kind uint32, pix unsafe.Pointer) {
+		if unit == texMask {
+			uploaded += int(w * h)
+		}
+		sub(target, level, x, y, w, h, format, kind, pix)
+	}
+	const cols, rows, a = 32, 9, 32 * 9 // a slot a cell
+	font := withFaces(t, atlas.Hack())
+	w, err := openWith(Config{Title: "test", Font: font, Cols: cols, Rows: rows, Cell: 8, Zoom: glyph.Zoom{Least: 4, Most: 48, Step: 1}}, "cells")
+	if err != nil {
+		t.Skip(err)
+	}
+	defer w.release()
+	w.SetCursor(terminal.Cursor{X: 3, Y: 2, Visible: true, Shape: terminal.CursorUnderline, Color: color.RGB{G: 255}, Colored: true})
+	d, cells := w.presenter.(*drawer), make([]terminal.Cell, a)
+	size, slots, grown := w.cw*w.ch, 10+3, 0
+	for k := range 16 {
+		for i := range a / 2 {
+			style := terminal.Attr(i&1) * terminal.AttrUnderline
+			cells[2*i] = terminal.Cell{Rune: rune(0x4e00 + k*a/2 + i), Fg: color.RGB{R: uint8(i)}, Bg: color.RGB{B: uint8(k)}, Attrs: style | terminal.AttrWide}
+			cells[2*i+1] = terminal.Cell{Fg: cells[2*i].Fg, Bg: cells[2*i].Bg, Attrs: style | terminal.AttrSpacer}
+		}
+		w.Flush(cells, cols, rows)
+		made, uploaded = 0, 0
+		room := d.room
+		w.present()
+		slots += a
+		switch {
+		case slots <= room && (made != 0 || uploaded != a*size || d.room != room),
+			slots > room && (made != 1 || uploaded != slots*size || d.room != 2*room):
+			t.Errorf("a frame that has %d slots, of a texture for %d, makes %d of them, for %d, and uploads %d slots", slots, room, made, d.room, uploaded/size)
+		}
+		grown += made
+		holds(t, w, cells, cols, rows, k, image.Rectangle{})
+		made, uploaded = 0, 0
+		w.Sync()
+		if w.present(); made+uploaded > 0 {
+			t.Errorf("a frame with no glyph of its own makes %d textures and uploads %d slots", made, uploaded/size)
+		}
+	}
+	if grown != 4 { // 512, 1024, 2048, 4096, 8192
+		t.Errorf("a texture grew %d times to %d slots", grown, slots)
+	}
+	d.detach() // as a context lost
+	if !d.restore(w) {
+		t.Fatal("no context is made again")
+	}
+	w.Sync()
+	w.present()
+	holds(t, w, cells, cols, rows, 16, image.Rectangle{})
 }
 
 // TestAResizeAndALostContextLeaveTheCellsWhole: the frame held, faces' glyphs in it, is

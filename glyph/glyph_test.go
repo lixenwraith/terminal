@@ -927,6 +927,85 @@ func TestAFaceIsAskedForAGlyphOnce(t *testing.T) {
 	}
 }
 
+// TestWhatNoFaceHadIsAskedForAgain: once AskAgain is called, a raster and a texture ask their faces once
+// more for what none had, a rune, a cluster drawn as its first rune and a pair, in each style and at each
+// size, and draw what one has now; for nothing that was drawn, and nothing where no call came. A font
+// with no face to ask is drawn as ever, and holds nothing of it.
+func TestWhatNoFaceHadIsAskedForAgain(t *testing.T) {
+	has := map[string]bool{"一": true}
+	late := &noise{has: func(s string) bool { return has[s] }}
+	f := family(t)
+	f.Fallback = []Face{late}
+	var cells []terminal.Cell
+	for _, r := range []rune{'一', '國', terminal.ClusterFirst} {
+		cells = append(cells, terminal.Cell{Rune: r, Fg: color.RGB{G: 200}, Attrs: terminal.AttrWide}, terminal.Cell{Fg: color.RGB{G: 200}, Attrs: terminal.AttrSpacer})
+	}
+	cells = append(cells, terminal.Cell{Rune: 'q', Fg: color.RGB{G: 200}}, terminal.Cell{Rune: 'q', Fg: color.RGB{G: 200}, Attrs: terminal.AttrItalic}, terminal.Cell{Rune: 'x', Fg: color.RGB{G: 200}})
+	sizes, small, large := NewTextures(f), f.Strike(12), f.Strike(18)
+	sizes.SetCluster(terminal.ClusterFirst, "一\u0301")
+	draw := func(a *Atlas) []byte {
+		r := sizes.At(a).Raster()
+		r.Flush(cells, len(cells), 1)
+		return r.Pix()
+	}
+	anew := func(a *Atlas) []byte { // by a raster that has asked for nothing
+		asked, r := maps.Clone(late.asked), NewRaster(a)
+		r.SetCluster(terminal.ClusterFirst, "一\u0301")
+		r.Flush(cells, len(cells), 1)
+		late.asked = asked
+		return r.Pix()
+	}
+	counts := func(what string, drawn, not int) { // the asks for each of the runes below at either size
+		t.Helper()
+		for _, a := range []*Atlas{small, large} {
+			for runes, want := range map[string]int{"一": drawn, "國": not, "一\u0301": not, "q": not} {
+				size := fmt.Sprintf(" %dx%d", 2*a.Width, a.Height)
+				if runes == "q" {
+					size = fmt.Sprintf(" %dx%d", a.Width, a.Height)
+				}
+				if n := late.asked[runes+size]; n != want {
+					t.Errorf("%s: %+q is asked for %d times at%s, want %d", what, runes, n, size, want)
+				}
+			}
+		}
+	}
+	draw(large)
+	r, tex := sizes.At(small).Raster(), sizes.At(small)
+	r.Flush(cells, len(cells), 1)
+	before, frame := bytes.Clone(r.Pix()), tex.Frame(nil, cells, len(cells), 1, nil)
+	counts("once each", 1, 1)
+	has["國"], has["一\u0301"], has["q"] = true, true, true
+	r.Sync()
+	if r.Flush(cells, len(cells), 1); !bytes.Equal(r.Pix(), before) || !bytes.Equal(tex.Frame(nil, cells, len(cells), 1, nil), frame) {
+		t.Error("it is drawn with no call")
+	}
+	AskAgain(sizes)
+	r.Sync()
+	if r.Flush(cells, len(cells), 1); !bytes.Equal(r.Pix(), anew(small)) || bytes.Equal(tex.Frame(nil, cells, len(cells), 1, nil), frame) {
+		t.Error("it is not drawn once a face has it")
+	}
+	if !bytes.Equal(draw(large), anew(large)) {
+		t.Error("it is not drawn at the other size")
+	}
+	counts("asked again", 1, 2)
+	AskAgain(sizes)
+	draw(small)
+	draw(large)
+	counts("with all of it drawn", 1, 2)
+
+	f.Fallback = nil
+	alone := NewTextures(f)
+	tex = alone.At(small)
+	frame, made := tex.Frame(nil, cells, len(cells), 1, nil), tex.Made()
+	AskAgain(alone)
+	if !bytes.Equal(tex.Frame(nil, cells, len(cells), 1, nil), frame) || made == nil || tex.Made() != nil {
+		t.Error("a font with no face to ask is drawn otherwise once they are asked again")
+	}
+	if tex.held.runes != nil || small.Most() != lineKinds+3+f.Len()+f.Bold.Len()+f.Italic.Len() {
+		t.Errorf("a font with no face to ask holds %v of them, and has room for %d", tex.held, small.Most())
+	}
+}
+
 // TestPastItsMostATextureGivesUpWhatNoCellHolds: over random frames that bring more glyphs than
 // its slots hold, changed, moved and their clusters named anew, each cell a texture's drawer
 // shows is the raster's, but ▯ where the frame that brought it asked for more by itself. A
