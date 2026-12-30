@@ -37,8 +37,8 @@ type Config struct {
 	Cell float64
 	Zoom glyph.Zoom
 	// OddLines has a cell be as many pixels tall as is asked, one of an odd height as wide as
-	// one a pixel less, 8 by 17: a program that takes a cell for half as wide as it is tall
-	// leaves it false, and has the even height next to that
+	// one a pixel less, 8 by 17, or under 12 a pixel more, 5 by 9: a program that takes a cell
+	// for half as wide as it is tall leaves it false, and has the even height next to that
 	OddLines bool
 	// Maximized or Fullscreen is the state the window opens in, asked of X11's window
 	// manager or the Wayland compositor; the grid follows the size that gives, as it follows
@@ -71,7 +71,7 @@ type Config struct {
 type Window struct {
 	host    host
 	font    *glyph.Font
-	least   float64 // the height of the font's smallest cell, in pixels
+	least   float64 // the height of the smallest cell it has, in pixels
 	own     float64 // and of its own, in dp
 	density float64 // the window's pixels to a dp
 	keeps   glyph.Zoom
@@ -210,6 +210,9 @@ func (k hostKind) open(cfg Config) (*Window, error) {
 // newWindow is the window's state before its thread opens it
 func newWindow(cfg Config) *Window {
 	least, own := cfg.Font.Sizes()
+	if !cfg.OddLines {
+		least = cfg.Font.Cell(1, 0).Height
+	}
 	w := &Window{
 		font:    cfg.Font,
 		sizes:   glyph.NewTextures(cfg.Font),
@@ -478,6 +481,12 @@ func (w *Window) take(drawer interface{ SetCluster(rune, string) }) (width, heig
 	defer w.mu.Unlock()
 	width, height, sync, cursor = w.frameW, w.frameH, w.sync, w.cursor
 	x, y := outside(width, w.cw, w.winW), outside(height, w.ch, w.winH)
+	for row := y; x > 0 && row < height-y; row++ {
+		if line := w.frame[row*width:][:width]; line[x].Attrs&terminal.AttrSpacer != 0 || line[width-x-1].Attrs&terminal.AttrWide != 0 {
+			x-- // half a pair is in the window, which the other half has the raster draw
+			break
+		}
+	}
 	if w.cut = x+y > 0; !w.cut {
 		w.cells = append(w.cells[:0], w.frame...)
 	} else {

@@ -73,7 +73,7 @@ Run and read back from the screen, by GL's cells, by GL's picture and by the mem
   was shown. Its pixels were not read back, which GNOME lets no program do.
 - A screen turned off, one taken away, and GL's context lost meanwhile, under sway: the newest frame
   is there as it comes back. No machine that slept was tried.
-- Not run: KDE's KWin, FreeBSD, and NVIDIA's driver so far as is known.
+- Both desktops have NVIDIA's cards and driver. Not run: another maker's GPU, KDE's KWin and FreeBSD.
 
 `WINDOW_TEST_WAYLAND=$WAYLAND_DISPLAY go test -count=1 -run PixelForPixel -v .` in `window/` opens
 a window on the desktop it is run on, reads the screen back by the compositor's screencopy
@@ -459,6 +459,92 @@ A window names its program before its manager maps it. Windows takes none of thi
   --pid`), and `WM_CLIENT_MACHINE` the machine that number is of, as over `ssh -X` that is not
   the server's. It is the name the machine has for itself, which may lack the domain EWMH asks
   for; a machine that has none gives neither.
+
+## A line under 12 pixels
+
+A window goes down to a line of 7 pixels in Hack with `Config.OddLines`, and else to one of 8. Lines of
+11, 10, 9, 8 and 7 have cells of 6, 5, 5, 4 and 4 columns, and under six a stroke is
+[as thick as it is](../glyph/README.md#how-a-glyph-is-drawn), not widened to a pixel.
+
+- Seven is the least that reads. A line of 6 has three columns, two strokes with nothing clear to the
+  next letter, and in FreeType's own drawing of Hack in it half the letters lose a stroke.
+- Of the 62 letters and digits, regular, those of which two strokes run together, no pixel between them
+  lighter by a fifth: FreeType's with its light hinting, as Alacritty has it on most desktops, in the
+  size whose line is so tall, and this font's:
+
+```
+a line of       12   11   10    9    8    7    6
+FreeType         6    7    6   21   22   25   30
+this font        7    7    6    6   13   13
+```
+
+- Down to 9 they are those of 12, `w`, `M`, `N` and `W` among them. At 8 and 7 `a`, `e`, `k`, `m`, `s`, `z`
+  and `2` come to them: three strokes in four pixels, which a reader tells by their shades.
+- An odd line has the letters of the even one above it, and a row less between lines.
+- A zoom is the picture of a window opened at its size. A test steps from 24 down through every size to
+  7 and up again, by GL's cells, by GL's picture and by the server's copy, and holds each frame to the
+  raster's and to a new window's: the program's next one, and the last one at the new size before that.
+- In that last one, cut at the window's edges as a cell grows, a wide rune cut in two shows the half
+  that is inside.
+- alterm on Xvfb, zoomed from 17 to 7 and back: a step at each size of 16, 14, 12, 11, 10, 9, 8 and 7,
+  the picture on the way up the one on the way down, no pixel other.
+- A page in Chromium by WebGL, its masks from `PageConfig.Face`, at cells of 4x8, 5x10, 6x12 and 7x14:
+  no pixel other than the raster's. In 2D they are 2 of 255 off at the most, at 7x14 too.
+
+No size there was costs more. `BenchmarkPresent` on Xvfb, v0.48.0, v0.49.0 and a second copy of v0.48.0
+in turn on two cores of a VM, the medians, milliseconds a frame: seven rounds by the server's copy, by
+GL's cells on the CPU's renderer twelve at 1080p and five at 4K, and six of a frame that changed nothing.
+
+```
+                     v0.48.0                         v0.49.0
+                     0%     14%    100%   scrolled   0%     14%    100%   scrolled
+the server's copy
+1920x1080 12x24      0.008  2.8    4.2    2.3        0.008  2.7    4.4    2.2
+3840x2160 12x24      0.033  15     20     9.3        0.033  15     22     9.0
+3840x2160 24x48      0.011  13     17     8.2        0.011  14     20     8.1
+1908x1080 18x36      0.004  2.6    3.9    2.2        0.004  2.6    4.0    2.2
+3834x2160 18x36      0.016  14     19     8.3        0.016  15     20     8.5
+1920x1080 6x12       0.030  3.1    6.5    2.5        0.030  3.1    6.8    2.4
+1920x1078 4x7                                        0.16   3.7    9.5    2.9
+GL's cells
+1920x1080 12x24      0.014  23     23     23         0.013  23     24     23
+3840x2160 12x24      0.042  99     95     98         0.041  97     100    97
+3840x2160 24x48      0.019  98     99     97         0.018  101    104    96
+1908x1080 18x36      0.010  23     23     23         0.009  23     23     23
+3834x2160 18x36      0.024  96     99     99         0.024  95     99     98
+1920x1080 6x12       0.036  23     23     23         0.035  23     22     23
+1920x1078 4x7                                        0.17   23     23     23
+```
+
+- By the copy a frame that changed cells moved by -10.9 to +13.1 %, the second copy's of v0.48.0 by -5.7
+  to +13.3, their means by +0.8 and +3.3. By GL at 1080p they moved by -3.6 to +3.7 and -1.5 to +2.3, their
+  means by -0.1 and +0.3; at 4K, of 12 frames a round, by -5.5 to +5.3 and -7.0 to +2.6; and one that
+  changed nothing by -6.8 to +2.9 and -3.1 to +1.8.
+- `BenchmarkRasterFlush`, the least of six rounds: -5.7 to +5.2 %, the second copy's -3.4 to +6.1.
+- A line of 7 has 73,920 cells in a 1920x1080 window where one of 12 has 28,800: by the copy a frame of
+  them all takes 9.5 ms for 6.8, and by a GPU's cells it is the same draw.
+
+The first frame of a size, `BenchmarkZoom`, as [below](#the-font-in-shades-measured), nine rounds by the
+server's copy and five by GL's cells:
+
+```
+              the server's copy                    GL's cells
+              90 letters   every glyph   again     90 letters   every glyph   again
+v0.48.0
+line of 12    4.4          40            4.4       13           47            13
+line of 18    9.2          48            8.4       27           62            29
+line of 24    15           57            14        48           85            48
+v0.49.0
+line of 7     3.2          51            2.6       5.8          55            4.9
+line of 12    4.6          40            4.2       12           47            13
+line of 18    9.0          47            8.0       28           64            29
+line of 24    15           59            14        49           85            50
+```
+
+- They moved by -5.5 to +6.2 % by the copy and -9.6 to +9.8 by GL, the second copy's by -4.5 to +13.5 and
+  -8.9 to +7.0, their means by at most 0.9.
+- A glyph under six columns takes 6 µs to draw where one at a line of 12 takes 4: how many strokes it has
+  across is counted first.
 
 ## What faces draw, measured
 

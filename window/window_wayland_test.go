@@ -583,7 +583,7 @@ func TestAnyOrderOfSizesScalesAndZoomsLeavesWholeCells(t *testing.T) {
 					what = does[k]()
 					s.do(what)
 				} else {
-					dp := 6 + rng.Float64()*34
+					dp := 5 + rng.Float64()*35
 					what = fmt.Sprintf("a cell of %.2f dp", dp)
 					w.SetCell(dp)
 				}
