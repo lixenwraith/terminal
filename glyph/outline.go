@@ -43,15 +43,11 @@ type node struct{ from, to int32 }
 // axis is how a face lies in a cell one way, from the line letters stand on or the left edge
 type axis struct {
 	scale scale
-	by    int32   // how far on from there a glyph is moved
 	thin  int32   // the least a stroke takes
 	edges [2]node // the cell's, or those of the columns a glyph keeps to
 	zones [5]node // the heights letters share, each on a whole pixel
 	lines [6]node // the edges of box drawing's lines
 }
-
-// of is where the scale has a place
-func (a *axis) of(v int32) int32 { return a.scale.of(v) + a.by }
 
 // narrow is the columns that three strokes a pixel wide, what is clear between them and to the next
 // letter take: in a cell of fewer a stroke is not widened to a pixel, but to faint alone
@@ -107,10 +103,7 @@ type edge struct {
 }
 
 // stem is a stroke between two edges, long units of them side by side
-type stem struct {
-	from, to, long int32
-	begins, ends   edge
-}
+type stem struct{ from, to, long, begins, ends int32 } // the last two are which of the edges found
 
 // pen draws the glyphs of outline fonts: what one goroutine keeps between two of them
 type pen struct {
@@ -243,9 +236,12 @@ func (p *pen) fit(r rune, l *layout, wide int32) {
 		// Half a pixel to the left a letter lies in all columns but the last. Five have one with no
 		// stroke at either side as it is too, its middle a column's, where it lies in them no less so.
 		p.stroke(0, wide)
-		if w == 4*one || len(p.stems) > 1 || p.astray(&l[0], -one/2) < p.astray(&l[0], 0) {
+		if s := l[0].scale; w == 4*one || len(p.stems) > 1 || p.astray(s, -one/2) < p.astray(s, 0) {
+			for i := range p.points {
+				p.points[i].x -= wide / (2 * s.pixels)
+			}
 			kept := *l
-			kept[0].by, kept[0].edges[1].to = -one/2, w-one
+			kept[0].edges[1].to = w - one
 			l = &kept
 		}
 	}
@@ -271,7 +267,7 @@ func (p *pen) fit(r rune, l *layout, wide int32) {
 	up := l[1].edges[1].to
 	for i := range p.points {
 		at := &p.points[i]
-		at.x, at.y = laid(p.nodes[0], &l[0], at.x), up-laid(p.nodes[1], &l[1], at.y)
+		at.x, at.y = laid(p.nodes[0], l[0].scale, at.x), up-laid(p.nodes[1], l[1].scale, at.y)
 		if square {
 			at.x, at.y = whole(at.x), whole(at.y)
 		}
@@ -279,14 +275,14 @@ func (p *pen) fit(r rune, l *layout, wide int32) {
 }
 
 // laid is where a place goes: between two nodes in proportion, past them all by the scale
-func laid(nodes []node, axis *axis, v int32) int32 {
-	s, i := axis.scale, 0
+func laid(nodes []node, s scale, v int32) int32 {
+	i := 0
 	for i < len(nodes) && nodes[i].from <= v {
 		i++
 	}
 	switch {
 	case len(nodes) == 0:
-		return axis.of(v)
+		return s.of(v)
 	case i == 0:
 		return nodes[0].to + s.of(v-nodes[0].from)
 	case i == len(nodes):
@@ -330,15 +326,21 @@ func (p *pen) across() int {
 }
 
 // astray is how much of the stems found lies past the pixel that has the most of each, were the
-// glyph moved by so much more
-func (p *pen) astray(axis *axis, by int32) (past int32) {
+// glyph moved by so much
+func (p *pen) astray(px scale, by int32) (past int32) {
 	for _, s := range p.stems {
-		from, to := axis.of(s.from)+by, axis.of(s.to)+by-1
+		from, to := px.of(s.from)+by, px.of(s.to)+by-1
 		if from&^(one-1) != to&^(one-1) {
 			past += min(one-from&(one-1), to&(one-1)+1)
 		}
 	}
 	return past
+}
+
+// beside is whether of two of the stems found neither lies over the other, as a tilde's
+func (p *pen) beside(a, b stem) bool {
+	over, under := p.edges[a.ends], p.edges[b.begins]
+	return min(over.hi, under.hi) <= max(over.lo, under.lo)
 }
 
 // flat is how far apart on an axis two points on one edge lie at most
@@ -390,15 +392,15 @@ func (p *pen) stroke(way int, wide int32) {
 			i = max(next-1, i+1)
 		}
 	}
-	for _, a := range p.edges {
+	for i, a := range p.edges {
 		if !a.begins {
 			continue
 		}
-		s := stem{from: a.at, to: a.at + wide/3, begins: a}
-		for _, b := range p.edges {
+		s := stem{from: a.at, to: a.at + wide/3, begins: int32(i)}
+		for i, b := range p.edges {
 			long := min(a.hi, b.hi) - max(a.lo, b.lo)
 			if !b.begins && b.at > a.at && b.at < s.to && long >= wide/30 && 4*long >= min(a.hi-a.lo, b.hi-b.lo) {
-				s.to, s.long, s.ends = b.at, long, b
+				s.to, s.long, s.ends = b.at, long, int32(i)
 			}
 		}
 		if s.long > 0 {
@@ -455,7 +457,7 @@ func pinned(zones []node, v, wide int32) (to int32, ok bool) {
 // whole one stays clear beside it, and the glyph's ends: on a height letters share, or on the
 // cell's edge where the glyph reaches that or would pass it
 func (p *pen) place(way int, axis *axis, wide int32) {
-	nodes, px, zones := p.nodes[way][:0], axis.of, axis.zones[:0]
+	nodes, px, zones := p.nodes[way][:0], axis.scale.of, axis.zones[:0]
 	if way == 1 {
 		zones = axis.zones[:]
 	}
@@ -492,12 +494,10 @@ func (p *pen) place(way int, axis *axis, wide int32) {
 		return max(min(at, top.to-w), foot.to), w
 	}
 	gap := func(a, b stem) int32 { // what stays clear between two: a pixel where there was most of one
-		// But for two in a narrow cell of which neither lies over the other, as a tilde's
-		beside := axis.thin < one && min(a.ends.hi, b.begins.hi) <= max(a.ends.lo, b.begins.lo)
-		if px(b.from)-px(a.to) > one*2/5 && !beside {
-			return one
+		if px(b.from)-px(a.to) <= one*2/5 || axis.thin < one && p.beside(a, b) {
+			return 0
 		}
-		return 0
+		return one
 	}
 	add := func(s stem, at, w int32) { nodes = append(nodes, node{s.from, at}, node{s.to, at + w}) }
 	up := func(v int32) int32 { return (v + one - 1) &^ (one - 1) } // to a whole pixel
@@ -528,14 +528,14 @@ func (p *pen) place(way int, axis *axis, wide int32) {
 	}
 	// What the stems moved past the cell is held too, and what holding the other end did
 	for range 2 {
-		if n := len(nodes); lowHeld || laid(nodes, axis, low.from) < foot.to {
+		if n := len(nodes); lowHeld || laid(nodes, axis.scale, low.from) < foot.to {
 			if n == 0 {
 				nodes = append(nodes, low)
 			} else if low.from < nodes[0].from {
 				nodes = slices.Insert(nodes, 0, node{low.from, min(low.to, nodes[0].to)})
 			}
 		}
-		if n := len(nodes); highHeld || laid(nodes, axis, high.from) > top.to {
+		if n := len(nodes); highHeld || laid(nodes, axis.scale, high.from) > top.to {
 			if n == 0 {
 				nodes = append(nodes, high)
 			} else if last := nodes[n-1]; high.from > last.from {

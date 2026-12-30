@@ -2046,10 +2046,13 @@ func TestNoLetterLosesAStrokeOrClosesUp(t *testing.T) {
 				}
 				var p pen
 				p.load(f.outlines, int(binary.LittleEndian.Uint32(f.where[4*i:])), 0, 0, true)
-				across, stems := p.across(), [2][]stem{}
+				across, stems, beside := p.across(), [2][]stem{}, [2][]bool{} // by the stem and the next
 				for way := range stems {
 					p.stroke(way, f.wide)
 					stems[way] = slices.Clone(p.stems)
+					for k := range max(len(p.stems)-1, 0) {
+						beside[way] = append(beside[way], p.beside(p.stems[k], p.stems[k+1]))
+					}
 				}
 				mask := make([]byte, a.Width*h)
 				p.points, p.ends = p.points[:0], p.ends[:0]
@@ -2057,7 +2060,11 @@ func TestNoLetterLosesAStrokeOrClosesUp(t *testing.T) {
 				for way, stems := range stems {
 					axis := &a.lay[way]
 					at := func(s stem) int { // the column or row its middle is in
-						n := int(laid(p.nodes[way], axis, (s.from+s.to)/2) >> 8)
+						at := (s.from + s.to) / 2
+						if !slices.ContainsFunc(p.nodes[way], func(n node) bool { return n.from == s.from }) && way == 0 && spares(a.Width) {
+							at -= f.wide / int32(2*a.Width) // the glyph is moved
+						}
+						n := int(laid(p.nodes[way], axis.scale, at) >> 8)
 						if way == 1 {
 							n = int(axis.edges[1].to/one) - 1 - n
 						}
@@ -2071,8 +2078,8 @@ func TestNoLetterLosesAStrokeOrClosesUp(t *testing.T) {
 						continue // no room for one between any two
 					}
 					for k, s := range stems[1:] {
-						if b := stems[k]; min(b.ends.hi, s.begins.hi) <= max(b.ends.lo, s.begins.lo) {
-							continue // neither lies over the other
+						if beside[way][k] {
+							continue
 						}
 						from, to := min(at(stems[k]), at(s)), max(at(stems[k]), at(s))
 						apart := false
