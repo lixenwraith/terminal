@@ -656,6 +656,13 @@ func TestTreeEndsABranchAtItsLastSibling(t *testing.T) {
 	if got := [3]string{row(r, 0), row(r, 1), row(r, 2)}; got != [3]string{"• a", "├─• b", "│ └─• c"} {
 		t.Fatalf("%q", got)
 	}
+	// Under the last of a branch its line goes no further, whatever comes behind that
+	nodes = []TreeNode{{Label: "a"}, {Label: "b", Depth: 1}, {Label: "c", Depth: 2}, {Label: "d", Depth: 3}, {Label: "e"}}
+	r = canvas(12, 5, MonoTheme)
+	r.Tree(nodes, -1, 0, TreeOpts{LineMode: TreeLinesSimple, Theme: MonoTheme})
+	if got := [5]string{row(r, 0), row(r, 1), row(r, 2), row(r, 3), row(r, 4)}; got != [5]string{"• a", "└─• b", "  └─• c", "    └─• d", "• e"} {
+		t.Fatalf("%q", got)
+	}
 }
 
 // A table's column separator is in its theme's Border, color kind and all
