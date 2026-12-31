@@ -9,6 +9,7 @@ import (
 	"unsafe"
 
 	"github.com/lixenwraith/color"
+	"github.com/lixenwraith/terminal/internal/sixteen"
 )
 
 // outputBuffer renders double-buffered terminal output with diffing. It only
@@ -55,6 +56,8 @@ type outputBuffer struct {
 	link   uint32    // the link open, and the underline's color set: a row ends with neither
 	under  Extra
 	names
+
+	inks []Cell // the row being drawn, as 16 colors show it
 }
 
 // writerAdapter adapts Backend to io.Writer
@@ -258,7 +261,7 @@ func (o *outputBuffer) flush(cells []Cell, width, height int) {
 			}
 		}
 		changed++
-		if o.rows[y] != 0 {
+		if o.rows[y] != 0 || o.colorMode == ColorMode16 {
 			b = o.apart(b, row, front, y)
 			continue
 		}
@@ -775,12 +778,12 @@ func (o *outputBuffer) appendStyle(b []byte, fg, bg color.RGB, attr Attr) []byte
 		fg, bg, attr = color.RGB{}, color.RGB{}, attr&AttrStyle
 	} else if o.colorMode != ColorModeTrueColor {
 		// An RGB color as the palette entry it is reduced to, so two the
-		// terminal draws alike compare equal
+		// terminal draws alike compare equal; 16 colors' cells hold indexes alone
 		if attr&AttrFgColor == 0 {
-			fg, attr = o.reduced(fg), attr|AttrFg256
+			fg, attr = reduced(fg), attr|AttrFg256
 		}
 		if attr&AttrBgColor == 0 {
-			bg, attr = o.reduced(bg), attr|AttrBg256
+			bg, attr = reduced(bg), attr|AttrBg256
 		}
 	}
 	fgChanged := !o.lastValid || fg != o.lastFg || (attr&AttrFgColor) != (o.lastAttr&AttrFgColor)
@@ -932,7 +935,7 @@ func (o *outputBuffer) appendBackground(b []byte, bg color.RGB, attr Attr) []byt
 		return b
 	}
 	if o.colorMode != ColorModeTrueColor && attr&AttrBgColor == 0 {
-		bg, attr = o.reduced(bg), attr|AttrBg256
+		bg, attr = reduced(bg), attr|AttrBg256
 	}
 	if bg != o.lastBg || attr&AttrBgColor != o.lastAttr&AttrBgColor {
 		r, p := room(b)
@@ -946,12 +949,51 @@ func (o *outputBuffer) appendBackground(b []byte, bg color.RGB, attr Attr) []byt
 	return b
 }
 
-// reduced is c as the palette index the mode draws it by, in R
-func (o *outputBuffer) reduced(c color.RGB) color.RGB {
-	if o.colorMode == ColorMode16 {
-		return color.RGB{R: color.RGBTo16(c)}
+// reduced is c as the index 256 colors draw it by, in R
+func reduced(c color.RGB) color.RGB { return color.RGB{R: color.RGBTo256(c)} }
+
+// sixteen is row as 16 colors show it, in the one buffer kept for that. The rule
+// reads a cell's rune, which the pen does not hold: a letter and half a block of one
+// style differ, so the pen is given cells already in the sixteen.
+func (o *outputBuffer) sixteen(row []Cell) []Cell {
+	o.inks = append(o.inks[:0], row...)
+	for i := range o.inks {
+		c := &o.inks[i]
+		// Most of a text is letters in the style of the one before; no block is one
+		if i > 0 && styleKey(cellWords(row), i) == styleKey(cellWords(row), i-1) && max(c.Rune, row[i-1].Rune) < '▀' {
+			was := &o.inks[i-1]
+			c.Fg, c.Bg, c.Attrs = was.Fg, was.Bg, was.Attrs
+			continue
+		}
+		c.sixteen()
 	}
-	return color.RGB{R: color.RGBTo256(c)}
+	return o.inks
+}
+
+// sixteen puts c in the sixteen colors, as sixteen.Show has it read: both colors an
+// index of them, but the terminal's own where that is read
+func (c *Cell) sixteen() {
+	const styles = sixteen.Bold | sixteen.Dim | sixteen.Italic | sixteen.Underline | sixteen.Reverse
+	fg, bg := inkOf(c.Fg, c.Attrs, color.ANSIWhite), inkOf(c.Bg, c.Attrs/(AttrBgColor/AttrFgColor), color.ANSIBlack)
+	f, b, style := sixteen.Show(c.Rune, fg, bg, uint8(c.Attrs)&styles)
+	c.Attrs = c.Attrs&^Attr(styles) | Attr(style)
+	if !fg.Own || f != fg.Index {
+		c.Fg, c.Attrs = color.RGB{R: f}, c.Attrs&^AttrFgColor|AttrFg256
+	}
+	if !bg.Own || b != bg.Index {
+		c.Bg, c.Attrs = color.RGB{R: b}, c.Attrs&^AttrBgColor|AttrBg256
+	}
+}
+
+// inkOf is c, read as attr's foreground bits say, own the terminal's own
+func inkOf(c color.RGB, attr Attr, own uint8) sixteen.Ink {
+	switch {
+	case attr&AttrFgDefault != 0:
+		return sixteen.Own(own)
+	case attr&AttrFg256 != 0:
+		return sixteen.Palette(c.R)
+	}
+	return sixteen.RGB(c)
 }
 
 // attrCodes are the SGR parameters that set each style bit, by its position, and
@@ -1000,10 +1042,8 @@ func (o *outputBuffer) putColor(p unsafe.Pointer, c color.RGB, attr Attr, base u
 	switch {
 	case deflt:
 		return putU8(p, base+9)
-	case o.colorMode == ColorMode16 && palette:
-		return putANSI16(p, base, color.Xterm256To16(c.R))
 	case o.colorMode == ColorMode16:
-		return putANSI16(p, base, color.RGBTo16(c))
+		return putANSI16(p, base, c.R)
 	case palette && c.R < 16 && (c.R >= 8 || base == 40 || attr&AttrBold == 0):
 		// The theme's sixteen in fewer bytes; a bold foreground below 8 keeps
 		// 38;5, as a terminal drawing bold bright may brighten 30-37 alone
@@ -1038,8 +1078,11 @@ func putANSI16(p unsafe.Pointer, base, i uint8) unsafe.Pointer {
 // clear renders a clear screen with specified background, attr's
 // AttrBgDefault or AttrBg256 saying how to read it
 func (o *outputBuffer) clear(bg color.RGB, attr Attr) {
-	b := append(o.buf, csiSGR0...)
-	b = o.appendColor(append(b, csi...), bg, attr, 40, false)
+	b, c := append(o.buf, csiSGR0...), Cell{Bg: bg, Attrs: attr & AttrBgColor}
+	if o.colorMode == ColorMode16 {
+		c.sixteen()
+	}
+	b = o.appendColor(append(b, csi...), c.Bg, c.Attrs, 40, false)
 	o.buf = append(append(b, 'm'), csiClear...)
 	o.cleared(bg, attr)
 }

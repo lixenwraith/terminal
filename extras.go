@@ -367,15 +367,20 @@ func (o *outputBuffer) markExtras(y int) {
 	}
 }
 
-// apart draws a changed row that holds more than a rune a column, or did
+// apart draws a changed row that holds more than a rune a column, or did, and any in
+// 16 colors, as they show it
 func (o *outputBuffer) apart(b []byte, row, front []Cell, y int) []byte {
+	drawn := row
+	if o.colorMode == ColorMode16 {
+		drawn = o.sixteen(row)
+	}
 	if o.rows[y]&rowWide != 0 {
 		o.widen(row, front)
 	}
 	if o.rows[y]&rowExtra == 0 {
-		b = o.span(b, row, o.diff, nextSet(o.diff, 0, len(row)), lastSet(o.diff), y)
+		b = o.span(b, drawn, o.diff, nextSet(o.diff, 0, len(row)), lastSet(o.diff), y)
 	} else {
-		b = o.spanExtras(b, row, y)
+		b = o.spanExtras(b, drawn, y)
 		plane := o.plane[y*o.width : (y+1)*o.width]
 		clear(plane[copy(plane, o.given(y)):])
 		o.rows[y] = o.rows[y]&^(rowExtra|rowLink) | o.drawn
@@ -433,7 +438,7 @@ func (o *outputBuffer) wear(b []byte, c *Cell, e Extra) []byte {
 	case e.Kind == UnderIndex:
 		under.Under.G, under.Under.B = 0, 0
 	case e.Kind == UnderRGB && o.colorMode == ColorMode256:
-		under.Under, under.Kind = o.reduced(e.Under), UnderIndex
+		under.Under, under.Kind = reduced(e.Under), UnderIndex
 	}
 	if under.Kind == UnderText {
 		if o.under.Kind != UnderText {

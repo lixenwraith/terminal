@@ -147,31 +147,32 @@ var MonoTheme = Theme{
 }
 
 // Theme16 uses the ANSI 16 colors alone, in the terminal's own shades, on
-// its own background: the theme for ColorMode16, a text console's
+// its own background: the theme for ColorMode16, a text console's. No role is
+// bright black or dimmed, which a console may draw in black.
 var Theme16 = Theme{
 	Text:     Style{Attr: own | terminal.AttrBgDefault},
-	Muted:    ANSI(color.ANSIBrightBlack, 0),
+	Muted:    Style{Attr: own},
 	Accent:   ANSI(color.ANSICyan, terminal.AttrBold),
-	Disabled: ANSI(color.ANSIBrightBlack, 0),
+	Disabled: Style{Attr: own},
 	Error:    ANSI(color.ANSIRed, terminal.AttrBold),
 	Success:  ANSI(color.ANSIGreen, terminal.AttrBold),
 	Warning:  ANSI(color.ANSIYellow, terminal.AttrBold),
 	Border:   Style{Attr: own},
 	Focus:    ANSI(color.ANSICyan, 0),
 	Thumb:    Style{Attr: own},
-	Track:    ANSI(color.ANSIBrightBlack, 0),
+	Track:    ANSI(color.ANSICyan, 0),
 
 	Selected: Style{Attr: own | terminal.AttrReverse},
-	Idle:     Style{Attr: own | terminal.AttrReverse | terminal.AttrDim},
+	Idle:     ANSI(color.ANSIWhite, 0).OnANSI(color.ANSIBlue),
 	Input:    Style{Attr: own | terminal.AttrUnderline},
 	Raised:   Style{Attr: own | terminal.AttrBgDefault},
 	Bar:      Style{Attr: own | terminal.AttrReverse},
 
 	Cursor:      Style{Attr: own | terminal.AttrReverse},
-	Button:      Style{Attr: own},
+	Button:      Style{Attr: own | terminal.AttrBold},
 	ButtonFocus: Style{Attr: own | terminal.AttrReverse},
-	ButtonOff:   ANSI(color.ANSIBrightBlack, 0),
-	Shadow:      ANSI(color.ANSIBrightBlack, 0).OnANSI(color.ANSIBlack),
+	ButtonOff:   Style{Attr: own},
+	Shadow:      ANSI(color.ANSIBlue, 0).OnANSI(color.ANSIBlack),
 
 	Glyphs: GlyphsUnicode,
 }

@@ -649,7 +649,8 @@ the frame after a name, where the     a look at their rows, 50 µs where a tenth
 
 `ColorModeTrueColor` emits `38;2;R;G;B` sequences; `ColorMode256` emits
 `38;5;N` after mapping; `ColorMode16` emits `30-37`/`90-97` and
-`40-47`/`100-107`, an RGB or palette color mapped to the nearest ANSI index;
+`40-47`/`100-107`, an RGB or palette color taken to the ANSI index of its hue and
+read on what is behind it ([A text console](#a-text-console));
 `ColorModeNone` emits attributes only, so a highlight drawn as a background
 color alone does not show: `tui.ThemeFor` gives the theme of a mode, and its
 theme of this one marks a selection in reverse video or with a glyph.
@@ -662,6 +663,25 @@ since a console's bright colors (90-97) also set bold. `New()`
 also honors `NO_COLOR`, choosing `ColorModeNone`; a mode passed to `New`
 overrides both, as a `--color=always` or `never` would. `Init` refuses
 `TERM=dumb`, which cannot address the cursor.
+
+#### A text console
+
+A console shows a background in eight colors alone, and in VGA's text mode with a
+font of 512 glyphs no bright text either. It draws a style as a color: bold the
+bright one, dim a dark gray whatever the text's, italic green, underline cyan. In 16
+colors a cell goes so that it is read there, and a program does nothing for it:
+
+- A background is one of the eight, and a text not read on it goes in its own hue
+  brighter or darker, else in white or black (`color.Legible16`). A text in the color
+  behind it stays unseen.
+- A palette index below 16 is the program's own choice and stays.
+- Dim is never sent. The color goes to its darker one, where that is read.
+- Bold, italic and underline go where the color they stand for is read.
+- Blocks and braille are a picture: each color keeps its hue, with no contrast asked.
+  Both halves of a `▀`, and of a `▄` over a color, are of the eight, so that a flat
+  picture has no stripes; over black or the terminal's own a `▄` is a bar's level.
+
+An emulator told to show 16 colors is sent the same.
 
 On Windows the environment is read the same way where it names the terminal
 (`TERM` or `COLORTERM` set, as mintty, ssh and Alacritty do). A native console

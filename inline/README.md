@@ -64,7 +64,8 @@ p.Log("%s low disk space", p.Paint("warning:", warn))
 True color terminals get `38;2;R;G;B`; 256-color terminals get `38;5;N`, the
 entry nearest in CIELAB from `color`'s table; 16-color terminals
 (`TERM` of `linux`, `cons25*`, `vt` and a digit, `ansi` or `*-16color`,
-whatever `COLORTERM` says) get the nearest ANSI index.
+whatever `COLORTERM` says) get the ANSI index of its hue, a text one that is read on
+the style's background, and no dim, as the module's `ColorMode16` does.
 
 ANSI 16 colors (`FgANSI`, `BgANSI`) are sent as `30-37`/`90-97` in every mode:
 the terminal's theme picks the shade, and a text console renders them as
