@@ -892,6 +892,25 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   and take it with `import -window`. Alacritty, xterm and tmux all keep the
   cursor's row as rows go, so a cursor left low scrolls the screen up.
 
+## A Linux console
+
+- What a console shows is seen on one, not in xterm under `TERM=linux`: qemu without KVM boots
+  Ubuntu's `linux-image-unsigned-*-generic` in ten seconds with an initramfs of busybox, `setfont`, a
+  font and the program on `/dev/tty1`. `-vga std` with `vga=791` is a framebuffer, without it VGA's
+  text mode; `sendkey` and `screendump` on the monitor type and take the picture.
+- `fbcon=nodefer`, or `quiet` leaves the framebuffer to the first line written and a `setfont` before
+  that fails. Debian's `Uni2-Terminus16` has 512 glyphs and no half block; the kernel's own font has
+  `▀`, `▄` and code page 437's marks.
+- `/dev/vcsa1`, sent out by the serial port, is the screen as the kernel holds it, a character and an
+  attribute a cell: what is unseen is counted there, not looked for in a picture. Blue and red are the
+  other way about in it, and a font of 512 glyphs takes a bit of the attribute.
+- The attribute is `build_attr` of `drivers/tty/vt/vt.c`: italic, underline and dim each put a color
+  in the text's place, in that order; then reverse, which leaves the brightness with the text; then
+  bold, or a color of 90 to 97, flips it. So dim and reverse is no reverse, and black on red in bold
+  is dark gray on red. `internal/sixteen`'s test holds it as `console`.
+- A branch for 16 colors inside `reduced` cost 256 colors two calls a cell, as `RGBTo16` keeps it from
+  being inlined: 12 % of plasma's instructions. `apart` takes their rows, off the others' path.
+
 ## The guard
 
 - How a program's end looks to a shell is measured under the shell itself, bash, zsh and

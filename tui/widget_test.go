@@ -66,6 +66,24 @@ func TestReverseCursorRowIsOneStyle(t *testing.T) {
 	}
 }
 
+// A destructive button in focus is white on an ANSI red, whatever the terminal's own
+// background, black on which it is hardly read, and its theme's Error reversed else
+func TestADestructiveButtonInFocusIsRead(t *testing.T) {
+	for _, c := range []struct {
+		th   Theme
+		want terminal.Cell
+	}{
+		{Theme16, terminal.Cell{Rune: 'D', Fg: color.RGB{R: color.ANSIBrightWhite}, Bg: color.RGB{R: color.ANSIRed}, Attrs: terminal.AttrFg256 | terminal.AttrBg256 | terminal.AttrBold}},
+		{DefaultTheme, terminal.Cell{Rune: 'D', Fg: DefaultTheme.Error.Fg, Bg: DefaultTheme.Text.Bg, Attrs: terminal.AttrReverse}},
+	} {
+		r := canvas(8, 1, c.th)
+		r.Button(0, 0, "Delete", ButtonOpts{Focused: true, Danger: true, Theme: c.th})
+		if got := r.Cells[1]; got != c.want {
+			t.Errorf("%+v, want %+v", got, c.want)
+		}
+	}
+}
+
 // Every widget marks its selection with a glyph, so it reads with no color
 func TestSelectionChangesAGlyph(t *testing.T) {
 	for _, th := range []Theme{DefaultTheme, Theme16, MonoTheme} {
@@ -94,16 +112,22 @@ func selectionChangesAGlyph(t *testing.T, th Theme) {
 	}
 }
 
-// The 16-color theme names only ANSI colors and the terminal's own, which a
-// text console shows as it shows everything else; ThemeFor picks it
-func TestTheme16NamesOnlyANSIColors(t *testing.T) {
-	ansiOrOwn := func(c color.RGB, attr, palette, own terminal.Attr, transparent bool) bool {
-		return attr&own != 0 || attr&palette != 0 && c.R < 16 || transparent && c == (color.RGB{}) && attr&(palette|own) == 0
+// Each role of the 16-color theme names an ANSI color or the terminal's own, and none
+// that a text console may show in black, bright black or a dimmed one; what a role is
+// told from it differs from; ThemeFor picks it
+func TestTheme16NamesOnlyColorsAConsoleShows(t *testing.T) {
+	named := func(c color.RGB, attr, palette, own terminal.Attr, transparent bool) bool {
+		return attr&own != 0 || attr&palette != 0 && c.R < 16 && c.R != color.ANSIBrightBlack || transparent && c == (color.RGB{}) && attr&(palette|own) == 0
 	}
-	for _, s := range []Style{Theme16.Text, Theme16.Muted, Theme16.Accent, Theme16.Selected, Theme16.Input, Theme16.Cursor, Theme16.Error, Theme16.Border} {
-		if !ansiOrOwn(s.Fg, s.Attr, terminal.AttrFg256, terminal.AttrFgDefault, false) || !ansiOrOwn(s.Bg, s.Attr, terminal.AttrBg256, terminal.AttrBgDefault, true) {
-			t.Errorf("%+v", s)
+	roles := reflect.ValueOf(Theme16)
+	for i := range roles.NumField() {
+		s, ok := roles.Field(i).Interface().(Style)
+		if ok && (s.Attr&terminal.AttrDim != 0 || !named(s.Fg, s.Attr, terminal.AttrFg256, terminal.AttrFgDefault, false) || !named(s.Bg, s.Attr, terminal.AttrBg256, terminal.AttrBgDefault, true)) {
+			t.Errorf("%s: %+v", roles.Type().Field(i).Name, s)
 		}
+	}
+	if Theme16.Idle == Theme16.Selected || Theme16.ButtonOff == Theme16.Button || Theme16.Shadow == Theme16.Text {
+		t.Error("two roles that are told apart are one style")
 	}
 	if ThemeFor(terminal.ColorMode16).Muted != Theme16.Muted || ThemeFor(terminal.ColorModeNone).Muted != MonoTheme.Muted ||
 		ThemeFor(terminal.ColorModeTrueColor).Muted != DefaultTheme.Muted {

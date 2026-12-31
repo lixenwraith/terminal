@@ -6,6 +6,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/lixenwraith/color"
+	"github.com/lixenwraith/terminal/internal/sixteen"
 )
 
 // Attribute represents visual text modifiers for inline styling
@@ -87,6 +88,9 @@ func (p *Printer) Paint(s string, st Style) string {
 }
 
 func (p *Printer) writeSGR(b *strings.Builder, s Style) {
+	if p.mode == colorMode16 {
+		s = s.sixteen()
+	}
 	b.WriteString("\x1b[0")
 	for _, m := range [...]struct {
 		bit  Attribute
@@ -105,9 +109,34 @@ func (p *Printer) writeSGR(b *strings.Builder, s Style) {
 	b.WriteByte('m')
 }
 
+// sixteen is s as a text console is sent it to be read there, both colors an
+// ANSI 16 index but the terminal's own, where s names none and that is read
+func (s Style) sixteen() Style {
+	fg, bg := s.fg.ink(color.ANSIWhite), s.bg.ink(color.ANSIBlack)
+	f, b, style := sixteen.Show('a', fg, bg, uint8(s.attr))
+	s.attr = Attribute(style)
+	if !fg.Own || f != fg.Index {
+		s.fg = paint{ansi: f, kind: paintANSI}
+	}
+	if !bg.Own || b != bg.Index {
+		s.bg = paint{ansi: b, kind: paintANSI}
+	}
+	return s
+}
+
+func (c paint) ink(own uint8) sixteen.Ink {
+	switch c.kind {
+	case paintRGB:
+		return sixteen.RGB(c.rgb)
+	case paintANSI:
+		return sixteen.Palette(c.ansi)
+	}
+	return sixteen.Own(own)
+}
+
 // writeColor emits one color for base 30 (foreground) or 40 (background).
-// ANSI indices go out as 30-37/90-97 in every mode; RGB as the mode allows,
-// degraded to the nearest ANSI index on a 16-color terminal.
+// ANSI indices go out as 30-37/90-97 in every mode, 16 colors' alone among
+// them; RGB as the mode allows.
 func (p *Printer) writeColor(b *strings.Builder, c paint, base int) {
 	if c.kind == paintRGB {
 		switch p.mode {
@@ -118,7 +147,6 @@ func (p *Printer) writeColor(b *strings.Builder, c paint, base int) {
 			fmt.Fprintf(b, ";%d;5;%d", base+8, color.RGBTo256(c.rgb))
 			return
 		}
-		c = paint{ansi: color.RGBTo16(c.rgb), kind: paintANSI}
 	}
 	if c.kind == paintANSI {
 		if c.ansi < 8 {

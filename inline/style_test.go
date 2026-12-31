@@ -7,7 +7,8 @@ import (
 )
 
 // ANSI indices go out as 30-37/90-97 in every mode, so a text console and a
-// themed emulator both render them; RGB degrades to them only in 16 colors.
+// themed emulator both render them; RGB degrades to them only in 16 colors, where
+// a text is read on what is behind it and is never dimmed.
 func TestPaintEmitsANSIIndicesInEveryMode(t *testing.T) {
 	cases := []struct {
 		mode colorMode
@@ -18,6 +19,9 @@ func TestPaintEmitsANSIIndicesInEveryMode(t *testing.T) {
 		{colorMode256, FgANSI(color.ANSIBrightCyan).BgANSI(color.ANSIBlue), "\x1b[0;96;44mx\x1b[0m"},
 		{colorMode16, FgANSI(color.ANSIBrightBlack).Bold(), "\x1b[0;1;90mx\x1b[0m"},
 		{colorMode16, Fg(color.Red).Bg(color.Black), "\x1b[0;91;40mx\x1b[0m"},
+		{colorMode16, Fg(color.IronGray), "\x1b[0;37mx\x1b[0m"},
+		{colorMode16, Style{}.Bg(color.Yellow).Underline(), "\x1b[0;97;43mx\x1b[0m"},
+		{colorMode16, FgANSI(color.ANSIBrightCyan).Dim().Blink(), "\x1b[0;5;36mx\x1b[0m"},
 		{colorMode256, Fg(color.Red), "\x1b[0;38;5;196mx\x1b[0m"},
 		{colorModeTrueColor, Fg(color.RGB{R: 1, G: 2, B: 3}), "\x1b[0;38;2;1;2;3mx\x1b[0m"},
 	}

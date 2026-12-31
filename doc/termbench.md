@@ -322,6 +322,16 @@ the encoder alone (`render-eval/encvar.sh`). Counted by `irbench.sh` at 240x66,
 many, to 0.2 %, on `text`, a scrolling log, a flash, restyled words, sprites and vif's
 frames, and 0.35 % more, five a row, on a frame that changed nothing.
 
+v0.51.0 against v0.50.1, one VM of that kind, three builds in turn eighteen times,
+pinned, medians of `-runs 3` at 240x66: v0.50.1, a second copy of it as a control, and
+v0.51.0, whose 16 colors go by a path of their own. Without them `reduced` is a load
+from a table that Go inlines, where it was two calls a cell. Plasma in 256 colors took
+363.6 µs a frame and takes 327.6, the control 362.9; the other seven rows found no
+change that five layouts of the linker's (`-randlayout`) did not turn about, and no
+row's bytes moved. `flush` runs 12.3 % fewer instructions on that plasma, 11.9 % by
+`reduced` alone, 0.9 % fewer on truecolor's, 0.4 and 0.5 % fewer on pal256, as many on
+`text` and 0.1 % more, three a changed row, on sparse.
+
 The page scenes, each against itself without what it is named for, the least of ten
 medians of `-runs 3` at 240x66: microseconds a frame, its bytes, and what a cell that
 holds it costs, 150 of them in `links` and 1,584 in the rest:

@@ -113,10 +113,10 @@ func synced(s string) string {
 }
 
 // Each color mode writes each kind of color as such a terminal reads it: 16 colors
-// as SGR 30-37/90-97 and 40-47/100-107, restated from a reset since a console's
-// bright colors set bold; a palette index below 16 by those codes in every mode, but
-// below 8 under bold; the terminal's own as 39/49; none in ColorModeNone. RGB colors
-// reduced to one palette entry are one color, and only a change is sent
+// as SGR 30-37/90-97 and 40-47, read on what is behind them, restated from a reset since
+// a console's bright colors set bold; a palette index below 16 by those codes in every
+// mode, but below 8 under bold; the terminal's own as 39/49; none in ColorModeNone. RGB
+// colors reduced to one palette entry are one color, and only a change is sent
 func TestColorModesWriteWhatTheTerminalReads(t *testing.T) {
 	red, yellow := color.RGB{R: 205}, color.RGB{R: 255, G: 255}
 	for _, c := range []struct {
@@ -124,16 +124,17 @@ func TestColorModesWriteWhatTheTerminalReads(t *testing.T) {
 		cells []Cell
 		want  string
 	}{
-		{ColorMode16, []Cell{{Rune: 'x', Fg: red, Bg: yellow}}, "\x1b[0;31;103mx"},
-		{ColorMode16, []Cell{{Rune: 'x', Fg: color.RGB{R: 9}, Bg: color.RGB{R: 196}, Attrs: AttrFg256 | AttrBg256}}, "\x1b[0;91;101mx"},
-		{ColorMode16, []Cell{{Rune: 'x', Fg: color.RGB{R: 244}, Attrs: AttrFg256 | AttrBgDefault | AttrBold}}, "\x1b[0;1;90;49mx"},
+		{ColorMode16, []Cell{{Rune: 'x', Fg: red, Bg: yellow}}, "\x1b[0;97;43mx"},
+		{ColorMode16, []Cell{{Rune: 'x', Fg: color.RGB{R: 9}, Bg: color.RGB{R: 196}, Attrs: AttrFg256 | AttrBg256}}, "\x1b[0;91;41mx"},
+		{ColorMode16, []Cell{{Rune: 'x', Fg: color.RGB{R: 244}, Attrs: AttrFg256 | AttrBgDefault | AttrBold}}, "\x1b[0;1;37;49mx"},
 		{ColorMode16, []Cell{{Rune: 'x', Fg: color.RGB{R: 9}, Attrs: AttrFg256}, {Rune: 'y', Fg: color.RGB{R: 1}, Attrs: AttrFg256}}, "\x1b[0;91;40mx\x1b[0;31;40my"},
 		{ColorMode256, []Cell{{Rune: 'x', Attrs: AttrFgDefault | AttrBgDefault}}, "\x1b[0;39;49mx"},
 		{ColorMode256, []Cell{{Rune: 'x', Fg: color.RGB{R: 1}, Attrs: AttrFg256}, {Rune: 'y', Fg: color.RGB{R: 1}, Bg: color.RGB{R: 2}, Attrs: AttrFg256 | AttrBg256},
 			{Rune: 'z', Fg: color.RGB{R: 3}, Bg: color.RGB{R: 4}, Attrs: AttrFg256 | AttrBg256}}, "\x1b[0;31;48;5;16mx\x1b[42my\x1b[33;44mz"},
 		{ColorMode256, []Cell{{Rune: 'x', Fg: color.RGB{R: 1}, Bg: color.RGB{R: 12}, Attrs: AttrFg256 | AttrBg256 | AttrBold},
 			{Rune: 'y', Fg: color.RGB{R: 9}, Bg: color.RGB{R: 196}, Attrs: AttrFg256 | AttrBg256 | AttrBold}}, "\x1b[0;1;38;5;1;104mx\x1b[91;48;5;196my"},
-		{ColorMode16, []Cell{{Rune: 'x', Fg: red}, {Rune: 'y', Fg: color.RGB{R: 200, G: 10}}}, "\x1b[0;31;40mxy"},
+		{ColorMode16, []Cell{{Rune: 'x', Fg: red}, {Rune: 'y', Fg: color.RGB{R: 200, G: 10}}}, "\x1b[0;91;40mxy"},
+		{ColorMode16, []Cell{{Rune: 'x', Fg: color.RGB{R: 9}, Bg: color.RGB{R: 11}, Attrs: AttrFg256 | AttrBg256}}, "\x1b[0;91;103mx"},
 		{ColorMode256, []Cell{{Rune: 'x', Fg: color.RGB{R: 255}}, {Rune: 'y', Fg: color.RGB{R: 250, G: 2, B: 3}}}, "\x1b[0;38;5;196;48;5;16mxy"},
 		{ColorModeTrueColor, []Cell{{Rune: 'x', Fg: color.RGB{R: 1, G: 2, B: 3}, Attrs: AttrBgDefault}}, "\x1b[0;38;2;1;2;3;49mx"},
 		{ColorModeNone, []Cell{{Rune: 'x', Fg: red, Bg: yellow, Attrs: AttrFg256 | AttrUnderline}, {Rune: 'y', Fg: yellow, Attrs: AttrUnderline}}, "\x1b[0;4mxy"},
@@ -142,6 +143,82 @@ func TestColorModesWriteWhatTheTerminalReads(t *testing.T) {
 		o.flush(c.cells, len(c.cells), 1)
 		if got, want := string(o.buf), synced("\x1b[H"+c.want); got != want {
 			t.Errorf("mode %d %+v: %q, want %q", c.mode, c.cells, got, want)
+		}
+	}
+}
+
+// In 16 colors half a block is two pixels, both in the eight colors a background has, so
+// a flat picture is flat; but '▄' over black or the terminal's own is a bar's fourth level,
+// bright as those beside it
+func TestHalfABlockIsTwoPixelsOrALevel(t *testing.T) {
+	cyan, night := color.RGB{R: 90, G: 220, B: 250}, color.RGB{R: 26, G: 27, B: 38}
+	row := func(runes string, bg color.RGB, attr Attr) (cells []Cell) {
+		for _, r := range runes {
+			cells = append(cells, Cell{Rune: r, Fg: cyan, Bg: bg, Attrs: attr})
+		}
+		return cells
+	}
+	for _, c := range []struct {
+		name  string
+		cells []Cell
+		want  string
+	}{
+		{"a sparkline", row("▁▂▃▄▅▆▇█", night, 0), "\x1b[0;96;40m▁▂▃▄▅▆▇█"},
+		{"one on the terminal's own", row("▁▂▃▄▅▆▇█", night, AttrBgDefault), "\x1b[0;96;49m▁▂▃▄▅▆▇█"},
+		{"a flat picture", row("▄▄▄", cyan, 0), "\x1b[0;36;46m▄▄▄"},
+		{"one by the upper half", row("▀▀▀", cyan, 0), "\x1b[0;36;46m▀▀▀"},
+		{"a letter in the style of a pixel", row("▀a", night, 0), "\x1b[0;36;40m▀\x1b[0;96;40ma"},
+	} {
+		o := newOutputBuffer(ColorMode16)
+		o.flush(c.cells, len(c.cells), 1)
+		if got, want := string(o.buf), synced("\x1b[H"+c.want); got != want {
+			t.Errorf("%s: %q, want %q", c.name, got, want)
+		}
+	}
+}
+
+// A screen cleared to a color shows it as blank cells on it do, in each color mode
+func TestAClearIsTheColorOfItsBlankCells(t *testing.T) {
+	for mode := range ColorMode(4) {
+		for _, c := range []Cell{{Rune: ' ', Bg: color.RGB{R: 255, G: 215}}, {Rune: ' ', Bg: color.RGB{R: 208}, Attrs: AttrBg256}, {Rune: ' ', Attrs: AttrBgDefault}} {
+			var screens [2]*vt
+			for i := range screens {
+				o := newOutputBuffer(mode)
+				if o.resize(3, 1); i == 0 {
+					o.clear(c.Bg, c.Attrs)
+				} else {
+					o.flush([]Cell{c, c, c}, 3, 1)
+				}
+				screens[i] = newVT(3, 1)
+				screens[i].play(t, string(o.buf))
+			}
+			if got, want := seen(screens[0].screen[1]), seen(screens[1].screen[1]); got != want {
+				t.Errorf("mode %d: cleared to %+v it shows %+v, and a blank cell %+v", mode, c, got, want)
+			}
+		}
+	}
+}
+
+// Frames of a size allocate nothing once two are drawn, in any color mode
+func TestAFrameAllocatesNothing(t *testing.T) {
+	const w, h = 40, 8
+	var frames [2][]Cell
+	for n := range frames {
+		for i := range w * h {
+			frames[n] = append(frames[n], Cell{Rune: 'a' + rune((i+n)%26), Fg: color.RGB{R: uint8(i), G: 180}, Bg: color.RGB{B: uint8(i / w * 30)}})
+		}
+	}
+	for mode := range ColorMode(4) {
+		o, n := newOutputBuffer(mode), 0
+		draw := func() {
+			n++
+			o.flush(frames[n&1], w, h)
+			o.buf = o.buf[:0]
+		}
+		draw()
+		draw()
+		if allocs := testing.AllocsPerRun(100, draw); allocs != 0 {
+			t.Errorf("mode %d: %v allocations a frame", mode, allocs)
 		}
 	}
 }
@@ -337,12 +414,12 @@ func FuzzTheScreenShowsEachFrame(f *testing.F) {
 			f.Add(width, mode, 1<<32|uint64(width)<<8|uint64(mode))
 		}
 	}
-	runes := []rune{' ', 0, 'a', 'é', '█', '⠿', '─', '\u0301', '漢', '😀'}
+	runes := []rune{' ', 0, 'a', 'é', '█', '▀', '▄', '⠿', '─', '\u0301', '漢', '😀'}
 	texts := []string{"e\u0301", "\u0915\u093e", "a\u0301\u0302\u0323", "\u2764\ufe0f", "1\ufe0f\u20e3", "\U0001f1eb\U0001f1f7", "\U0001f44d\U0001f3fd",
 		"\U0001f469\u200d\U0001f469\u200d\U0001f467", "\u1112\u1161\u11ab", "ab", ""}
 	uris := []string{"https://a.example/1", "https://a.example/2", "file:///x", ""}
 	const numbers = 6 // of each kind that are named, and one more that never is
-	colors := []color.RGB{{}, {R: 1, G: 2, B: 3}, {R: 200, G: 10, B: 10}, {R: 9}, {R: 196}}
+	colors := []color.RGB{{}, {R: 1, G: 2, B: 3}, {R: 200, G: 10, B: 10}, {R: 9}, {R: 196}, {R: 7, G: 200, B: 230}, {R: 15, G: 90, B: 255}}
 	f.Fuzz(func(t *testing.T, width, mode uint8, seed uint64) {
 		// Half the runs are of a few columns, a new size every few frames, and of letters,
 		// pairs, clusters and links in one style: how each lies beside the rest is met there
@@ -634,7 +711,7 @@ func TestAnAttributeChangeSendsWhatChanged(t *testing.T) {
 			pen + "\x1b[0;38;2;0;0;200;48;2;200;0;0my"},
 		{"bold on a palette foreground", ColorMode256, []Cell{{Rune: 'x', Fg: color.RGB{R: 1}, Bg: color.RGB{R: 236}, Attrs: AttrFg256 | AttrBg256},
 			{Rune: 'y', Fg: color.RGB{R: 1}, Bg: color.RGB{R: 236}, Attrs: AttrFg256 | AttrBg256 | AttrBold}}, "\x1b[0;31;48;5;236mx\x1b[1;38;5;1my"},
-		{"16 colors", ColorMode16, []Cell{{Rune: 'x', Fg: red, Attrs: AttrBold}, {Rune: 'y', Fg: red}}, "\x1b[0;1;31;40mx\x1b[0;31;40my"},
+		{"16 colors", ColorMode16, []Cell{{Rune: 'x', Fg: red, Attrs: AttrBold}, {Rune: 'y', Fg: red}}, "\x1b[0;1;91;40mx\x1b[0;91;40my"},
 		{"strikethrough off", ColorModeTrueColor, []Cell{{Rune: 'x', Fg: red, Bg: gray, Attrs: AttrBold | AttrStrikethrough}, {Rune: 'y', Fg: red, Bg: gray, Attrs: AttrBold}},
 			"\x1b[0;1;9;38;2;200;0;0;48;2;9;9;9mx\x1b[29my"},
 		{"an underline's shape", ColorModeTrueColor, []Cell{{Rune: 'x', Fg: red, Bg: gray, Attrs: AttrUnderlineCurly}, {Rune: 'y', Fg: red, Bg: gray, Attrs: AttrUnderlineDotted},
@@ -644,7 +721,7 @@ func TestAnAttributeChangeSendsWhatChanged(t *testing.T) {
 			"\x1b[0;1;4:3;9;38;2;200;0;0;48;2;9;9;9mx"},
 		{"a shape alone is no underline", ColorModeTrueColor, []Cell{{Rune: 'x', Fg: red, Bg: gray, Attrs: AttrUnderlineShape}, {Rune: 'y', Fg: red, Bg: gray, Attrs: AttrUnderlineCurly &^ AttrUnderline},
 			{Rune: 'z', Fg: red, Bg: gray, Attrs: AttrUnderline}}, "\x1b[0;38;2;200;0;0;48;2;9;9;9mxy\x1b[4mz"},
-		{"16 colors draw a shape single", ColorMode16, []Cell{{Rune: 'x', Fg: red, Attrs: AttrUnderlineCurly}, {Rune: 'y', Fg: red, Attrs: AttrUnderlineDotted}}, "\x1b[0;4;31;40mxy"},
+		{"16 colors draw a shape single", ColorMode16, []Cell{{Rune: 'x', Fg: red, Attrs: AttrUnderlineCurly}, {Rune: 'y', Fg: red, Attrs: AttrUnderlineDotted}}, "\x1b[0;4;91;40mxy"},
 		{"no color draws a shape single", ColorModeNone, []Cell{{Rune: 'x', Fg: red, Attrs: AttrUnderlineCurly}}, "\x1b[0;4mx"},
 		{"a shape, shorter than a reset", ColorMode256, []Cell{{Rune: 'x', Fg: color.RGB{R: 7}, Bg: color.RGB{R: 236}, Attrs: AttrFg256 | AttrBg256 | AttrBold | AttrItalic},
 			{Rune: 'y', Fg: color.RGB{R: 7}, Bg: color.RGB{R: 236}, Attrs: AttrFg256 | AttrBg256 | AttrUnderlineCurly}}, "\x1b[0;1;3;38;5;7;48;5;236mx\x1b[22;23;4:3;37my"},
@@ -1108,14 +1185,13 @@ func shownRow(row []Cell, mode ColorMode) []Cell {
 // shown is c as a terminal in mode shows it in one column, its colors as vt holds
 // them: an underline's shape shows with one alone, and not in 16 colors or none
 func shown(c Cell, mode ColorMode) Cell {
+	if mode == ColorMode16 {
+		return shown16(c)
+	}
 	channel := func(v color.RGB, palette, own bool) (color.RGB, Attr) {
 		switch {
 		case mode == ColorModeNone || own:
 			return color.RGB{}, AttrFgDefault
-		case mode == ColorMode16 && palette:
-			return color.RGB{R: color.Xterm256To16(v.R)}, AttrFg256
-		case mode == ColorMode16:
-			return color.RGB{R: color.RGBTo16(v)}, AttrFg256
 		case palette:
 			return color.RGB{R: v.R}, AttrFg256
 		case mode == ColorMode256:
@@ -1126,10 +1202,92 @@ func shown(c Cell, mode ColorMode) Cell {
 	fg, fk := channel(c.Fg, c.Attrs&AttrFg256 != 0, c.Attrs&AttrFgDefault != 0)
 	bg, bk := channel(c.Bg, c.Attrs&AttrBg256 != 0, c.Attrs&AttrBgDefault != 0)
 	style := c.Attrs & AttrStyle
-	if style&AttrUnderline == 0 || mode == ColorMode16 || mode == ColorModeNone {
+	if style&AttrUnderline == 0 || mode == ColorModeNone {
 		style &^= AttrUnderlineShape
 	}
 	return Cell{Rune: CellRune(c.Rune), Fg: fg, Bg: bg, Attrs: style | fk | bk<<1}
+}
+
+// shown16 is c as 16 colors show it, the rule said apart from the code that has it: from
+// what is seen, a front color on a back one that a reversed cell has the other way about,
+// by color's tables alone
+func shown16(c Cell) Cell {
+	is := func(a Attr) bool { return c.Attrs&a != 0 }
+	slot := func(v color.RGB, index, own bool, def uint8) (i uint8, named bool) {
+		switch {
+		case own:
+			return def, false
+		case index:
+			return color.Xterm256To16(v.R), v.R < 16
+		}
+		return color.RGBTo16(v), false
+	}
+	fg, fgNamed := slot(c.Fg, is(AttrFg256), is(AttrFgDefault), 7)
+	bg, bgNamed := slot(c.Bg, is(AttrBg256), is(AttrBgDefault), 0)
+	front, frontNamed, back, backNamed, backOwn := fg, fgNamed, bg, bgNamed, is(AttrBgDefault)
+	if is(AttrReverse) {
+		front, frontNamed, back, backNamed, backOwn = bg, bgNamed, fg, fgNamed, is(AttrFgDefault)
+	}
+	seen := back // the color behind, one of eight unless its program says other
+	if !backNamed || is(AttrReverse) {
+		seen %= 8
+	}
+	reads := func(on uint8, colors ...uint8) bool {
+		for _, i := range colors {
+			if color.Legible16(i, on) != i {
+				return false
+			}
+		}
+		return true
+	}
+	bold, italic, underline := is(AttrBold), is(AttrItalic), is(AttrUnderline)
+	if bright := front > 8 || bold && front > 0 && front < 8; is(AttrDim) && bright && reads(seen, front%8) {
+		front, bold = front%8, false
+	}
+	alike := !is(AttrFgDefault|AttrBgDefault) && !fgNamed && !bgNamed && is(AttrFg256) == is(AttrBg256) &&
+		(c.Fg == c.Bg || is(AttrFg256) && c.Fg.R == c.Bg.R)
+	switch blocks := c.Rune >= '▀' && c.Rune <= '▟' || c.Rune >= '⠀' && c.Rune <= '⣿'; {
+	case blocks:
+		italic, underline = false, false
+		if !frontNamed && (c.Rune == '▀' || c.Rune == '▄' && back != 0 && !backOwn) {
+			front, bold = front%8, false
+		}
+	case alike:
+		front, bold, italic, underline = seen, false, false, false
+	default:
+		if !frontNamed {
+			front = color.Legible16(front, seen)
+		}
+		if front == 0 && reads(seen, 0) || front < 8 && reads(seen, front) && !reads(seen, front+8) {
+			bold = false // black gone gray, or a color gone too bright
+		}
+		up := uint8(0)
+		if bold {
+			up = 8
+		}
+		if is(AttrReverse) { // the color of a style is then behind the text
+			italic, underline = italic && reads(2, front|up), underline && reads(6, front|up)
+		} else {
+			italic, underline = italic && reads(seen, 2|up), underline && reads(seen, 6|up)
+		}
+	}
+	bold = bold || is(AttrReverse) && front > 7
+	out := Cell{Rune: CellRune(c.Rune), Attrs: c.Attrs & (AttrBlink | AttrReverse | AttrStrikethrough)}
+	for a, on := range map[Attr]bool{AttrBold: bold, AttrItalic: italic, AttrUnderline: underline} {
+		if on {
+			out.Attrs |= a
+		}
+	}
+	if fg, bg = front, seen; is(AttrReverse) {
+		fg, bg = seen, front
+	}
+	if out.Fg, out.Attrs = (color.RGB{R: fg}), out.Attrs|AttrFg256; is(AttrFgDefault) && fg == 7 {
+		out.Fg, out.Attrs = color.RGB{}, out.Attrs&^AttrFgColor|AttrFgDefault
+	}
+	if out.Bg, out.Attrs = (color.RGB{R: bg}), out.Attrs|AttrBg256; is(AttrBgDefault) && bg == 0 {
+		out.Bg, out.Attrs = color.RGB{}, out.Attrs&^AttrBgColor|AttrBgDefault
+	}
+	return out
 }
 
 // seen is what of a shown cell the eye sees: all of it, but a space neither

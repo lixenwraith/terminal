@@ -174,7 +174,9 @@ A role's `Attr` may carry color bits, a palette index or the terminal's own
 color, so an application builds one theme per color tier and every widget
 draws alike in each: `DefaultTheme` is dark true color, `Theme16` uses the
 ANSI 16 on the terminal's own background, `MonoTheme` uses attributes
-alone, and `ThemeFor(term.ColorMode())` picks among them. `Themes()` ranges
+alone, and `ThemeFor(term.ColorMode())` picks among them. No role of `Theme16`
+is one that a text console may show in black, so `Muted` and `Disabled` are the
+text's own color there. `Themes()` ranges
 over the named ones, `ThemeNamed` finds one and `AddTheme` adds an
 application's own. A selection always changes a glyph (a radio mark, a
 pointer, the focus mark), so it reads without color. A reverse-video surface
