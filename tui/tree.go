@@ -77,7 +77,7 @@ func (r Region) Tree(nodes []TreeNode, cursor, scroll int, opts TreeOpts) int {
 		x := node.Depth * indentW
 		if more != nil && node.Depth > 0 {
 			for d := range node.Depth - 1 {
-				if more.at(d) {
+				if more.at(d + 1) { // its line hangs from depth d, for those a level below
 					r.CellStyled(d*indentW, y, line[boxV], lines)
 				}
 			}
