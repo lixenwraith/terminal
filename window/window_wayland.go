@@ -219,7 +219,7 @@ func (y *wayland) follow() bool {
 		y.bound()
 	}
 	if y.asked {
-		y.filled.Store(y.ask.full)
+		y.stated(y.ask.full, y.ask.grown)
 		y.ours = !y.ask.held && (askW == 0 || askH == 0 || y.ours && askW == y.width && askH == y.height)
 		y.due, y.answer = true, y.ask.serial
 	}

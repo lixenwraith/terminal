@@ -743,6 +743,43 @@ func TestFullScreenIsSetAndReadByTheProgram(t *testing.T) {
 	resized("set while minimized", whole)
 }
 
+// TestMaximizedIsTheSizesLastWord: Maximized is as WM_SIZE last said, minimized and in full
+// screen what the window goes back to; one opened with Config.Maximized and restored says no
+func TestMaximizedIsTheSizesLastWord(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if err := load(); err != nil {
+		t.Skip(err)
+	}
+	cfg := Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 10, Maximized: true}
+	w := newWindow(cfg)
+	if err := w.open(cfg); err != nil {
+		t.Skip(err)
+	}
+	defer w.release()
+	show := func(how uintptr) func() { return func() { procShowWindow.Call(w.hwnd, how) } }
+	full := func(on bool) func() { return func() { w.fullscreen(on) } }
+	for _, c := range []struct {
+		name string
+		do   func()
+		want bool
+	}{
+		{"opened maximized", func() {}, true},
+		{"minimized", show(windows.SW_MINIMIZE), true},
+		{"and back", show(windows.SW_RESTORE), true},
+		{"in full screen", full(true), true},
+		{"and back", full(false), true},
+		{"restored", show(windows.SW_RESTORE), false},
+		{"in full screen", full(true), false},
+		{"and back", full(false), false},
+		{"maximized", show(windows.SW_MAXIMIZE), true},
+	} {
+		if c.do(); w.Maximized() != c.want {
+			t.Errorf("%s: Maximized is %v, want %v", c.name, !c.want, c.want)
+		}
+	}
+}
+
 // TestACopyIsWhatAPasteReads: text a window copies to the clipboard is the paste
 // it posts when asked, its line ends LF again, and a copy to the primary
 // selection, which Windows has none of, leaves the clipboard its own

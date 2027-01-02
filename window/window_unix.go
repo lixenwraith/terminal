@@ -181,3 +181,11 @@ func (w *Window) watch(wake chan<- struct{}) (end func(), err error) {
 		unix.Close(pipe[0])
 	}, nil
 }
+
+// stated takes whether the window is in full screen and maximized, as its manager or compositor
+// says: full screen alone, as openbox has it over a window maximized too, leaves that as it was
+func (w *Window) stated(full, grown bool) {
+	if w.filled.Store(full); grown || !full {
+		w.grown.Store(grown)
+	}
+}

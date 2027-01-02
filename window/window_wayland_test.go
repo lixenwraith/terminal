@@ -1571,6 +1571,42 @@ func TestTheCompositorAndTheWindowAgreeOnItsState(t *testing.T) {
 	}
 }
 
+// TestMaximizedIsWhatTheCompositorNames: Maximized is what each configure names, but one of full
+// screen alone, which leaves it as it was; a window opened with Config.Maximized says no once it is
+// given back its size. To a shell of version 1, which has no tiles, sway names one maximized.
+func TestMaximizedIsWhatTheCompositorNames(t *testing.T) {
+	s := swaying(t, "")
+	shells := way.interfaces["xdg_wm_base"]
+	defer func(version int32) { shells.version = version }(shells.version)
+	shells.version = 1
+	w := opens(t, Config{Cols: 20, Rows: 5, Maximized: true})
+	if !w.Maximized() {
+		t.Error("opened maximized, Maximized is false")
+	}
+	for _, c := range []struct {
+		do          string
+		full, grown bool // as sway names it then
+		want        bool
+	}{
+		{"floating enable", false, false, false},
+		{"fullscreen enable", true, false, false},
+		{"fullscreen disable", false, false, false},
+		{"floating disable", false, true, true},
+		{"fullscreen enable", true, true, true},
+		{"floating enable", true, false, true},
+		{"fullscreen disable", false, false, false},
+	} {
+		s.do(c.do)
+		until(t, c.do, func() (is bool) {
+			inside(w, func() { is = w.way.ask.full == c.full && w.way.ask.grown == c.grown && !w.way.asked })
+			return is
+		})
+		if w.Maximized() != c.want {
+			t.Errorf("%s: named full screen %v and maximized %v, Maximized is %v", c.do, c.full, c.grown, !c.want)
+		}
+	}
+}
+
 // TestAWindowOutOfSightHoldsItsFrameAndAnswers: a window on a workspace nobody looks at, or with
 // its screen off or taken away, is shown no frame, says how long it has held one, and does all
 // else it is told meanwhile, its closing too; in sight again it has the newest, with GL's context

@@ -401,11 +401,6 @@ func TestFullScreenIsTheManagersToGive(t *testing.T) {
 	xSelectInput(manager, root, xManagerMask)
 	xSync(manager, 0) // it hears the root window from here
 	state, full := xInternAtom(manager, "_NET_WM_STATE", 0), xInternAtom(manager, "_NET_WM_STATE_FULLSCREEN", 0)
-	above := xInternAtom(manager, "_NET_WM_STATE_ABOVE", 0)
-	writes := func(states ...uintptr) {
-		xChangeProperty(manager, w.win, state, xaAtom, 32, propModeReplace, &append(states, 0)[0], int32(len(states)))
-		xSync(manager, 0)
-	}
 	for _, on := range []bool{true, false} {
 		ask(on)
 		says("asked for and not given yet", !on)
@@ -422,16 +417,69 @@ func TestFullScreenIsTheManagersToGive(t *testing.T) {
 			t.Errorf("asked for %v the manager heard event %d of %v, want a message of %v", on, ev.int32At(0), got, want)
 		}
 		if on {
-			writes(above, full)
+			writes(manager, w, "ABOVE", "FULLSCREEN")
 		} else {
-			writes(above)
+			writes(manager, w, "ABOVE")
 		}
 		says("given", on)
 	}
-	writes(full)
+	writes(manager, w, "FULLSCREEN")
 	says("by the manager's own shortcut", true)
-	writes()
+	writes(manager, w)
 	says("and back", false)
+}
+
+// writes has a manager, on a connection of its own, write a window's states by the ends of
+// their names, which the window has heard of by the return
+func writes(manager uintptr, w *Window, names ...string) {
+	atoms := make([]uintptr, len(names)+1)
+	for i, name := range names {
+		atoms[i] = xInternAtom(manager, "_NET_WM_STATE_"+name, 0)
+	}
+	xChangeProperty(manager, w.win, xInternAtom(manager, "_NET_WM_STATE", 0), xaAtom, 32, propModeReplace, &atoms[0], int32(len(names)))
+	xSync(manager, 0)
+	xSync(w.dpy, 0)
+	w.pump()
+}
+
+// TestMaximizedIsWhatTheManagerLastWrote: Maximized is so both ways and by neither alone, and in
+// full screen what it was before, whether its manager keeps that written or, as openbox, does not;
+// a window opened with Config.Maximized says no while no manager has written that, and once one
+// has given it back its size
+func TestMaximizedIsWhatTheManagerLastWrote(t *testing.T) {
+	xvfb(t)
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	cfg := Config{Title: "test", Font: atlas.Hack(), Cols: 20, Rows: 10, Maximized: true}
+	w := newWindow(cfg)
+	if err := w.open(cfg); err != nil {
+		t.Skip(err)
+	}
+	defer w.release()
+	manager := xOpenDisplay(0)
+	defer xCloseDisplay(manager)
+	xSync(w.dpy, 0)
+	if w.pump(); w.Maximized() {
+		t.Error("opened with no manager, the window says it is maximized")
+	}
+	for _, c := range []struct {
+		states string
+		want   bool
+	}{
+		{"MAXIMIZED_VERT MAXIMIZED_HORZ", true},
+		{"", false},
+		{"FULLSCREEN", false},
+		{"MAXIMIZED_VERT", false},
+		{"MAXIMIZED_HORZ ABOVE MAXIMIZED_VERT", true},
+		{"MAXIMIZED_HORZ", false},
+		{"MAXIMIZED_VERT MAXIMIZED_HORZ FULLSCREEN", true},
+		{"FULLSCREEN", true},
+		{"", false},
+	} {
+		if writes(manager, w, strings.Fields(c.states)...); w.Maximized() != c.want {
+			t.Errorf("its states %q, Maximized is %v, want %v", c.states, !c.want, c.want)
+		}
+	}
 }
 
 // TestTheManagerIsToldTheCellAZoomLeaves: the size hints step by the zoomed cell, from a
@@ -457,7 +505,6 @@ func TestTheManagerIsToldTheCellAZoomLeaves(t *testing.T) {
 	manager := xOpenDisplay(0)
 	defer xCloseDisplay(manager)
 	hints := xInternAtom(manager, "WM_NORMAL_HINTS", 0)
-	state := xInternAtom(manager, "_NET_WM_STATE", 0)
 	hears := func(dpy uintptr) { // what was asked on dpy, once the server has done it
 		xSync(dpy, 0)
 		xSync(w.dpy, 0)
@@ -473,14 +520,7 @@ func TestTheManagerIsToldTheCellAZoomLeaves(t *testing.T) {
 		xResizeWindow(manager, w.win, width, height)
 		hears(manager)
 	}
-	states := func(names ...string) {
-		atoms := make([]uintptr, len(names)+1)
-		for i, name := range names {
-			atoms[i] = xInternAtom(manager, "_NET_WM_STATE_"+name, 0)
-		}
-		xChangeProperty(manager, w.win, state, xaAtom, 32, propModeReplace, &atoms[0], int32(len(names)))
-		hears(manager)
-	}
+	states := func(names ...string) { writes(manager, w, names...) }
 	type told struct{ incW, incH, baseW, baseH, minW, minH int64 }
 	for _, c := range []struct {
 		name string
