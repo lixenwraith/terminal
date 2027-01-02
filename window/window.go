@@ -86,6 +86,7 @@ type Window struct {
 	grid    atomic.Uint64 // cols<<32 | rows
 	dp      atomic.Uint64 // the zoom, a cell's height in dp as float64 bits, 0 for the font's own
 	filled  atomic.Bool   // the window is in full screen, as its thread was last told
+	grown   atomic.Bool   // and maximized, which in full screen is what it goes back to
 	pointer atomic.Uint32 // pointerOff, pointerButtons or pointerMotion
 	asks    chan keyAsk   // the latest SetKeyReport the window has not taken
 	iconify chan struct{} // a Suspend the window's thread has not done
@@ -774,6 +775,10 @@ func (w *Window) SetFullscreen(on bool) { w.tell(func() { w.fill = &on }) }
 // Fullscreen is whether the window is in full screen, as last reported: by its window
 // manager, whose own shortcuts count too, and never where that has no full screen
 func (w *Window) Fullscreen() bool { return w.filled.Load() }
+
+// Maximized is whether the window is maximized, as last reported: by its window manager, whose own
+// shortcuts count too, and never where that maximizes none
+func (w *Window) Maximized() bool { return w.grown.Load() }
 
 // tell leaves the window's thread what set notes, and wakes it
 func (w *Window) tell(set func()) {

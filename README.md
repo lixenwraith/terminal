@@ -231,6 +231,8 @@ built for other targets too opens the window in a file under that constraint.
   the window manager or the compositor. `Fullscreen` reads the state last reported, which a manager's
   own shortcut changes too. With no manager, or one that has no full screen, the call
   does nothing and `Fullscreen` stays false.
+- `Maximized` reads whether the window is maximized, as last reported too, and in full screen
+  whether it goes back to that: a program that opens its window again opens it so, or at its size.
 - The Terminal's `SetTitle`, `Copy` and `Bell` are the window's: `Copy` hands
   text to the clipboard, or on X11 and Wayland to the primary selection, the text last
   selected, which a middle click pastes, unless it is past what one request of an X

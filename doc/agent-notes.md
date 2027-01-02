@@ -17,10 +17,8 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   edit after that takes the next version, never a moved tag;
   `proxy.golang.org/cached-only/<module>/@v/<version>.info` says what it holds.
 - The module proxy lists a v0.40.0 of the root and of `window/`, v0.26.0's code
-  under a tag since deleted, which `@latest` and `-u` took before v0.41.0: name every
-  version fetched. Go reads a `retract` from the highest version alone, so the one in
-  both `go.mod` files holds from v0.41.0 on, the release after v0.39. No v0.40.1 was
-  ever tagged.
+  under a tag since deleted, and no `retract` says so: name every version fetched. No
+  v0.40.1 was ever tagged.
 - The root's hash before its tag exists: `zip.CreateFromVCS` of
   `golang.org/x/mod` at the commit, `dirhash.HashZip` of that zip, and
   `dirhash.Hash1` of the one file `go.mod`. The zip, its `.mod` and an `.info`
@@ -495,6 +493,8 @@ techniques, a bullet each. Delete a note the code has since made impossible.
   one key bound to `ToggleFullscreen`, for the state changed behind the program's back;
   `xprop -id` shows `_NET_WM_STATE`. A test plays the manager on a second connection of
   its own thread, whose `XSync` and the window's put the events in order.
+- In full screen openbox takes the maximized atoms off a window that goes back to that, and as it
+  comes back writes no state at all first; xfwm4, icewm, metacity, fluxbox and KWin keep them.
 - What a window manager makes of new size hints is read under each on an Xvfb of its own
   (`apt-get install openbox metacity xfwm4 kwin-x11 mutter icewm fluxbox`; KWin and mutter
   inside `dbus-run-session`): a C client writes the hints and prints its geometry. Its
@@ -541,6 +541,8 @@ techniques, a bullet each. Delete a note the code has since made impossible.
 - `WAYLAND_DEBUG=client` on a program prints each request and event, the quickest look at a fault.
 - sway sizes a tile as it is mapped and names the scale some ms later, with the surface's `enter`;
   GNOME names it ahead of the first configure; Hyprland names 1, then the screen's.
+- sway maximizes nothing, but names a tile maximized to an `xdg_wm_base` of version 1, in full screen
+  too, and full screen alone once that tile floats under it.
 - sway without a keyboard gives no window the focus: a test makes its virtual one first. It takes a
   selection by a serial once, and silently drops another by the same or an older one.
 - A window put back from full screen before its answer to that arrived has sway take the full size

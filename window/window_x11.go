@@ -404,7 +404,7 @@ func (w *Window) hint(baseW, baseH int) {
 	if h == w.hints || w.lost {
 		return
 	}
-	if _, held := w.states(); !held && !w.lost {
+	if _, _, held := w.states(); !held && !w.lost {
 		w.hints = h
 		xSetWMNormalHints(w.dpy, w.win, &w.hints)
 	}
@@ -509,8 +509,8 @@ func (w *Window) handle(ev *xEvent) bool {
 		case atom == w.state && w.opening:
 			w.opening = false // the window's own writing; a manager's comes behind it
 		case atom == w.state:
-			full, held := w.states()
-			w.filled.Store(full)
+			full, grown, held := w.states()
+			w.stated(full, grown)
 			if w.held && !held { // sized again by its manager, by the cell a zoom left meanwhile
 				w.hint(0, 0)
 			}
@@ -559,24 +559,25 @@ func (w *Window) askFullscreen(on bool) {
 	xFlush(w.dpy)
 }
 
-// states reads whether the window is in full screen, and whether that or being maximized
-// holds its size, by the states its manager wrote on it
-func (w *Window) states() (full, held bool) {
+// states reads whether the window is in full screen, whether it is maximized, both ways, and
+// whether any of that holds its size, by the states its manager wrote on it
+func (w *Window) states() (full, grown, held bool) {
 	var kind uintptr
 	var format int32
 	var n, after uint64
 	var data *byte
 	xGetWindowProperty(w.dpy, w.win, w.state, 0, propWhole, 0, xaAtom, &kind, &format, &n, &after, &data)
 	if data == nil {
-		return false, false
+		return false, false, false
 	}
 	defer xFree(data)
 	if format == 32 { // atoms, a C long each
 		in := unsafe.Slice((*uintptr)(unsafe.Pointer(data)), n)
 		full = slices.Contains(in, w.stateFull)
-		held = full || slices.Contains(in, w.stateMax[0]) || slices.Contains(in, w.stateMax[1])
+		up, across := slices.Contains(in, w.stateMax[0]), slices.Contains(in, w.stateMax[1])
+		grown, held = up && across, full || up || across
 	}
-	return full, held
+	return full, grown, held
 }
 
 // ring sounds the server's bell at the volume its user set

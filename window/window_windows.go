@@ -538,8 +538,12 @@ func (w *Window) handle(message uint32, wParam, lParam uintptr) uintptr {
 		}
 		return 1
 	case wmSize:
-		// Restored or maximized: a minimized window keeps its grid
-		if wParam&^sizeMaximized == 0 && w.fit(int(lParam&0xffff), int(lParam>>16&0xffff)) && w.placed {
+		// Restored or maximized: a minimized window keeps its grid, and what it goes back to
+		if wParam&^sizeMaximized != 0 {
+			return 0
+		}
+		w.grown.Store(wParam == sizeMaximized)
+		if w.fit(int(lParam&0xffff), int(lParam>>16&0xffff)) && w.placed {
 			w.postGrid()
 		}
 		return 0
